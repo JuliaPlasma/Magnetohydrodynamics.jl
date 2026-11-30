@@ -1,0 +1,11 @@
+[deps]
+Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+Magnetohydrodynamics = "46872ee0-085b-4af5-b239-ea556baf5cff"
+
+# Relative, so that it resolves in a clone as well as here. `Pkg.develop` writes an absolute
+# machine-local path in its place — do not let it.
+[sources]
+Magnetohydrodynamics = {path = ".."}
+
+[compat]
+Documenter = "1.19.0"

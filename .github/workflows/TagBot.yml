@@ -1,0 +1,44 @@
+# Canonical TagBot workflow of the ResearchHarness. `harness workflows --apply` copies it verbatim
+# into every package repository. Edit the template, githooks/workflows/TagBot.yml, and re-run the
+# installer; never edit an installed copy.
+# Byte-identical everywhere it is installed; verify-workflows.jl asserts it.
+#
+# The `if:` guard is what keeps this from firing on ordinary issue comments: TagBot is driven by a
+# comment that the registry posts as JuliaTagBot, and by manual dispatch. That guard is a condition,
+# not a job name, so it does not appear in any required status check.
+
+name: TagBot
+
+on:
+    issue_comment:
+        types:
+            - created
+    workflow_dispatch:
+        inputs:
+            lookback:
+                default: "3"
+
+jobs:
+    TagBot:
+        name: TagBot
+        if: github.event_name == 'workflow_dispatch' || github.actor == 'JuliaTagBot'
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        permissions:
+            actions: read
+            checks: read
+            contents: write
+            deployments: read
+            issues: read
+            discussions: read
+            packages: read
+            pages: read
+            pull-requests: read
+            repository-projects: read
+            security-events: read
+            statuses: read
+        steps:
+            - uses: JuliaRegistries/TagBot@v1
+              with:
+                  token: ${{ secrets.GITHUB_TOKEN }}
+                  ssh: ${{ secrets.DOCUMENTER_KEY }}
