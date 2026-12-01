@@ -19,3 +19,16 @@
   rethrow it as `ArgumentError("FieldSpace: weight callable ... could not be evaluated at a 2D point")`.
 - **kind:** defect
 - **found:** 2026-12-01
+
+### K3 · Quadratic `residual!` underflows to subnormal/zero below `sqrt(floatmin(T))` in `verify_structure`
+
+- **location:** `src/models/abstract_model.jl:179-184`
+- **evidence:** Because `ReducedMHD` has a quadratic residual `r(u) ~ u^2`, calling
+  `verify_structure(m, u)` on a state with magnitude below `sqrt(floatmin(T))` (for example
+  `u = 1e-160 .* randn(MersenneTwister(1), Float64, state_length(m))` on a 6x7 periodic
+  `:reduced` model at `de = 0.2`, where `norm(r) ≈ 4.03e-320` is subnormal) loses precision in
+  the unnormalized finite-difference residual evaluations `residual!(r_plus, model, u + h * v)`
+  and `residual!(r_minus, model, u - h * v)`, giving `jvp_error ≈ 2.63e-4` and `passed === false`
+  on a valid model. This is an IEEE 754 precision limit of quadratic `residual!`.
+- **kind:** found late
+- **found:** 2026-12-01 (Pre-flight `verify_structure` clause)

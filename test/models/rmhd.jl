@@ -164,137 +164,152 @@ end
 
 # Compute exact semi-discrete relative invariant drift rates for a ReducedMHD model on state u.
 function _semi_discrete_invariant_drifts(model::ReducedMHD{T}, u::AbstractVector{T}) where {T}
-    s_u = norm(u)
-    if iszero(s_u)
+    m = isempty(u) ? zero(T) : maximum(abs, u)
+    if iszero(m)
         z = zero(T)
         return (; energy = z, magnetic_helicity = z, psi_l2 = z,
             cross_helicity = z, circulation = z)
     end
-    u_vec = Vector{T}(u) ./ s_u
+    u_m = Vector{T}(u) ./ m
+    u_vec = u_m ./ norm(u_m)
+    iu = invariants(model, u_vec)
+
     r = similar(u_vec)
     residual!(r, model, u_vec)
     lay = layout(model)
-    n = state_length(model)
-    u̇ = zeros(T, n)
+    sz = size(field_space(model)[:omega])
+    M1, K1, M2T, K2T = model.M1, model.K1, model.M2T, model.K2T
+    half = inv(convert(T, 2))
     two = convert(T, 2)
 
     if model.formulation === :reduced
         r_ω = field_view(r, lay, :omega)
-        r_ψ̄ = field_view(r, lay, :psi_bar)
-        ω̇ = field_view(u̇, lay, :omega)
-        ψ̄̇ = field_view(u̇, lay, :psi_bar)
-        PoissonSolvers.solve!(ω̇, model.mass_solver, r_ω)
-        PoissonSolvers.solve!(ψ̄̇, model.mass_solver, r_ψ̄)
+        r_ψ = field_view(r, lay, :psi_bar)
         ω = field_view(u_vec, lay, :omega)
         ψ̄ = field_view(u_vec, lay, :psi_bar)
-        ω_norm, ψ̄_norm = norm(ω), norm(ψ̄)
-        ω̇_norm, ψ̄̇_norm = norm(ω̇), norm(ψ̄̇)
-        r_ω_norm, r_ψ_norm = norm(r_ω), norm(r_ψ̄)
-        e_scale = norm(model.work.phi) * r_ω_norm + norm(model.work.j) * r_ψ_norm
-        l2_scale = two * ψ̄_norm * r_ψ_norm
-        ch_scale = ψ̄_norm * r_ω_norm + ω_norm * r_ψ_norm
-
-        u_ω = zeros(T, n)
-        u_ψ = zeros(T, n)
-        v_ω = zeros(T, n)
-        v_ψ = zeros(T, n)
-        copyto!(field_view(u_ω, lay, :omega), ω)
-        copyto!(field_view(u_ψ, lay, :psi_bar), ψ̄)
-        copyto!(field_view(v_ω, lay, :omega), ω̇)
-        copyto!(field_view(v_ψ, lay, :psi_bar), ψ̄̇)
+        φ = Matrix{T}(undef, sz...)
+        PoissonSolvers.solve!(φ, model.poisson_solver, M1 * ω * M2T)
+        if model.helmholtz_solver === nothing
+            ψ_osc = model.periodic ? (ψ̄ .- (dot(model.iota, ψ̄) / model.area)) : copy(ψ̄)
+        else
+            ψ_in = model.periodic ? (ψ̄ .- (dot(model.iota, ψ̄) / model.area)) : ψ̄
+            ψ_osc = Matrix{T}(undef, sz...)
+            PoissonSolvers.solve!(ψ_osc, model.helmholtz_solver, M1 * ψ_in * M2T)
+        end
+        Kψ_osc = K1 * ψ_osc * M2T + M1 * ψ_osc * K2T
+        j = Matrix{T}(undef, sz...)
+        PoissonSolvers.solve!(j, model.mass_solver, Kψ_osc)
     else
         nf = length(lay)
         uf_in = view(u_vec, 1:nf)
         rf = view(r, 1:nf)
-        uf = view(u̇, 1:nf)
         r_ω = field_view(rf, lay, :omega)
         r_ψ = field_view(rf, lay, :psi)
-        ω̇ = field_view(uf, lay, :omega)
-        ψ̇ = field_view(uf, lay, :psi)
-        φ̇ = field_view(uf, lay, :phi)
-        j̇ = field_view(uf, lay, :j)
-        PoissonSolvers.solve!(ω̇, model.mass_solver, r_ω)
-        PoissonSolvers.solve!(φ̇, model.poisson_solver, r_ω)
-        if model.helmholtz_solver === nothing
-            PoissonSolvers.solve!(ψ̇, model.mass_solver, r_ψ)
-        else
-            PoissonSolvers.solve!(ψ̇, model.helmholtz_solver, r_ψ)
-        end
-        Kψ̇ = model.K1 * ψ̇ * model.M2T + model.M1 * ψ̇ * model.K2T
-        PoissonSolvers.solve!(j̇, model.mass_solver, Kψ̇)
-        if has_gauge(model)
-            u̇[end] = dot(model.iota, ω̇) / model.area
-        end
         ω = field_view(uf_in, lay, :omega)
         ψ = field_view(uf_in, lay, :psi)
         φ = field_view(uf_in, lay, :phi)
         j = field_view(uf_in, lay, :j)
-        ω_norm = norm(ω)
-        ψ̄_norm = iszero(model.de) ? norm(ψ) : norm(ψ .+ (model.de * model.de) .* j)
-        ω̇_norm = norm(ω̇)
-        ψ̄̇_norm = iszero(model.de) ? norm(ψ̇) : norm(ψ̇ .+ (model.de * model.de) .* j̇)
-        r_ω_norm, r_ψ_norm = norm(r_ω), norm(r_ψ)
-        e_scale = norm(φ) * r_ω_norm + norm(j) * r_ψ_norm
-        l2_scale = two * ψ̄_norm * r_ψ_norm
-        ch_scale = ψ̄_norm * r_ω_norm + ω_norm * r_ψ_norm
-
-        u_ω = zeros(T, n)
-        u_ψ = zeros(T, n)
-        v_ω = zeros(T, n)
-        v_ψ = zeros(T, n)
-        copyto!(field_view(view(u_ω, 1:nf), lay, :omega), ω)
-        copyto!(field_view(view(u_ω, 1:nf), lay, :phi), φ)
-        copyto!(field_view(view(v_ω, 1:nf), lay, :omega), ω̇)
-        copyto!(field_view(view(v_ω, 1:nf), lay, :phi), φ̇)
-        if has_gauge(model)
-            u_ω[n] = u_vec[n]
-            v_ω[n] = u̇[n]
-        end
-        copyto!(field_view(view(u_ψ, 1:nf), lay, :psi), ψ)
-        copyto!(field_view(view(u_ψ, 1:nf), lay, :j), j)
-        copyto!(field_view(view(v_ψ, 1:nf), lay, :psi), ψ̇)
-        copyto!(field_view(view(v_ψ, 1:nf), lay, :j), j̇)
+        ψ̄ = iszero(model.de) ? copy(ψ) : (ψ .+ (model.de * model.de) .* j)
+        ψ_osc = model.periodic ? (ψ .- (dot(model.iota, ψ) / model.area)) : copy(ψ)
+        Kψ_osc = K1 * ψ_osc * M2T + M1 * ψ_osc * K2T
     end
 
-    n_uω, n_uψ = norm(u_ω), norm(u_ψ)
-    n_vω, n_vψ = norm(v_ω), norm(v_ψ)
-    û_ω = iszero(n_uω) ? u_ω : u_ω ./ n_uω
-    û_ψ = iszero(n_uψ) ? u_ψ : u_ψ ./ n_uψ
-    v̂_ω = iszero(n_vω) ? v_ω : v_ω ./ n_vω
-    v̂_ψ = iszero(n_vψ) ? v_ψ : v_ψ ./ n_vψ
+    ω̇ = Matrix{T}(undef, sz...)
+    φ̇ = Matrix{T}(undef, sz...)
+    ψ̄̇ = Matrix{T}(undef, sz...)
+    PoissonSolvers.solve!(ω̇, model.mass_solver, r_ω)
+    PoissonSolvers.solve!(φ̇, model.poisson_solver, r_ω)
+    PoissonSolvers.solve!(ψ̄̇, model.mass_solver, r_ψ)
 
-    dE_ω = (iszero(n_uω) || iszero(n_vω)) ? zero(T) :
-           (n_uω * n_vω) *
-           (invariants(model, û_ω .+ v̂_ω).energy - invariants(model, û_ω .- v̂_ω).energy) /
-           two
-    ip_ψ = (iszero(n_uψ) || iszero(n_vψ)) ? nothing : invariants(model, û_ψ .+ v̂_ψ)
-    im_ψ = (iszero(n_uψ) || iszero(n_vψ)) ? nothing : invariants(model, û_ψ .- v̂_ψ)
-    dE_ψ = ip_ψ === nothing ? zero(T) :
-           (n_uψ * n_vψ) * (ip_ψ.energy - im_ψ.energy) / two
-    e_rel = abs(dE_ω + dE_ψ) / e_scale
+    if model.helmholtz_solver === nothing
+        ψ̇_osc = model.periodic ? (ψ̄̇ .- (dot(model.iota, ψ̄̇) / model.area)) : copy(ψ̄̇)
+        j̇ = zeros(T, sz...)
+    else
+        ψ̇_osc = Matrix{T}(undef, sz...)
+        if model.periodic
+            ψ̄̇_osc = ψ̄̇ .- (dot(model.iota, ψ̄̇) / model.area)
+            PoissonSolvers.solve!(ψ̇_osc, model.helmholtz_solver, M1 * ψ̄̇_osc * M2T)
+        else
+            PoissonSolvers.solve!(ψ̇_osc, model.helmholtz_solver, r_ψ)
+        end
+        Kψ̇_osc_rhs = K1 * ψ̇_osc * M2T + M1 * ψ̇_osc * K2T
+        j̇ = Matrix{T}(undef, sz...)
+        PoissonSolvers.solve!(j̇, model.mass_solver, Kψ̇_osc_rhs)
+    end
 
-    l2_rate = ip_ψ === nothing ? zero(T) :
-              abs((n_uψ * n_vψ) * (ip_ψ.psi_l2 - im_ψ.psi_l2) / two)
-    l2_rel = l2_rate / l2_scale
+    Kφ = K1 * φ * M2T + M1 * φ * K2T
+    ke_op = convert(T, half * dot(φ, Kφ))
+    me_op = convert(T, half * dot(ψ_osc, Kψ_osc))
+    if iszero(model.de)
+        ie_op = zero(T)
+        dE_ie = zero(T)
+    else
+        de_j = model.de .* j
+        de_j̇ = model.de .* j̇
+        ie_op = convert(T, half * dot(de_j, M1 * de_j * M2T))
+        dE_ie = convert(T, dot(de_j, M1 * de_j̇ * M2T))
+    end
+    e_op = convert(T, ke_op + me_op + ie_op)
+    Mψ̄ = M1 * ψ̄ * M2T
+    l2_op = convert(T, dot(ψ̄, Mψ̄))
+    ch_op = convert(T, dot(ω, Mψ̄))
+    mh_op = convert(T, dot(model.iota, ψ̄))
+    c_op = convert(T, dot(model.iota, ω))
 
-    ch_1 = (iszero(n_vω) || iszero(n_uψ)) ? zero(T) :
-           (n_vω * n_uψ) * invariants(model, v̂_ω .+ û_ψ).cross_helicity
-    ch_2 = (iszero(n_uω) || iszero(n_vψ)) ? zero(T) :
-           (n_uω * n_vψ) * invariants(model, û_ω .+ v̂_ψ).cross_helicity
-    ch_rel = abs(ch_1 + ch_2) / ch_scale
+    e_sum = iu.kinetic_energy + iu.magnetic_energy + iu.inertial_energy
+    e_cons_abs = max(abs(iu.energy - e_sum), abs(iu.energy - e_op),
+        abs(iu.kinetic_energy - ke_op), abs(iu.magnetic_energy - me_op),
+        abs(iu.inertial_energy - ie_op))
+    e_cons_scale = max(abs(iu.energy), abs(e_op),
+        abs(iu.kinetic_energy) + abs(iu.magnetic_energy) + abs(iu.inertial_energy))
+    e_cons_rel = iszero(e_cons_scale) ? e_cons_abs : e_cons_abs / e_cons_scale
+
+    l2_cons_abs = abs(iu.psi_l2 - l2_op)
+    l2_cons_scale = max(abs(iu.psi_l2), abs(l2_op))
+    l2_cons_rel = iszero(l2_cons_scale) ? l2_cons_abs : l2_cons_abs / l2_cons_scale
+
+    ch_cons_abs = abs(iu.cross_helicity - ch_op)
+    ch_cons_scale = max(abs(iu.cross_helicity), abs(ch_op), norm(ω) * norm(Mψ̄))
+    ch_cons_rel = iszero(ch_cons_scale) ? ch_cons_abs : ch_cons_abs / ch_cons_scale
 
     iota_norm = norm(model.iota)
-    mh_rel = iszero(n_vψ) ? zero(T) :
-             abs(n_vψ * invariants(model, v̂_ψ).magnetic_helicity) / (iota_norm * ψ̄̇_norm)
-    circ_rel = iszero(n_vω) ? zero(T) :
-               abs(n_vω * invariants(model, v̂_ω).circulation) / (iota_norm * ω̇_norm)
+    mh_cons_abs = abs(iu.magnetic_helicity - mh_op)
+    mh_cons_scale = max(abs(iu.magnetic_helicity), abs(mh_op), iota_norm * norm(ψ̄))
+    mh_cons_rel = iszero(mh_cons_scale) ? mh_cons_abs : mh_cons_abs / mh_cons_scale
+
+    c_cons_abs = abs(iu.circulation - c_op)
+    c_cons_scale = max(abs(iu.circulation), abs(c_op), iota_norm * norm(ω))
+    c_cons_rel = iszero(c_cons_scale) ? c_cons_abs : c_cons_abs / c_cons_scale
+
+    Kφ̇ = K1 * φ̇ * M2T + M1 * φ̇ * K2T
+    Kψ̇_osc = K1 * ψ̇_osc * M2T + M1 * ψ̇_osc * K2T
+    Mψ̄̇ = M1 * ψ̄̇ * M2T
+
+    r_ω_norm, r_ψ_norm = norm(r_ω), norm(r_ψ)
+    e_scale = norm(φ) * r_ω_norm + norm(j) * r_ψ_norm
+    l2_scale = two * norm(ψ̄) * r_ψ_norm
+    ch_scale = norm(ψ̄) * r_ω_norm + norm(ω) * r_ψ_norm
+
+    e_rate = abs(dot(φ, Kφ̇) + dot(ψ_osc, Kψ̇_osc) + dE_ie)
+    l2_rate = two * abs(dot(ψ̄, Mψ̄̇))
+    ch_rate = abs(dot(ω̇, Mψ̄) + dot(ω, Mψ̄̇))
+    mh_rate = abs(dot(model.iota, ψ̄̇))
+    c_rate = abs(dot(model.iota, ω̇))
+
+    e_rel = max(e_cons_rel, iszero(e_scale) ? e_rate : e_rate / e_scale)
+    l2_rel = max(l2_cons_rel, iszero(l2_scale) ? l2_rate : l2_rate / l2_scale)
+    ch_rel = max(ch_cons_rel, iszero(ch_scale) ? ch_rate : ch_rate / ch_scale)
+    mh_den = iota_norm * norm(ψ̄̇)
+    mh_rel = max(mh_cons_rel, iszero(mh_den) ? mh_rate : mh_rate / mh_den)
+    c_den = iota_norm * norm(ω̇)
+    circ_rel = max(c_cons_rel, iszero(c_den) ? c_rate : c_rate / c_den)
 
     return (;
-        energy = e_rel,
-        magnetic_helicity = mh_rel,
-        psi_l2 = l2_rel,
-        cross_helicity = ch_rel,
-        circulation = circ_rel
+        energy = convert(T, e_rel),
+        magnetic_helicity = convert(T, mh_rel),
+        psi_l2 = convert(T, l2_rel),
+        cross_helicity = convert(T, ch_rel),
+        circulation = convert(T, circ_rel)
     )
 end
 
@@ -970,19 +985,40 @@ end
             end
         end
 
-        # Large de on periodic spaces (periodic constant-mean deflation keeps accuracy)
+        # Large de on periodic spaces (periodic constant-mean deflation keeps accuracy for both formulations)
         B_lde = BSplineBasis(UniformMesh(6, zero(T) .. T(1.3)), 2, Periodic()) ⊗
                 BSplineBasis(UniformMesh(7, zero(T) .. T(1.7)), 3, Periodic())
         fs_lde = FieldSpace(B_lde)
         for de in (T(10), T(100), T(1000))
-            m_lde = ReducedMHD(fs_lde; de = de, formulation = :reduced)
-            u_lde = randn(rng, T, state_length(m_lde)) .+ T(0.5)
-            inv_lde = invariants(m_lde, u_lde)
-            @test inv_lde.inertial_energy > zero(T)
-            @test verify_structure(m_lde, u_lde).passed === true
-            drifts_lde = _semi_discrete_invariant_drifts(m_lde, u_lde)
-            for k in (:energy, :magnetic_helicity, :psi_l2, :cross_helicity, :circulation)
-                @test drifts_lde[k] <= 32 * eps(T)
+            m_lde_r = ReducedMHD(fs_lde; de = de, formulation = :reduced)
+            m_lde_c = ReducedMHD(fs_lde; de = de, formulation = :coupled)
+            u_lde_r = randn(rng, T, state_length(m_lde_r)) .+ T(0.5)
+
+            lay_r = layout(m_lde_r)
+            ω_l = field_view(u_lde_r, lay_r, :omega)
+            ψ̄_l = field_view(u_lde_r, lay_r, :psi_bar)
+            ψ_mean_l = dot(m_lde_r.iota, ψ̄_l) / m_lde_r.area
+            ψ_osc_l = similar(ψ̄_l)
+            PoissonSolvers.solve!(
+                ψ_osc_l, m_lde_r.helmholtz_solver,
+                m_lde_r.M1 * (ψ̄_l .- ψ_mean_l) * m_lde_r.M2T)
+            ψ_l = ψ_osc_l .+ ψ_mean_l
+
+            u_lde_c = zeros(T, state_length(m_lde_c))
+            lay_c = layout(m_lde_c)
+            uf_c = view(u_lde_c, 1:length(lay_c))
+            copyto!(field_view(uf_c, lay_c, :omega), ω_l)
+            copyto!(field_view(uf_c, lay_c, :psi), ψ_l)
+            project_constraints!(u_lde_c, m_lde_c)
+
+            for (m_lde, u_lde) in ((m_lde_r, u_lde_r), (m_lde_c, u_lde_c))
+                inv_lde = invariants(m_lde, u_lde)
+                @test inv_lde.inertial_energy > zero(T)
+                @test verify_structure(m_lde, u_lde).passed === true
+                drifts_lde = _semi_discrete_invariant_drifts(m_lde, u_lde)
+                for k in (:energy, :magnetic_helicity, :psi_l2, :cross_helicity, :circulation)
+                    @test drifts_lde[k] <= 32 * eps(T)
+                end
             end
         end
 
@@ -1163,6 +1199,27 @@ end
             @test verify_structure(m_unb, u_unb).passed === true
         end
 
+        # Unbalanced ||ψ|| << ||ω|| at de = 0: valid model passes while ZeroJVPModel fails loudly
+        eps_p = T === Float32 ? 1.0f-4 : 1e-10
+        for B_up in (B_per, B_dir)
+            fs_up = FieldSpace(B_up)
+            m_up = ReducedMHD(fs_up; de = zero(T), formulation = :reduced)
+            lay_up = layout(m_up)
+            u_up = zeros(T, state_length(m_up))
+            copyto!(field_view(u_up, lay_up, :omega), randn(rng, T, size(fs_up)...))
+            copyto!(field_view(u_up, lay_up, :psi_bar),
+                eps_p .* randn(rng, T, size(fs_up)...))
+            @test verify_structure(m_up, u_up).passed === true
+            res_up_zero = verify_structure(ZeroJVPModel(m_up), u_up)
+            @test res_up_zero.passed === false
+            @test res_up_zero.jvp_error > T(1e-4)
+        end
+
+        # Extreme-magnitude state fill(floatmax(T) / 2, n) must not zero out û via norm overflow
+        res_fmax = verify_structure(mc, fill(floatmax(T) / 2, state_length(mc)))
+        @test res_fmax.passed === false
+        @test res_fmax.elliptic_error > T(0.1)
+
         # Uncancelled bracket normalization on Periodic×Dirichlet and Graded p=4 Dirichlet
         for (B_br, form, de) in (
             (
@@ -1224,6 +1281,51 @@ end
     @test verify_structure(m64_scaled, u_large; atol = 1e-4).passed === false
     # rtol only (atol = nothing => atol = 0) fails on tiny state when rel_err > rtol
     @test verify_structure(m64_scaled, u_tiny; rtol = 1e-12).passed === false
+
+    # Scaled-state atol semantics in _check_scaled_tol (elliptic and invariant paths)
+    mc64_tol = ReducedMHD(FieldSpace(B64_tol); de = 0.2, formulation = :coupled)
+    u_c64 = randn(rng, Float64, state_length(mc64_tol)) .+ 0.5
+    project_constraints!(u_c64, mc64_tol)
+    lay_c64 = layout(mc64_tol)
+    # Large scale: elliptic_error < 1e-4, abs_err ~ 1e-2 >> atol = 1e-4 -> must FAIL
+    u_c64_big = u_c64 .* 1e4
+    field_view(view(u_c64_big, 1:length(lay_c64)), lay_c64, :phi) .+= 1e-2
+    res_c64_big = verify_structure(mc64_tol, u_c64_big; atol = 1e-4, rtol = 1e-12)
+    @test res_c64_big.elliptic_error < 1e-4
+    @test res_c64_big.passed === false
+    # Tiny scale: elliptic_error > 1e-4, abs_err ~ 1e-9 <= atol = 1e-4 -> must PASS
+    u_c64_tiny = u_c64 .* 1e-6
+    field_view(view(u_c64_tiny, 1:length(lay_c64)), lay_c64, :phi) .+= 1e-9
+    res_c64_tiny = verify_structure(mc64_tol, u_c64_tiny; atol = 1e-4, rtol = 1e-12)
+    @test res_c64_tiny.elliptic_error > 1e-4
+    @test res_c64_tiny.passed === true
+
+    # Scaled-state atol semantics on invariant-rate check (_verify_invariants)
+    B64_raw_tol = BSplineBasis(UniformMesh(7, 0.0 .. 1.3), 3, Periodic()) ⊗
+                  BSplineBasis(UniformMesh(8, 0.0 .. 1.7), 3, Periodic())
+    fs64_raw_tol = FieldSpace(B64_raw_tol; nq = 2)
+    m64_raw_tol = ReducedMHD(fs64_raw_tol; de = 0.2, formulation = :reduced,
+        bracket = RawBracket(fs64_raw_tol))
+    u_raw_base = randn(rng, Float64, state_length(m64_raw_tol))
+    inv_ok_big, _ = Magnetohydrodynamics._verify_invariants(
+        m64_raw_tol, u_raw_base .* 1e4, 1e-1, 1e-12)
+    inv_ok_tiny, _ = Magnetohydrodynamics._verify_invariants(
+        m64_raw_tol, u_raw_base .* 1e-4, 1e-1, 1e-12)
+    @test inv_ok_big === false
+    @test inv_ok_tiny === true
+
+    # _check_tol / _check_scaled_tol: abs <= atol passes even when abs / scale overflows to Inf,
+    # while non-finite inputs always fail.
+    @test Magnetohydrodynamics._check_tol(10.0f0, 1.0f-38, 20.0f0, 0.0f0) === true
+    @test Magnetohydrodynamics._check_scaled_tol(10.0f0, 1.0f-38, 1.0, 20.0f0, 0.0f0) ===
+          true
+    @test Magnetohydrodynamics._check_tol(10.0f0, 1.0f-38, 5.0f0, 0.0f0) === false
+    @test Magnetohydrodynamics._check_scaled_tol(10.0f0, 1.0f-38, 1.0, 5.0f0, 0.0f0) ===
+          false
+    @test Magnetohydrodynamics._check_tol(NaN32, 1.0f0, 20.0f0, 1.0f0) === false
+    @test Magnetohydrodynamics._check_tol(0.0f0, Inf32, 20.0f0, 1.0f0) === false
+    @test Magnetohydrodynamics._check_scaled_tol(NaN32, 1.0f0, 1.0, 20.0f0, 1.0f0) === false
+    @test Magnetohydrodynamics._check_scaled_tol(0.0f0, Inf32, 1.0, 20.0f0, 1.0f0) === false
 end
 
 @testset "Zero-allocation hot paths" begin

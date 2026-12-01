@@ -96,21 +96,32 @@ end
 # Internal tolerance checks with true absolute/relative semantics: abs_err <= max(atol, rtol * scale).
 @inline function _check_tol(abs_err::T, scale::T, atol::T, rtol::T) where {T}
     isfinite(abs_err) && isfinite(scale) || return false
-    rel_err = iszero(scale) ? abs_err : abs_err / scale
-    isfinite(rel_err) || return false
-    return abs_err <= atol || (scale > zero(T) && rel_err <= rtol)
+    abs_err <= atol && return true
+    scale > zero(T) || return false
+    rel_err = abs_err / scale
+    return isfinite(rel_err) && rel_err <= rtol
 end
 
 @inline function _check_scaled_tol(
         abs_hat::T, scale_hat::T, mult::Float64, atol::T, rtol::T
 ) where {T}
     isfinite(abs_hat) && isfinite(scale_hat) || return false
-    rel_err = iszero(scale_hat) ? abs_hat : abs_hat / scale_hat
-    isfinite(rel_err) || return false
-    scale_hat > zero(T) && rel_err <= rtol && return true
     iszero(abs_hat) && return true
-    atol > zero(T) || return false
-    return Float64(abs_hat) * mult <= Float64(atol)
+    atol > zero(T) && Float64(abs_hat) * mult <= Float64(atol) && return true
+    scale_hat > zero(T) || return false
+    rel_err = abs_hat / scale_hat
+    return isfinite(rel_err) && rel_err <= rtol
+end
+
+# Overflow-safe unit normalization: pre-scale by m = maximum(abs, u) so norm(u) cannot
+# overflow to Inf when entries approach floatmax(T).
+function _normalize_state(u::Vector{T}) where {T}
+    m = isempty(u) ? zero(T) : maximum(abs, u)
+    iszero(m) && return u, 0.0
+    u_m = u ./ m
+    s_m = convert(T, LinearAlgebra.norm(u_m))
+    û = u_m ./ s_m
+    return û, Float64(m) * Float64(s_m)
 end
 
 # Internal verification hooks extended by concrete models such as ReducedMHD.
@@ -153,7 +164,8 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
     jv = Vector{T}(undef, n)
     jv_fd = Vector{T}(undef, n)
 
-    u_norm = LinearAlgebra.norm(u)
+    u_max = isempty(u) ? zero(T) : maximum(abs, u)
+    u_norm = iszero(u_max) ? zero(T) : convert(T, u_max * LinearAlgebra.norm(u ./ u_max))
     max_rel = zero(T)
     all_ok = true
     for k in 1:2
@@ -163,7 +175,7 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
             v ./= v_norm
         end
         # Unit-norm v: step matches ||u|| (or 1 when u == 0) so u ± h*v stays at scale ||u||.
-        h = iszero(u_norm) ? one(T) : u_norm
+        h = iszero(u_norm) ? one(T) : (isfinite(u_norm) ? u_norm : u_max)
         @. u_plus = u + h * v
         @. u_minus = u - h * v
         residual!(r_plus, model, u_plus)
@@ -171,14 +183,15 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
         @. jv_fd = (r_plus - r_minus) / (T(2) * h)
         jvp!(jv, model, u, v)
 
-        abs_err = LinearAlgebra.norm(jv .- jv_fd)
+        abs_err = convert(T, LinearAlgebra.norm(jv .- jv_fd))
         floor_scale = convert(T, _verify_jvp_scale_floor(model, u, v))
-        zero_u_floor = iszero(u_norm) ?
-                       (LinearAlgebra.norm(r_plus) + LinearAlgebra.norm(r_minus)) /
-                       (T(2) * h) :
-                       zero(T)
+        fd_scale = convert(T,
+            (LinearAlgebra.norm(r_plus) + LinearAlgebra.norm(r_minus)) / (T(2) * h))
         scale = max(
-            LinearAlgebra.norm(jv), LinearAlgebra.norm(jv_fd), floor_scale, zero_u_floor)
+            convert(T, LinearAlgebra.norm(jv)),
+            convert(T, LinearAlgebra.norm(jv_fd)),
+            floor_scale,
+            fd_scale)
         rel_err = iszero(scale) ? abs_err : abs_err / scale
         all_ok &= _check_tol(abs_err, scale, atol, rtol)
         max_rel = max(max_rel, rel_err)
