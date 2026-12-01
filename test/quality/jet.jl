@@ -66,3 +66,44 @@ end
         end
     end
 end
+
+@testset "JET report_opt on ReducedMHD hot paths" begin
+    for T in (Float64, Float32)
+        for B in (
+            BSplineBasis(UniformMesh(6, zero(T) .. one(T)), 2, Periodic()) ⊗
+            BSplineBasis(UniformMesh(6, zero(T) .. T(1.2)), 3, Periodic()),
+            BSplineBasis(UniformMesh(6, zero(T) .. one(T)), 2, Dirichlet()) ⊗
+            BSplineBasis(UniformMesh(6, zero(T) .. T(1.2)), 2, Dirichlet())
+        )
+            fs = FieldSpace(B)
+            for de in (zero(T), T(0.2)), form in (:reduced, :coupled)
+
+                m = ReducedMHD(fs; de = de, formulation = form)
+                n = state_length(m)
+                u = zeros(T, n)
+                v = zeros(T, n)
+                out = zeros(T, n)
+
+                r_mass = JET.report_opt(
+                    mass_apply!, (typeof(out), typeof(m), typeof(u));
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_mass))
+
+                r_res = JET.report_opt(
+                    residual!, (typeof(out), typeof(m), typeof(u));
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_res))
+
+                r_jvp = JET.report_opt(
+                    jvp!, (typeof(out), typeof(m), typeof(u), typeof(v));
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_jvp))
+
+                r_proj = JET.report_opt(
+                    project_constraints!, (typeof(u), typeof(m));
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_proj))
+            end
+        end
+    end
+end

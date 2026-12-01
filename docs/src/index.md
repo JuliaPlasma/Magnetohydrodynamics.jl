@@ -28,5 +28,22 @@ bracket_jvp
 trilinear_form
 ```
 
+## Reduced MHD Models
+
+```@docs
+AbstractFieldModel
+ReducedMHD
+field_space
+layout
+state_length
+has_gauge
+mass_apply!
+residual!
+jvp!
+project_constraints!
+invariants
+verify_structure
+```
+
 ```@index
 ```
