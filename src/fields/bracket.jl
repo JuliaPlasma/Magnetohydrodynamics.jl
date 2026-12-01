@@ -305,23 +305,70 @@ function _make_scratch(::RawBracket, ::Type{R}, ny::Int, qx::Int, qy::Int) where
         R, ny, qx, qy)
 end
 
-function _eval_bracket!(
-        out::AbstractMatrix,
-        br::AbstractBracket{T},
-        a::AbstractMatrix,
-        b::AbstractMatrix,
-        ::Type{R},
-        add::Bool,
-        reuse::Bool
+@inline function _get_scratch(
+        br::AbstractBracket{T}, ::Type{R}, reuse::Bool
 ) where {T, R}
-    sc = if reuse && R === T
-        br.scratch
+    if reuse && R === T
+        return br.scratch
     else
         _, ny = size(br.space)
         qx, qy = size(br.W)
-        _make_scratch(br, R, ny, qx, qy)
+        return _make_scratch(br, R, ny, qx, qy)
     end
-    return _accum_bracket!(out, br, a, b, sc, add)
+end
+
+function _eval_bracket!(
+        out::AbstractMatrix,
+        br::CyclicBracket{T},
+        a::AbstractMatrix,
+        b::AbstractMatrix,
+        ::Type{R},
+        reuse::Bool
+) where {T, R}
+    sc = _get_scratch(br, R, reuse)
+    return _accum_bracket!(out, br, a, b, sc, false)
+end
+
+function _eval_bracket!(
+        out::AbstractMatrix,
+        br::RawBracket{T},
+        a::AbstractMatrix,
+        b::AbstractMatrix,
+        ::Type{R},
+        reuse::Bool
+) where {T, R}
+    sc = _get_scratch(br, R, reuse)
+    return _accum_bracket!(out, br, a, b, sc, false)
+end
+
+function _eval_jvp!(
+        out::AbstractMatrix,
+        br::CyclicBracket{T},
+        a::AbstractMatrix,
+        b::AbstractMatrix,
+        δa::AbstractMatrix,
+        δb::AbstractMatrix,
+        ::Type{R},
+        reuse::Bool
+) where {T, R}
+    sc = _get_scratch(br, R, reuse)
+    _accum_bracket!(out, br, δa, b, sc, false)
+    return _accum_bracket!(out, br, a, δb, sc, true)
+end
+
+function _eval_jvp!(
+        out::AbstractMatrix,
+        br::RawBracket{T},
+        a::AbstractMatrix,
+        b::AbstractMatrix,
+        δa::AbstractMatrix,
+        δb::AbstractMatrix,
+        ::Type{R},
+        reuse::Bool
+) where {T, R}
+    sc = _get_scratch(br, R, reuse)
+    _accum_bracket!(out, br, δa, b, sc, false)
+    return _accum_bracket!(out, br, a, δb, sc, true)
 end
 
 # ---------------------------------------------------------------------------
@@ -354,7 +401,7 @@ function bracket!(
     promote_type(eltype(out), R) === eltype(out) ||
         _throw_narrow_arg("bracket!", eltype(out), R)
 
-    _eval_bracket!(out, br, a, b, R, false, true)
+    _eval_bracket!(out, br, a, b, R, true)
     return _finalize_bracket!(out, br)
 end
 
@@ -371,7 +418,7 @@ function bracket(br::AbstractBracket{T}, a::AbstractMatrix, b::AbstractMatrix) w
 
     R = promote_type(T, eltype(a), eltype(b))
     out = Matrix{R}(undef, sz)
-    _eval_bracket!(out, br, a, b, R, false, false)
+    _eval_bracket!(out, br, a, b, R, false)
     return _finalize_bracket!(out, br)
 end
 
@@ -411,8 +458,7 @@ function bracket_jvp!(
     promote_type(eltype(out), R) === eltype(out) ||
         _throw_narrow_arg("bracket_jvp!", eltype(out), R)
 
-    _eval_bracket!(out, br, δa, b, R, false, true)
-    _eval_bracket!(out, br, a, δb, R, true, true)
+    _eval_jvp!(out, br, a, b, δa, δb, R, true)
     return _finalize_bracket!(out, br)
 end
 
@@ -439,8 +485,7 @@ function bracket_jvp(
 
     R = promote_type(T, eltype(a), eltype(b), eltype(δa), eltype(δb))
     out = Matrix{R}(undef, sz)
-    _eval_bracket!(out, br, δa, b, R, false, false)
-    _eval_bracket!(out, br, a, δb, R, true, false)
+    _eval_jvp!(out, br, a, b, δa, δb, R, false)
     return _finalize_bracket!(out, br)
 end
 
