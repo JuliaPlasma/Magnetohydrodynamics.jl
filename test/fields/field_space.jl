@@ -90,6 +90,34 @@ end
               (nbasis(by), 9 * 5)
         @test eltype(fs_nq_tuple) === T
 
+        # Lower-bound dmax = 1 (scalar and tuple) and nq = 1 (valid on degree-1 Dirichlet basis).
+        fs_dmax_1 = FieldSpace(B; nq = (3, 5), dmax = 1)
+        @test eltype(fs_dmax_1) === T
+        @test size(fs_dmax_1.W_unweighted) == (7 * 3, 9 * 5)
+        @test size(basis_values(quadratures(fs_dmax_1.quadrature)[1], 1)) ==
+              (nbasis(bx), 7 * 3)
+        @test_throws ArgumentError basis_values(quadratures(fs_dmax_1.quadrature)[1], 2)
+        @test_throws ArgumentError basis_values(quadratures(fs_dmax_1.quadrature)[2], 2)
+
+        fs_dmax_12 = FieldSpace(B; nq = (3, 5), dmax = (1, 2))
+        @test eltype(fs_dmax_12) === T
+        @test size(fs_dmax_12.W_unweighted) == (7 * 3, 9 * 5)
+        @test size(basis_values(quadratures(fs_dmax_12.quadrature)[1], 1)) ==
+              (nbasis(bx), 7 * 3)
+        @test_throws ArgumentError basis_values(quadratures(fs_dmax_12.quadrature)[1], 2)
+        @test size(basis_values(quadratures(fs_dmax_12.quadrature)[2], 2)) ==
+              (nbasis(by), 9 * 5)
+
+        B_p1 = BSplineBasis(UniformMesh(6, zero(T) .. one(T)), 1, Dirichlet()) ⊗
+               BSplineBasis(UniformMesh(7, zero(T) .. T(1.5)), 1, Dirichlet())
+        fs_nq1_scalar = FieldSpace(B_p1; nq = 1, dmax = 1)
+        @test eltype(fs_nq1_scalar) === T
+        @test size(fs_nq1_scalar.W_unweighted) == (6, 7)
+
+        fs_nq1_tuple = FieldSpace(B_p1; nq = (1, 2), dmax = (1, 2))
+        @test eltype(fs_nq1_tuple) === T
+        @test size(fs_nq1_tuple.W_unweighted) == (6, 7 * 2)
+
         # Non-Int integer types (Int32, BigInt) are accepted for nq and dmax.
         fs_int32 = FieldSpace(B; nq = (Int32(3), BigInt(4)), dmax = Int32(2))
         @test size(fs_int32.W_unweighted) == (7 * 3, 9 * 4)
@@ -159,6 +187,10 @@ end
         @test_throws r"^ArgumentError: FieldSpace: dmax" FieldSpace(B; dmax = (1, 0))
         @test_throws r"^ArgumentError: FieldSpace: dmax" FieldSpace(B; dmax = true)
         @test_throws r"^ArgumentError: FieldSpace: dmax" FieldSpace(B; dmax = (2, false))
+        @test_throws r"^ArgumentError: FieldSpace: dmax" FieldSpace(B; dmax = 2.0)
+        @test_throws r"^ArgumentError: FieldSpace: dmax" FieldSpace(B; dmax = 2.5)
+        @test_throws r"^ArgumentError: FieldSpace: dmax" FieldSpace(B; dmax = "2")
+        @test_throws r"^ArgumentError: FieldSpace: dmax" FieldSpace(B; dmax = (2, 1.5))
         @test_throws r"^ArgumentError: FieldSpace: dmax" FieldSpace(
             B; dmax = BigInt(10)^30)
         @test_throws r"^DimensionMismatch: FieldSpace: dmax" FieldSpace(B; dmax = (2,))
@@ -167,6 +199,11 @@ end
         @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(B; nq = (3, 0))
         @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(B; nq = true)
         @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(B; nq = (true, 2))
+        @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(B; nq = 2.0)
+        @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(B; nq = 2.5)
+        @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(B; nq = "2")
+        @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(B; nq = (2.0, 3))
+        @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(B; nq = [2, 2])
         @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(
             B; nq = BigInt(10)^30)
         @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(

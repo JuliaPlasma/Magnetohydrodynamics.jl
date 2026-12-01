@@ -466,6 +466,42 @@ end
                 out_st_ov, br, a_st, b_st)
             @test M_str == snap_M
 
+            # 2D slices of a 3D array mixing Integer and OrdinalRange parent indices.
+            M3 = randn(rng, T, sz[1], sz[2], 2 * sz[2] + 2)
+            v3_s1 = view(M3, :, :, 1)
+            v3_s1_dup = view(M3, 1:sz[1], 1:sz[2], 1)
+            v3_s3 = view(M3, :, :, 3)
+            v3_ir_ov = view(M3, :, 1, 1:2:(2 * sz[2]))
+            v3_ir_disj = view(M3, :, 1, 2:2:(2 * sz[2]))
+
+            snap_M3 = copy(M3)
+            @test_throws r"^ArgumentError: bracket!: output aliases" bracket!(
+                v3_s1, br, v3_ir_ov, b)
+            @test M3 == snap_M3
+            @test_throws r"^ArgumentError: bracket!: output aliases" bracket!(
+                v3_ir_ov, br, v3_s1, b)
+            @test M3 == snap_M3
+            @test_throws r"^ArgumentError: bracket_jvp!: output aliases" bracket_jvp!(
+                v3_s1, br, a, v3_ir_ov, δa, δb)
+            @test M3 == snap_M3
+            @test_throws r"^ArgumentError: bracket_jvp!: output aliases" bracket_jvp!(
+                v3_ir_ov, br, v3_s1, b, δa, δb)
+            @test M3 == snap_M3
+            @test_throws r"^ArgumentError: bracket!: output aliases" bracket!(
+                v3_s1, br, v3_s1_dup, b)
+            @test M3 == snap_M3
+
+            @test bracket!(v3_s3, br, v3_ir_disj, b) === v3_s3
+            @test v3_s3 ≈ bracket(br, Matrix(v3_ir_disj), b) rtol = 16 * eps(T)
+            @test bracket!(v3_ir_disj, br, v3_s3, b) === v3_ir_disj
+            @test v3_ir_disj ≈ bracket(br, Matrix(v3_s3), b) rtol = 16 * eps(T)
+            @test bracket_jvp!(v3_s3, br, a, v3_ir_disj, δa, δb) === v3_s3
+            @test v3_s3 ≈ bracket_jvp(br, a, Matrix(v3_ir_disj), δa, δb) rtol = 16 * eps(T)
+            @test bracket_jvp!(v3_ir_disj, br, v3_s3, b, δa, δb) === v3_ir_disj
+            @test v3_ir_disj ≈ bracket_jvp(br, Matrix(v3_s3), b, δa, δb) rtol = 16 * eps(T)
+            @test bracket!(v3_s3, br, v3_s1, b) === v3_s3
+            @test v3_s3 ≈ bracket(br, Matrix(v3_s1), b) rtol = 16 * eps(T)
+
             # Non-1-based arrays rejected without modifying out.
             out = copy(out_init)
             zb = ZeroBasedMatrix(copy(a))
