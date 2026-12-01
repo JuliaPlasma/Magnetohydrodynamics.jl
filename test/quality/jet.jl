@@ -5,6 +5,7 @@
 
 using JET
 using Magnetohydrodynamics
+using SimpleSplines
 using Test
 
 @testset "JET report_package" begin
@@ -16,4 +17,52 @@ using Test
     reports = JET.get_reports(result)
     isempty(reports) || show(result)
     @test isempty(reports)
+end
+
+@testset "JET report_opt on field hot paths" begin
+    for T in (Float64, Float32)
+        B = BSplineBasis(UniformMesh(6, zero(T) .. one(T)), 3, Periodic()) ⊗
+            BSplineBasis(UniformMesh(8, zero(T) .. T(1.5)), 2, Free())
+        fs = FieldSpace(B)
+        mfs = MultiFieldSpace((a = fs, b = fs), (out = fs,))
+        layout = FieldLayout(mfs)
+        u = zeros(T, length(layout))
+        a = zeros(T, size(B)...)
+        b = zeros(T, size(B)...)
+        δa = zeros(T, size(B)...)
+        δb = zeros(T, size(B)...)
+        out = zeros(T, size(B)...)
+        av = field_view(u, layout, :a)
+        bv = field_view(u, layout, :b)
+        ov = field_view(u, layout, :out)
+
+        r_view = JET.report_opt(
+            field_view, (typeof(u), typeof(layout), Symbol);
+            target_modules = (Magnetohydrodynamics,))
+        @test isempty(JET.get_reports(r_view))
+
+        for br in (CyclicBracket(fs), RawBracket(fs))
+            r_br_mat = JET.report_opt(
+                bracket!, (typeof(out), typeof(br), typeof(a), typeof(b));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_br_mat))
+
+            r_br_view = JET.report_opt(
+                bracket!, (typeof(ov), typeof(br), typeof(av), typeof(bv));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_br_view))
+
+            r_jvp_mat = JET.report_opt(
+                bracket_jvp!,
+                (typeof(out), typeof(br), typeof(a), typeof(b), typeof(δa), typeof(δb));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_jvp_mat))
+
+            r_jvp_view = JET.report_opt(
+                bracket_jvp!,
+                (typeof(ov), typeof(br), typeof(av), typeof(bv), typeof(av), typeof(bv));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_jvp_view))
+        end
+    end
 end

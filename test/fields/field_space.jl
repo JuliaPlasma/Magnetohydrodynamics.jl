@@ -1,0 +1,280 @@
+using Test
+using LinearAlgebra
+using Random
+using SimpleSplines
+using Magnetohydrodynamics
+
+struct ZeroBasedMatrix{T} <: AbstractMatrix{T}
+    data::Matrix{T}
+end
+Base.size(A::ZeroBasedMatrix) = size(A.data)
+Base.axes(A::ZeroBasedMatrix) = (0:(size(A.data, 1) - 1), 0:(size(A.data, 2) - 1))
+Base.getindex(A::ZeroBasedMatrix, i::Int, j::Int) = A.data[i + 1, j + 1]
+Base.setindex!(A::ZeroBasedMatrix, v, i::Int, j::Int) = (A.data[i + 1, j + 1] = v)
+
+struct ZeroBasedVector{T} <: AbstractVector{T}
+    data::Vector{T}
+end
+Base.size(v::ZeroBasedVector) = size(v.data)
+Base.axes(v::ZeroBasedVector) = (0:(length(v.data) - 1),)
+Base.getindex(v::ZeroBasedVector, i::Int) = v.data[i + 1]
+Base.setindex!(v::ZeroBasedVector, val, i::Int) = (v.data[i + 1] = val)
+
+_allocations_1(f::F, a::A) where {F, A} = (f(a); @allocated f(a))
+function _allocations_view(u::U, layout::L, name::Symbol) where {U, L}
+    field_view(u, layout, name)
+    return @allocated field_view(u, layout, name)
+end
+
+@testset "FieldSpace construction, accessors, lift, and weights" begin
+    rng = MersenneTwister(101)
+
+    for T in (Float64, Float32)
+        # Sweep degrees 1:4, uniform & graded meshes, all 4 BCs, non-square grids and domains.
+        bcs = (Periodic(), Dirichlet(), Free(), Neumann())
+        for p in 1:4
+            bc_x = bcs[p]
+            bc_y = bcs[mod1(p + 1, 4)]
+            mx = UniformMesh(6 + p, zero(T) .. T(1.3))
+            my = GradedMesh(8 + p, T(0.25) .. T(2.1))
+            B = BSplineBasis(mx, p, bc_x) ⊗ BSplineBasis(my, mod1(p + 1, 4), bc_y)
+
+            fs = FieldSpace(B)
+            @test eltype(fs) === T
+            @test eltype(typeof(fs)) === T
+            @test ndims(fs) == 2
+            @test ndims(typeof(fs)) == 2
+            @test size(fs) == size(B)
+            @test size(fs, 1) == size(B, 1)
+            @test size(fs, 2) == size(B, 2)
+            @test size(fs, 3) == 1
+            @test_throws BoundsError size(fs, 0)
+            @test nbasis(fs) == nbasis(B)
+            @test length(fs) == length(B)
+            @test basis(fs) === B
+            @test fs.lift === nothing
+
+            q_ref = TensorProductQuadrature(B)
+            @test mass_matrix(mass_operator(fs)) == mass_matrix(mass_operator(q_ref))
+
+            qx, qy = quadratures(q_ref)
+            @test fs.X0 == basis_values(qx, 0)
+            @test fs.X1 == basis_values(qx, 1)
+            @test fs.Y0 == basis_values(qy, 0)
+            @test fs.Y1 == basis_values(qy, 1)
+            @test fs.X0T == transpose(fs.X0)
+            @test fs.X1T == transpose(fs.X1)
+            @test fs.Y0T == transpose(fs.Y0)
+            @test fs.Y1T == transpose(fs.Y1)
+            @test fs.W_unweighted isa Matrix{T}
+            @test fs.W_weighted isa Matrix{T}
+            @test fs.W_weighted == fs.W_unweighted
+            @test fs.W_weighted !== fs.W_unweighted
+        end
+
+        # Custom nq (scalar and tuple) and dmax.
+        bx = BSplineBasis(UniformMesh(7, T(1.0) .. T(2.5)), 2, Free())
+        by = BSplineBasis(GradedMesh(9, T(-0.5) .. T(1.4)), 3, Periodic())
+        B = bx ⊗ by
+
+        fs_nq_scalar = FieldSpace(B; nq = 4, dmax = 2)
+        @test size(fs_nq_scalar.W_unweighted) == (7 * 4, 9 * 4)
+        @test size(basis_values(quadratures(fs_nq_scalar.quadrature)[1], 2)) ==
+              (nbasis(bx), 7 * 4)
+
+        fs_nq_tuple = FieldSpace(B; nq = (3, 5), dmax = 1)
+        @test size(fs_nq_tuple.W_unweighted) == (7 * 3, 9 * 5)
+        @test eltype(fs_nq_tuple) === T
+
+        # Lift storage in precision T and defensive copy (mutating caller input does not affect fs.lift).
+        lift_in = randn(rng, Float64, size(B)...)
+        lift_copy = copy(lift_in)
+        fs_lift = FieldSpace(B; lift = lift_in)
+        @test fs_lift.lift isa Matrix{T}
+        @test fs_lift.lift == T.(lift_copy)
+        lift_in .= 999.0
+        @test fs_lift.lift == T.(lift_copy)
+
+        # Geometric weight: 1/R via w(x, y), w((x, y)), and Matrix{T} / Matrix{Float64}.
+        w_2arg(x, y) = inv(x) + T(0.1) * y^2
+        w_1arg(pt) = inv(pt[1]) + T(0.1) * pt[2]^2
+        fs_w2 = FieldSpace(B; weight = w_2arg)
+        fs_w1 = FieldSpace(B; weight = w_1arg)
+        qx, qy = quadratures(fs_w2.quadrature)
+        xs = quadrature_nodes(qx)
+        ys = quadrature_nodes(qy)
+        W_user = [T(inv(x) + T(0.1) * y^2) for x in xs, y in ys]
+        fs_wmat = FieldSpace(B; weight = W_user)
+
+        @test fs_w2.W_weighted isa Matrix{T}
+        @test fs_w1.W_weighted isa Matrix{T}
+        @test fs_wmat.W_weighted isa Matrix{T}
+        @test fs_w2.W_weighted ≈ fs_w1.W_weighted rtol = 8 * eps(T)
+        @test fs_w2.W_weighted ≈ fs_wmat.W_weighted rtol = 8 * eps(T)
+        @test fs_w2.W_unweighted == fs_wmat.W_unweighted
+        @test !(fs_w2.W_weighted ≈ fs_w2.W_unweighted)
+
+        # Pure 1/R weight integral check: ∫∫ (1/R) dR dZ = log(2.5 / 1.0) * 1.9.
+        fs_invR = FieldSpace(B; weight = (r, z) -> inv(r))
+        expected_int = T(log(2.5 / 1.0) * (1.4 - (-0.5)))
+        @test sum(fs_invR.W_weighted) ≈ expected_int rtol = 1e-4
+
+        # Weight matrix in wider precision narrows cleanly to T and copies caller storage.
+        W_f64 = Float64.(W_user)
+        W_f64_snap = copy(W_f64)
+        fs_wf64 = FieldSpace(B; weight = W_f64)
+        W_f64 .= -1.0
+        @test fs_wf64.W_weighted isa Matrix{T}
+        @test fs_wf64.W_weighted ≈ T.(fs_wf64.W_unweighted .* W_f64_snap) rtol = 8 * eps(T)
+
+        # Rejected inputs validate all FieldSpace constructor guards.
+        @test_throws r"^ArgumentError: FieldSpace: dmax" FieldSpace(B; dmax = 0)
+        @test_throws r"^ArgumentError: FieldSpace: dmax" FieldSpace(B; dmax = -2)
+        @test_throws r"^ArgumentError: FieldSpace: dmax" FieldSpace(B; dmax = (1, 0))
+        @test_throws r"^DimensionMismatch: FieldSpace: dmax" FieldSpace(B; dmax = (2,))
+        @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(B; nq = 0)
+        @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(B; nq = -1)
+        @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(B; nq = (3, 0))
+        @test_throws r"^DimensionMismatch: FieldSpace: nq" FieldSpace(B; nq = (3,))
+
+        bad_lift = zeros(T, size(B, 1) + 1, size(B, 2))
+        @test_throws r"^DimensionMismatch: FieldSpace: lift" FieldSpace(B; lift = bad_lift)
+        bad_lift2 = zeros(T, size(B, 1), size(B, 2) - 1)
+        @test_throws r"^DimensionMismatch: FieldSpace: lift" FieldSpace(B; lift = bad_lift2)
+        @test_throws r"^ArgumentError: FieldSpace: lift" FieldSpace(B; lift = 1.0)
+        @test_throws r"^ArgumentError: FieldSpace: lift" FieldSpace(
+            B; lift = ZeroBasedMatrix(zeros(T, size(B)...)))
+
+        qx_n, qy_n = size(fs_w2.W_unweighted)
+        bad_w1 = ones(T, qx_n + 1, qy_n)
+        bad_w2 = ones(T, qx_n, qy_n - 1)
+        @test_throws r"^DimensionMismatch: FieldSpace: weight" FieldSpace(B; weight = bad_w1)
+        @test_throws r"^DimensionMismatch: FieldSpace: weight" FieldSpace(B; weight = bad_w2)
+        @test_throws r"^ArgumentError: FieldSpace: weight" FieldSpace(B; weight = 42)
+        @test_throws r"^ArgumentError: FieldSpace: weight" FieldSpace(
+            B; weight = ZeroBasedMatrix(ones(T, qx_n, qy_n)))
+    end
+end
+
+@testset "MultiFieldSpace and FieldLayout heterogeneous layouts, views, and guards" begin
+    for T in (Float64, Float32)
+        # Build 5 genuinely heterogeneous FieldSpaces (different grids, degrees, BCs).
+        fs1 = FieldSpace(
+            BSplineBasis(UniformMesh(6, zero(T) .. T(1.0)), 1, Periodic()) ⊗
+            BSplineBasis(UniformMesh(7, zero(T) .. T(1.5)), 2, Periodic()))
+        fs2 = FieldSpace(
+            BSplineBasis(UniformMesh(8, zero(T) .. T(1.2)), 2, Dirichlet()) ⊗
+            BSplineBasis(GradedMesh(6, zero(T) .. T(1.3)), 3, Free()))
+        fs3 = FieldSpace(
+            BSplineBasis(GradedMesh(5, T(0.1) .. T(1.4)), 3, Neumann()) ⊗
+            BSplineBasis(UniformMesh(9, zero(T) .. T(2.0)), 1, Dirichlet()))
+        fs4 = FieldSpace(
+            BSplineBasis(UniformMesh(7, zero(T) .. T(1.1)), 4, Free()) ⊗
+            BSplineBasis(GradedMesh(5, zero(T) .. T(0.9)), 2, Neumann()))
+        fs5 = FieldSpace(
+            BSplineBasis(GradedMesh(6, T(1.0) .. T(2.2)), 2, Periodic()) ⊗
+            BSplineBasis(UniformMesh(8, zero(T) .. T(1.7)), 3, Dirichlet()))
+
+        configs = [
+            ("2-field (2 dyn, 0 alg)", (f1 = fs1, f2 = fs2), NamedTuple()),
+            ("3-field (2 dyn, 1 alg)", (f1 = fs1, f2 = fs2), (g1 = fs3,)),
+            ("4-field (2 dyn, 2 alg)", (f1 = fs1, f2 = fs2), (g1 = fs3, g2 = fs4)),
+            ("4-field (3 dyn, 1 alg)", (f1 = fs1, f2 = fs2, f3 = fs3), (g1 = fs4,)),
+            (
+                "5-field (4 dyn, 1 alg)",
+                (f1 = fs1, f2 = fs2, f3 = fs3, f4 = fs4),
+                (g1 = fs5,)
+            )
+        ]
+
+        for (label, dyn, alg) in configs
+            mfs = isempty(alg) ? MultiFieldSpace(dyn) : MultiFieldSpace(dyn, alg)
+            layout = FieldLayout(mfs)
+
+            @test eltype(mfs) === T
+            @test eltype(typeof(mfs)) === T
+            @test dynamical_fields(mfs) === keys(dyn)
+            @test algebraic_fields(mfs) === keys(alg)
+            @test dynamical_fields(layout) === keys(dyn)
+            @test algebraic_fields(layout) === keys(alg)
+
+            all_pairs = vcat(collect(pairs(dyn)), collect(pairs(alg)))
+            expected_total = sum(length(sp) for (_, sp) in all_pairs)
+            @test length(mfs) == expected_total
+            @test length(layout) == expected_total
+            @test keys(mfs) === Tuple(first.(all_pairs))
+            @test keys(layout) === Tuple(first.(all_pairs))
+
+            # Round-trip distinct sentinel values through every field_view.
+            u = fill(T(-999), length(layout))
+            views = Dict{Symbol, Any}()
+            expected_offset = 0
+            for (k, (name, sp)) in enumerate(all_pairs)
+                @test mfs[name] === sp
+                v = field_view(u, layout, name)
+                @test eltype(v) === T
+                @test size(v) == size(sp)
+                sentinel = reshape(
+                    T.(collect((1000 * k + 1):(1000 * k + length(sp)))), size(sp))
+                v .= sentinel
+                views[name] = (
+                    v, sentinel, (expected_offset + 1):(expected_offset + length(sp)))
+                expected_offset += length(sp)
+            end
+
+            # Verify every slice is contiguous, disjoint, uncorrupted, and matches column-major order.
+            for (name, (v, sentinel, rng_expected)) in views
+                @test v == sentinel
+                @test u[rng_expected] == vec(sentinel)
+            end
+            all_names = first.(all_pairs)
+            for i in eachindex(all_names), j in (i + 1):length(all_names)
+
+                @test !Base.mightalias(views[all_names[i]][1], views[all_names[j]][1])
+            end
+
+            # Type uniformity across heterogeneous shapes and zero-allocation check.
+            v_first = views[all_names[1]][1]
+            for name in all_names
+                @test typeof(views[name][1]) === typeof(v_first)
+            end
+
+            # Zero-allocation behind concrete function barrier (skipped where a run forces --check-bounds=yes).
+            @test _allocations_1(collect, u) > 0
+            if Base.JLOptions().check_bounds != 1
+                for name in all_names
+                    @test _allocations_view(u, layout, name) == 0
+                end
+            end
+
+            # Guard checks on field_view.
+            @test_throws r"^DimensionMismatch: field_view:" field_view(
+                zeros(T, length(layout) - 1), layout, all_names[1])
+            @test_throws r"^DimensionMismatch: field_view:" field_view(
+                zeros(T, length(layout) + 1), layout, all_names[1])
+            @test_throws r"^ArgumentError: field_view:" field_view(
+                ZeroBasedVector(zeros(T, length(layout))), layout, all_names[1])
+            @test_throws KeyError(:nonexistent) field_view(u, layout, :nonexistent)
+            @test_throws KeyError(:nonexistent) mfs[:nonexistent]
+        end
+
+        # MultiFieldSpace constructor guards.
+        @test_throws r"^ArgumentError: MultiFieldSpace: dynamical fields must be non-empty" MultiFieldSpace(
+            NamedTuple())
+        @test_throws r"^ArgumentError: MultiFieldSpace: duplicate field name :b" MultiFieldSpace(
+            (a = fs1, b = fs2), (b = fs3,))
+        @test_throws r"^ArgumentError: MultiFieldSpace: dynamical field :a must be a FieldSpace" MultiFieldSpace(
+            (a = 123,))
+        @test_throws r"^ArgumentError: MultiFieldSpace: algebraic field :g must be a FieldSpace" MultiFieldSpace(
+            (a = fs1,), (g = "bad",))
+
+        other_T = T === Float64 ? Float32 : Float64
+        fs_other = FieldSpace(
+            BSplineBasis(UniformMesh(6, zero(other_T) .. one(other_T)), 2, Periodic()) ⊗
+            BSplineBasis(UniformMesh(6, zero(other_T) .. one(other_T)), 2, Periodic()))
+        @test_throws r"^ArgumentError: MultiFieldSpace: dynamical field :b has eltype" MultiFieldSpace(
+            (a = fs1, b = fs_other))
+        @test_throws r"^ArgumentError: MultiFieldSpace: algebraic field :g has eltype" MultiFieldSpace(
+            (a = fs1,), (g = fs_other,))
+    end
+end
