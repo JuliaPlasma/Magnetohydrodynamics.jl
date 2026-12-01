@@ -319,7 +319,7 @@ end
                 @test norm(vec(out_a) .- fd_a) <= 8 * eps(T) * norm(fd_a)
                 @test norm(vec(out_b) .- fd_b) <= 8 * eps(T) * norm(fd_b)
 
-                # Input aliasing (a === b, δa === δb, a === δa) is permitted.
+                # Input aliasing (a === b, δa === δb) is permitted.
                 out_same = zeros(T, size(B)...)
                 @test bracket_jvp!(out_same, br, a, a, δa, δa) === out_same
                 fd_same = ForwardDiff.derivative(

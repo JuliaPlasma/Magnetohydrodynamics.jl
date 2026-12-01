@@ -131,7 +131,7 @@ end
         lift_in .= 999.0
         @test fs_lift.lift == T.(lift_copy)
 
-        # SubArray and Transpose lift and weight matrices are accepted and defensively copied.
+        # SubArray and Transpose lift matrices are accepted.
         lift_pad = randn(rng, T, size(B, 1) + 2, size(B, 2) + 2)
         lift_sub = view(lift_pad, 2:(size(B, 1) + 1), 2:(size(B, 2) + 1))
         fs_lift_sub = FieldSpace(B; lift = lift_sub)
