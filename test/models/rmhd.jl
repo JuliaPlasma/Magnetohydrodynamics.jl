@@ -1146,7 +1146,7 @@ end
         @test res_unproj.elliptic_error > T(1e-2)
         @test_throws AssertionError verify_structure(mc, u_unproj; throw_on_failure = true)
 
-        # Constant-shifted φ isolates elliptic_error (DM2): bracket, JVP, and invariants all pass
+        # Constant-shifted φ isolates elliptic_error: bracket, JVP, and invariants all pass
         u_gauge_bad = copy(u_unproj)
         project_constraints!(u_gauge_bad, mc)
         lay_c = layout(mc)
