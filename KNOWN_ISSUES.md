@@ -32,3 +32,15 @@
   on a valid model. This is an IEEE 754 precision limit of quadratic `residual!`.
 - **kind:** found late
 - **found:** 2026-12-01 (Pre-flight `verify_structure` clause)
+
+### K4 · `_verify_jvp` overflows `T(2) * h` to `Inf` when `h > floatmax(T) / 2` on linear custom models
+
+- **location:** `src/models/abstract_model.jl:183`
+- **evidence:** In `_verify_jvp`, `h = iszero(u_norm) ? one(T) : (isfinite(u_norm) ? u_norm : u_max)`
+  sets `h > floatmax(T) / 2` when `norm(u) > floatmax(T) / 2`, so `T(2) * h` in
+  `@. jv_fd = (r_plus - r_minus) / (T(2) * h)` (line 183) and `fd_scale` (line 189) overflows to
+  `Inf` and yields `jv_fd == 0`. Unreachable for quadratic `ReducedMHD` (whose residual overflows
+  well below `sqrt(floatmax(T))`), but reachable for a custom linear `AbstractFieldModel` whose
+  `residual!` stays finite near `floatmax(T)`.
+- **kind:** found late
+- **found:** 2026-12-01 (Pre-flight `verify_structure` clause)
