@@ -93,15 +93,58 @@ function _det_fill!(A::AbstractArray{T}, seed::UInt64) where {T}
     return A
 end
 
+# Internal tolerance checks with true absolute/relative semantics: abs_err <= max(atol, rtol * scale).
+@inline function _check_tol(abs_err::T, scale::T, atol::T, rtol::T) where {T}
+    isfinite(abs_err) && isfinite(scale) || return false
+    rel_err = iszero(scale) ? abs_err : abs_err / scale
+    isfinite(rel_err) || return false
+    return abs_err <= atol || (scale > zero(T) && rel_err <= rtol)
+end
+
+@inline function _check_scaled_tol(
+        abs_hat::T, scale_hat::T, mult::Float64, atol::T, rtol::T
+) where {T}
+    isfinite(abs_hat) && isfinite(scale_hat) || return false
+    rel_err = iszero(scale_hat) ? abs_hat : abs_hat / scale_hat
+    isfinite(rel_err) || return false
+    scale_hat > zero(T) && rel_err <= rtol && return true
+    iszero(abs_hat) && return true
+    atol > zero(T) || return false
+    return Float64(abs_hat) * mult <= Float64(atol)
+end
+
 # Internal verification hooks extended by concrete models such as ReducedMHD.
 _verify_bracket_error(model::AbstractFieldModel) = zero(eltype(model))
 _verify_elliptic_error(model::AbstractFieldModel, ::AbstractVector) = zero(eltype(model))
 _verify_invariant_errors(::AbstractFieldModel, ::AbstractVector) = NamedTuple()
+function _verify_jvp_scale_floor(model::AbstractFieldModel, ::AbstractVector, ::AbstractVector)
+    zero(eltype(model))
+end
 
-function _verify_jvp_error(model::AbstractFieldModel, state::AbstractVector)
-    T = eltype(model)
+function _verify_bracket(model::AbstractFieldModel, atol::T, rtol::T) where {T}
+    err = convert(T, _verify_bracket_error(model))
+    ok = isfinite(err) && (err <= atol || err <= rtol)
+    return ok, err
+end
+
+function _verify_elliptic(
+        model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T
+) where {T}
+    err = convert(T, _verify_elliptic_error(model, u))
+    ok = isfinite(err) && (err <= atol || err <= rtol)
+    return ok, err
+end
+
+function _verify_invariants(
+        model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T
+) where {T}
+    errs = _verify_invariant_errors(model, u)
+    ok = all(e -> isfinite(e) && (e <= atol || e <= rtol), values(errs))
+    return ok, errs
+end
+
+function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) where {T}
     n = state_length(model)
-    u = Vector{T}(state)
     v = Vector{T}(undef, n)
     u_plus = Vector{T}(undef, n)
     u_minus = Vector{T}(undef, n)
@@ -111,11 +154,16 @@ function _verify_jvp_error(model::AbstractFieldModel, state::AbstractVector)
     jv_fd = Vector{T}(undef, n)
 
     u_norm = LinearAlgebra.norm(u)
-    max_err = zero(T)
+    max_rel = zero(T)
+    all_ok = true
     for k in 1:2
         _det_fill!(v, UInt64(0x6d68645f6a767000) + UInt64(k))
         v_norm = LinearAlgebra.norm(v)
-        h = iszero(v_norm) ? one(T) : max(u_norm, one(T)) / v_norm
+        if !iszero(v_norm)
+            v ./= v_norm
+        end
+        # Unit-norm v: step matches ||u|| (or 1 when u == 0) so u ± h*v stays at scale ||u||.
+        h = iszero(u_norm) ? one(T) : u_norm
         @. u_plus = u + h * v
         @. u_minus = u - h * v
         residual!(r_plus, model, u_plus)
@@ -123,16 +171,19 @@ function _verify_jvp_error(model::AbstractFieldModel, state::AbstractVector)
         @. jv_fd = (r_plus - r_minus) / (T(2) * h)
         jvp!(jv, model, u, v)
 
-        diff_norm = LinearAlgebra.norm(jv .- jv_fd)
+        abs_err = LinearAlgebra.norm(jv .- jv_fd)
+        floor_scale = convert(T, _verify_jvp_scale_floor(model, u, v))
+        zero_u_floor = iszero(u_norm) ?
+                       (LinearAlgebra.norm(r_plus) + LinearAlgebra.norm(r_minus)) /
+                       (T(2) * h) :
+                       zero(T)
         scale = max(
-            LinearAlgebra.norm(jv),
-            LinearAlgebra.norm(jv_fd),
-            (LinearAlgebra.norm(r_plus) + LinearAlgebra.norm(r_minus)) / (T(2) * h)
-        )
-        err = iszero(scale) ? diff_norm : diff_norm / scale
-        max_err = max(max_err, err)
+            LinearAlgebra.norm(jv), LinearAlgebra.norm(jv_fd), floor_scale, zero_u_floor)
+        rel_err = iszero(scale) ? abs_err : abs_err / scale
+        all_ok &= _check_tol(abs_err, scale, atol, rtol)
+        max_rel = max(max_rel, rel_err)
     end
-    return max_err
+    return all_ok, convert(T, max_rel)
 end
 
 function _validate_tol(name::String, val, ::Type{T}) where {T}
@@ -156,8 +207,14 @@ Run pre-flight structural verification checks on `model` at `state`:
 3. analytic [`jvp!`](@ref) accuracy against exact quadratic central differences;
 4. semi-discrete conservation of all model invariants at `state`.
 
-Returns a `NamedTuple` `(; passed, bracket_error, elliptic_error, jvp_error, invariant_errors)`.
-When `!passed && throw_on_failure`, throws `AssertionError`.
+Each check passes when `abs_err <= max(atol, rtol * scale)` (equivalently `abs_err <= atol`
+or `rel_err <= rtol`). When both `atol` and `rtol` are `nothing`, `atol = zero(T)` and
+`rtol = 128 * eps(T)` are used where `T = eltype(model)`; passing only one sets the other to
+`zero(T)`.
+
+Returns a `NamedTuple` `(; passed, bracket_error, elliptic_error, jvp_error, invariant_errors)`
+reporting the relative errors of the four checks. When `!passed && throw_on_failure`, throws
+`AssertionError`.
 """
 function verify_structure(
         model::AbstractFieldModel,
@@ -175,29 +232,31 @@ function verify_structure(
         "verify_structure: state contains non-finite entries"))
 
     T = eltype(model)
-    tol = if atol === nothing && rtol === nothing
-        T(128) * eps(T)
-    elseif atol !== nothing && rtol === nothing
-        _validate_tol("atol", atol, T)
-    elseif atol === nothing && rtol !== nothing
-        _validate_tol("rtol", rtol, T)
-    else
-        max(_validate_tol("atol", atol, T), _validate_tol("rtol", rtol, T))
+    u = Vector{T}(undef, n)
+    @inbounds for i in 1:n
+        val = convert(T, state[i])
+        isfinite(val) || throw(ArgumentError(
+            "verify_structure: state entry overflows $T to non-finite value"))
+        u[i] = val
     end
 
-    bracket_error = _verify_bracket_error(model)
-    elliptic_error = _verify_elliptic_error(model, state)
-    jvp_error = _verify_jvp_error(model, state)
-    invariant_errors = _verify_invariant_errors(model, state)
+    atol_T = atol === nothing ? zero(T) : _validate_tol("atol", atol, T)
+    rtol_T = rtol === nothing ? (atol === nothing ? T(128) * eps(T) : zero(T)) :
+             _validate_tol("rtol", rtol, T)
 
-    passed = isfinite(bracket_error) && bracket_error <= tol &&
-             isfinite(elliptic_error) && elliptic_error <= tol &&
-             isfinite(jvp_error) && jvp_error <= tol &&
-             all(e -> isfinite(e) && e <= tol, values(invariant_errors))
+    bracket_ok, bracket_error = _verify_bracket(model, atol_T, rtol_T)
+    elliptic_ok, elliptic_error = _verify_elliptic(model, u, atol_T, rtol_T)
+    jvp_ok, jvp_error = _verify_jvp(model, u, atol_T, rtol_T)
+    invariants_ok, invariant_errors = _verify_invariants(model, u, atol_T, rtol_T)
+
+    passed = bracket_ok && isfinite(bracket_error) &&
+             elliptic_ok && isfinite(elliptic_error) &&
+             jvp_ok && isfinite(jvp_error) &&
+             invariants_ok && all(isfinite, values(invariant_errors))
 
     if !passed && throw_on_failure
         throw(AssertionError(
-            "verify_structure failed (tol = $tol): " *
+            "verify_structure failed (atol = $atol_T, rtol = $rtol_T): " *
             "bracket_error = $bracket_error, elliptic_error = $elliptic_error, " *
             "jvp_error = $jvp_error, invariant_errors = $invariant_errors"))
     end

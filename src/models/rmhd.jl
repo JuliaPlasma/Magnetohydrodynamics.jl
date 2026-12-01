@@ -37,7 +37,7 @@ end
 @doc raw"""
     ReducedMHD(space::FieldSpace{T};
                de = zero(T),
-               formulation::Symbol = :reduced,
+               formulation = :reduced,
                bracket = CyclicBracket(space))
 
 Galerkin weak-form Ideal (``d_e = 0``) and Inertial (``d_e > 0``) 2D Reduced
@@ -51,20 +51,28 @@ Two formulations are supported:
   algebraic fields `(:phi, :j)`, and an appended scalar Lagrange multiplier ``\lambda``
   enforcing ``\int_\Omega \phi\,dx\,dy = 0`` when both axes of `space` are periodic
   (`has_gauge == true`, `state_length == 4 * nbasis(space) + 1`), or without a gauge slot on
-  homogeneous Dirichlet spaces (`has_gauge == false`, `state_length == 4 * nbasis(space)`).
+  homogeneous Dirichlet (or mixed Dirichlet) spaces (`has_gauge == false`,
+  `state_length == 4 * nbasis(space)`).
 
 The preallocated workspace makes [`mass_apply!`](@ref), [`residual!`](@ref), [`jvp!`](@ref),
-and [`project_constraints!`](@ref) allocation-free on matching `Vector{T}` buffers. One model
-instance belongs to one task.
+and [`project_constraints!`](@ref) allocation-free on matching `Vector{T}` buffers. Because the
+internal `PoissonSolvers` factorizations operate at precision `T`, `:reduced` [`residual!`](@ref)
+and [`jvp!`](@ref) as well as [`invariants`](@ref) require real inputs representable in `T`
+without narrowing, and [`project_constraints!`](@ref) requires `eltype(u) === T`; `:coupled`
+[`mass_apply!`](@ref), [`residual!`](@ref), and [`jvp!`](@ref) (and `:reduced`
+[`mass_apply!`](@ref)) accept wider element types such as `ForwardDiff.Dual`. One model instance
+belongs to one task.
 """
 struct ReducedMHD{
     T,
     F,
+    MFS <: MultiFieldSpace{T},
     LAY <: FieldLayout,
     BR <: AbstractBracket{T},
     PS,
     MS
 } <: AbstractFieldModel
+    space::MFS
     layout::LAY
     bracket::BR
     de::T
@@ -86,7 +94,7 @@ end
 function ReducedMHD(
         space::FieldSpace{T};
         de = zero(T),
-        formulation::Symbol = :reduced,
+        formulation = :reduced,
         bracket = CyclicBracket(space)
 ) where {T}
     if !(de isa Real) || de isa Bool || !isfinite(de) || de < 0
@@ -96,6 +104,10 @@ function ReducedMHD(
     de_T = convert(T, de)
     isfinite(de_T) || throw(ArgumentError(
         "ReducedMHD: de overflows in $T for de = $(repr(de))"))
+    if de > 0 && iszero(de_T)
+        throw(ArgumentError(
+            "ReducedMHD: positive de underflows to zero in $T for de = $(repr(de))"))
+    end
     de_T = iszero(de_T) ? zero(T) : de_T
     de2 = de_T * de_T
     isfinite(de2) || throw(ArgumentError(
@@ -151,12 +163,13 @@ function ReducedMHD(
     return ReducedMHD{
         T,
         formulation,
+        typeof(mfs),
         typeof(lay),
         typeof(bracket),
         typeof(poisson_solver),
         typeof(mass_solver)
     }(
-        lay, bracket, de_T, formulation, periodic, gauge,
+        mfs, lay, bracket, de_T, formulation, periodic, gauge,
         M1, K1, M2T, K2T, iota, area,
         poisson_solver, helmholtz_solver, mass_solver, work
     )
@@ -164,16 +177,9 @@ end
 
 @inline _scalar_space(model::ReducedMHD) = model.bracket.space
 
-function field_space(model::ReducedMHD{T, :reduced}) where {T}
-    sp = _scalar_space(model)
-    return MultiFieldSpace((; omega = sp, psi_bar = sp))
-end
-
-function field_space(model::ReducedMHD{T, :coupled}) where {T}
-    sp = _scalar_space(model)
-    return MultiFieldSpace((; omega = sp, psi = sp), (; phi = sp, j = sp))
-end
-
+Base.eltype(::ReducedMHD{T}) where {T} = T
+Base.eltype(::Type{<:ReducedMHD{T}}) where {T} = T
+field_space(model::ReducedMHD) = model.space
 layout(model::ReducedMHD) = model.layout
 has_gauge(model::ReducedMHD) = model.gauge
 
@@ -198,10 +204,60 @@ end
         "$fn: output element type $outT cannot hold promoted element type $reqT without narrowing"))
 end
 
+@noinline function _throw_rmhd_input_eltype(
+        fn::String, arg::String, gotT::Type, modelT::Type
+)
+    throw(ArgumentError(
+        "$fn: $arg element type $gotT cannot be represented at model precision $modelT " *
+        "without narrowing; elliptic solves operate at precision $modelT"))
+end
+
+@noinline function _throw_rmhd_state_eltype(fn::String, gotT::Type, modelT::Type)
+    throw(ArgumentError(
+        "$fn: state element type $gotT must match model element type $modelT"))
+end
+
 @inline function _check_vec(fn::String, arg::String, v::AbstractVector, n::Int)
     Base.has_offset_axes(v) && _throw_rmhd_offset(fn, arg)
     length(v) == n || _throw_rmhd_length(fn, arg, length(v), n)
     return nothing
+end
+
+@inline function _check_precision_input(
+        fn::String, arg::String, v::AbstractVector, ::Type{T}
+) where {T}
+    V = eltype(v)
+    if !(V <: Real) || V === Bool || promote_type(T, V) !== T
+        _throw_rmhd_input_eltype(fn, arg, V, T)
+    end
+    return nothing
+end
+
+@inline function _check_unary_op(
+        fn::String, out_name::String, out::AbstractVector,
+        model::ReducedMHD{T}, u::AbstractVector
+) where {T}
+    n = state_length(model)
+    _check_vec(fn, out_name, out, n)
+    _check_vec(fn, "u", u, n)
+    _arrays_alias(out, u) && _throw_rmhd_alias(fn, "u")
+    R = promote_type(T, eltype(u))
+    promote_type(eltype(out), R) === eltype(out) || _throw_rmhd_narrow(fn, eltype(out), R)
+    return R
+end
+
+@inline function _check_jvp_op(
+        Jv::AbstractVector, model::ReducedMHD{T}, u::AbstractVector, v::AbstractVector
+) where {T}
+    n = state_length(model)
+    _check_vec("jvp!", "Jv", Jv, n)
+    _check_vec("jvp!", "u", u, n)
+    _check_vec("jvp!", "v", v, n)
+    _arrays_alias(Jv, u) && _throw_rmhd_alias("jvp!", "u")
+    _arrays_alias(Jv, v) && _throw_rmhd_alias("jvp!", "v")
+    R = promote_type(T, eltype(u), eltype(v))
+    promote_type(eltype(Jv), R) === eltype(Jv) || _throw_rmhd_narrow("jvp!", eltype(Jv), R)
+    return R
 end
 
 @inline function _apply_mass!(
@@ -258,14 +314,29 @@ end
         model::ReducedMHD{T, :reduced},
         hs,
         ω::AbstractMatrix,
-        ψ̄::AbstractMatrix
+        ψ̄::AbstractMatrix,
+        restore_mean::Bool
 ) where {T}
     _apply_mass!(rhs, tmp, model.M1, model.M2T, ω)
     PoissonSolvers.solve!(phi, model.poisson_solver, rhs)
-    _apply_mass!(rhs, tmp, model.M1, model.M2T, ψ̄)
-    PoissonSolvers.solve!(psi, hs, rhs)
-    _apply_stiffness!(rhs, tmp, model.M1, model.K1, model.M2T, model.K2T, psi)
-    PoissonSolvers.solve!(j, model.mass_solver, rhs)
+    if model.periodic
+        # Deflate the constant mode before Helmholtz/stiffness so K * ψ does not differentiate
+        # roundoff in ψ_mean when de >> 1.
+        ψ_mean = convert(T, LinearAlgebra.dot(model.iota, ψ̄)) / model.area
+        @. psi = ψ̄ - ψ_mean
+        _apply_mass!(rhs, tmp, model.M1, model.M2T, psi)
+        PoissonSolvers.solve!(psi, hs, rhs)
+        _apply_stiffness!(rhs, tmp, model.M1, model.K1, model.M2T, model.K2T, psi)
+        PoissonSolvers.solve!(j, model.mass_solver, rhs)
+        if restore_mean
+            @. psi = psi + ψ_mean
+        end
+    else
+        _apply_mass!(rhs, tmp, model.M1, model.M2T, ψ̄)
+        PoissonSolvers.solve!(psi, hs, rhs)
+        _apply_stiffness!(rhs, tmp, model.M1, model.K1, model.M2T, model.K2T, psi)
+        PoissonSolvers.solve!(j, model.mass_solver, rhs)
+    end
     return nothing
 end
 
@@ -276,13 +347,7 @@ end
 function mass_apply!(
         out::AbstractVector, model::ReducedMHD{T, :reduced}, u::AbstractVector
 ) where {T}
-    n = state_length(model)
-    _check_vec("mass_apply!", "out", out, n)
-    _check_vec("mass_apply!", "u", u, n)
-    _arrays_alias(out, u) && _throw_rmhd_alias("mass_apply!", "u")
-    R = promote_type(T, eltype(u))
-    promote_type(eltype(out), R) === eltype(out) ||
-        _throw_rmhd_narrow("mass_apply!", eltype(out), R)
+    R = _check_unary_op("mass_apply!", "out", out, model, u)
 
     lay = model.layout
     ω = field_view(u, lay, :omega)
@@ -299,13 +364,8 @@ end
 function mass_apply!(
         out::AbstractVector, model::ReducedMHD{T, :coupled}, u::AbstractVector
 ) where {T}
+    R = _check_unary_op("mass_apply!", "out", out, model, u)
     n = state_length(model)
-    _check_vec("mass_apply!", "out", out, n)
-    _check_vec("mass_apply!", "u", u, n)
-    _arrays_alias(out, u) && _throw_rmhd_alias("mass_apply!", "u")
-    R = promote_type(T, eltype(u))
-    promote_type(eltype(out), R) === eltype(out) ||
-        _throw_rmhd_narrow("mass_apply!", eltype(out), R)
 
     lay = model.layout
     n_fields = length(lay)
@@ -351,9 +411,9 @@ function residual!(
     _check_vec("residual!", "r", r, n)
     _check_vec("residual!", "u", u, n)
     _arrays_alias(r, u) && _throw_rmhd_alias("residual!", "u")
-    R = promote_type(T, eltype(u))
-    promote_type(eltype(r), R) === eltype(r) ||
-        _throw_rmhd_narrow("residual!", eltype(r), R)
+    _check_precision_input("residual!", "u", u, T)
+    promote_type(eltype(r), T) === eltype(r) ||
+        _throw_rmhd_narrow("residual!", eltype(r), T)
 
     lay = model.layout
     ω = field_view(u, lay, :omega)
@@ -368,7 +428,8 @@ function residual!(
         bracket!(r_ω, model.bracket, ω, w.phi)
         bracket!(w.br_tmp, model.bracket, ψ̄, w.j)
     else
-        _solve_reduced_phi_psi_j_inertial!(w.phi, w.psi, w.j, w.rhs, w.tmp, model, hs, ω, ψ̄)
+        _solve_reduced_phi_psi_j_inertial!(
+            w.phi, w.psi, w.j, w.rhs, w.tmp, model, hs, ω, ψ̄, true)
         bracket!(r_ω, model.bracket, ω, w.phi)
         bracket!(w.br_tmp, model.bracket, w.psi, w.j)
     end
@@ -380,13 +441,8 @@ end
 function residual!(
         r::AbstractVector, model::ReducedMHD{T, :coupled}, u::AbstractVector
 ) where {T}
+    R = _check_unary_op("residual!", "r", r, model, u)
     n = state_length(model)
-    _check_vec("residual!", "r", r, n)
-    _check_vec("residual!", "u", u, n)
-    _arrays_alias(r, u) && _throw_rmhd_alias("residual!", "u")
-    R = promote_type(T, eltype(u))
-    promote_type(eltype(r), R) === eltype(r) ||
-        _throw_rmhd_narrow("residual!", eltype(r), R)
 
     lay = model.layout
     n_fields = length(lay)
@@ -458,9 +514,10 @@ function jvp!(
     _check_vec("jvp!", "v", v, n)
     _arrays_alias(Jv, u) && _throw_rmhd_alias("jvp!", "u")
     _arrays_alias(Jv, v) && _throw_rmhd_alias("jvp!", "v")
-    R = promote_type(T, eltype(u), eltype(v))
-    promote_type(eltype(Jv), R) === eltype(Jv) ||
-        _throw_rmhd_narrow("jvp!", eltype(Jv), R)
+    _check_precision_input("jvp!", "u", u, T)
+    _check_precision_input("jvp!", "v", v, T)
+    promote_type(eltype(Jv), T) === eltype(Jv) ||
+        _throw_rmhd_narrow("jvp!", eltype(Jv), T)
 
     lay = model.layout
     ω = field_view(u, lay, :omega)
@@ -478,9 +535,10 @@ function jvp!(
         bracket_jvp!(Jv_ω, model.bracket, ω, w.phi, δω, w.dphi)
         bracket_jvp!(w.br_tmp, model.bracket, ψ̄, w.j, δψ̄, w.dj)
     else
-        _solve_reduced_phi_psi_j_inertial!(w.phi, w.psi, w.j, w.rhs, w.tmp, model, hs, ω, ψ̄)
         _solve_reduced_phi_psi_j_inertial!(
-            w.dphi, w.dpsi, w.dj, w.rhs, w.tmp, model, hs, δω, δψ̄)
+            w.phi, w.psi, w.j, w.rhs, w.tmp, model, hs, ω, ψ̄, true)
+        _solve_reduced_phi_psi_j_inertial!(
+            w.dphi, w.dpsi, w.dj, w.rhs, w.tmp, model, hs, δω, δψ̄, true)
         bracket_jvp!(Jv_ω, model.bracket, ω, w.phi, δω, w.dphi)
         bracket_jvp!(w.br_tmp, model.bracket, w.psi, w.j, w.dpsi, w.dj)
     end
@@ -495,15 +553,8 @@ function jvp!(
         u::AbstractVector,
         v::AbstractVector
 ) where {T}
+    R = _check_jvp_op(Jv, model, u, v)
     n = state_length(model)
-    _check_vec("jvp!", "Jv", Jv, n)
-    _check_vec("jvp!", "u", u, n)
-    _check_vec("jvp!", "v", v, n)
-    _arrays_alias(Jv, u) && _throw_rmhd_alias("jvp!", "u")
-    _arrays_alias(Jv, v) && _throw_rmhd_alias("jvp!", "v")
-    R = promote_type(T, eltype(u), eltype(v))
-    promote_type(eltype(Jv), R) === eltype(Jv) ||
-        _throw_rmhd_narrow("jvp!", eltype(Jv), R)
 
     lay = model.layout
     n_fields = length(lay)
@@ -577,6 +628,7 @@ function project_constraints!(
         u::AbstractVector, model::ReducedMHD{T, :reduced}
 ) where {T}
     _check_vec("project_constraints!", "u", u, state_length(model))
+    eltype(u) === T || _throw_rmhd_state_eltype("project_constraints!", eltype(u), T)
     return u
 end
 
@@ -585,6 +637,7 @@ function project_constraints!(
 ) where {T}
     n = state_length(model)
     _check_vec("project_constraints!", "u", u, n)
+    eltype(u) === T || _throw_rmhd_state_eltype("project_constraints!", eltype(u), T)
 
     lay = model.layout
     uf = view(u, 1:length(lay))
@@ -597,7 +650,13 @@ function project_constraints!(
     _apply_mass!(w.rhs, w.tmp, model.M1, model.M2T, ω)
     PoissonSolvers.solve!(φ, model.poisson_solver, w.rhs)
 
-    _apply_stiffness!(w.rhs, w.tmp, model.M1, model.K1, model.M2T, model.K2T, ψ)
+    if model.periodic
+        ψ_mean = convert(T, LinearAlgebra.dot(model.iota, ψ)) / model.area
+        @. w.psi = ψ - ψ_mean
+        _apply_stiffness!(w.rhs, w.tmp, model.M1, model.K1, model.M2T, model.K2T, w.psi)
+    else
+        _apply_stiffness!(w.rhs, w.tmp, model.M1, model.K1, model.M2T, model.K2T, ψ)
+    end
     PoissonSolvers.solve!(j, model.mass_solver, w.rhs)
 
     if model.gauge
@@ -624,14 +683,23 @@ function _eval_rmhd_invariants(
     _apply_stiffness!(w.br_tmp, w.tmp, model.M1, model.K1, model.M2T, model.K2T, φ)
     kinetic_energy = convert(T, half * LinearAlgebra.dot(φ, w.br_tmp))
 
-    _apply_stiffness!(w.br_tmp, w.tmp, model.M1, model.K1, model.M2T, model.K2T, ψ)
-    magnetic_energy = convert(T, half * LinearAlgebra.dot(ψ, w.br_tmp))
+    if model.periodic
+        ψ_mean = convert(T, LinearAlgebra.dot(model.iota, ψ)) / model.area
+        @. w.rhs = ψ - ψ_mean
+        _apply_stiffness!(w.br_tmp, w.tmp, model.M1, model.K1, model.M2T, model.K2T, w.rhs)
+        magnetic_energy = convert(T, half * LinearAlgebra.dot(w.rhs, w.br_tmp))
+    else
+        _apply_stiffness!(w.br_tmp, w.tmp, model.M1, model.K1, model.M2T, model.K2T, ψ)
+        magnetic_energy = convert(T, half * LinearAlgebra.dot(ψ, w.br_tmp))
+    end
 
     inertial_energy = if iszero(model.de)
         zero(T)
     else
-        _apply_mass!(w.br_tmp, w.tmp, model.M1, model.M2T, j)
-        convert(T, half * (model.de * model.de) * LinearAlgebra.dot(j, w.br_tmp))
+        # Scale j by de before the inner product so large de does not underflow dot(j, M * j).
+        @. w.rhs = model.de * j
+        _apply_mass!(w.br_tmp, w.tmp, model.M1, model.M2T, w.rhs)
+        convert(T, half * LinearAlgebra.dot(w.rhs, w.br_tmp))
     end
 
     energy = convert(T, kinetic_energy + magnetic_energy + inertial_energy)
@@ -663,15 +731,18 @@ with element type `eltype(model)`:
 
 - `kinetic_energy` = ``\frac{1}{2} \phi^\top \mathbb{K} \phi``,
 - `magnetic_energy` = ``\frac{1}{2} \psi^\top \mathbb{K} \psi``,
-- `inertial_energy` = ``\frac{1}{2} d_e^2 j^\top \mathbb{M} j`` (`zero(T)` when ``d_e = 0``),
+- `inertial_energy` = ``\frac{1}{2} (d_e j)^\top \mathbb{M} (d_e j)`` (`zero(T)` when ``d_e = 0``),
 - `energy` = `kinetic_energy + magnetic_energy + inertial_energy`,
 - `magnetic_helicity` = ``\iota^\top \bar{\psi}``,
 - `psi_l2` = ``\bar{\psi}^\top \mathbb{M} \bar{\psi}``,
 - `cross_helicity` = ``\omega^\top \mathbb{M} \bar{\psi}``,
 - `circulation` = ``\iota^\top \omega``.
+
+Input `u` must have real elements representable at `eltype(model)` without narrowing.
 """
 function invariants(model::ReducedMHD{T, :reduced}, u::AbstractVector) where {T}
     _check_vec("invariants", "u", u, state_length(model))
+    _check_precision_input("invariants", "u", u, T)
     lay = model.layout
     ω = field_view(u, lay, :omega)
     ψ̄ = field_view(u, lay, :psi_bar)
@@ -681,13 +752,17 @@ function invariants(model::ReducedMHD{T, :reduced}, u::AbstractVector) where {T}
         _solve_reduced_phi_j_ideal!(w.phi, w.j, w.rhs, w.tmp, model, ω, ψ̄)
         return _eval_rmhd_invariants(model, ω, ψ̄, w.phi, ψ̄, w.j)
     else
-        _solve_reduced_phi_psi_j_inertial!(w.phi, w.psi, w.j, w.rhs, w.tmp, model, hs, ω, ψ̄)
+        # Keep ψ mean-deflated on periodic spaces: K * 1 = 0, so dot(ψ_osc, K * ψ_osc) avoids
+        # differentiating ψ_mean at large de.
+        _solve_reduced_phi_psi_j_inertial!(
+            w.phi, w.psi, w.j, w.rhs, w.tmp, model, hs, ω, ψ̄, false)
         return _eval_rmhd_invariants(model, ω, ψ̄, w.phi, w.psi, w.j)
     end
 end
 
 function invariants(model::ReducedMHD{T, :coupled}, u::AbstractVector) where {T}
     _check_vec("invariants", "u", u, state_length(model))
+    _check_precision_input("invariants", "u", u, T)
     lay = model.layout
     uf = view(u, 1:length(lay))
     ω = field_view(uf, lay, :omega)
@@ -707,13 +782,72 @@ end
 # Structure-verification hooks for ReducedMHD
 # ---------------------------------------------------------------------------
 
-function _verify_bracket_error(model::ReducedMHD{T}) where {T}
-    sz = size(_scalar_space(model))
+function _bracket_trilinear_scale(
+        fs::FieldSpace{T},
+        W::AbstractMatrix{T},
+        a::AbstractMatrix,
+        b::AbstractMatrix,
+        c::AbstractMatrix
+) where {T}
+    a0 = fs.X0T * a * fs.Y0
+    ax = fs.X1T * a * fs.Y0
+    ay = fs.X0T * a * fs.Y1
+    b0 = fs.X0T * b * fs.Y0
+    bx = fs.X1T * b * fs.Y0
+    by = fs.X0T * b * fs.Y1
+    c0 = fs.X0T * c * fs.Y0
+    cx = fs.X1T * c * fs.Y0
+    cy = fs.X0T * c * fs.Y1
+    s1 = sum(@. abs(W) * abs(a0) * (abs(bx * cy) + abs(by * cx)))
+    s2 = sum(@. abs(W) * abs(b0) * (abs(cx * ay) + abs(cy * ax)))
+    s3 = sum(@. abs(W) * abs(c0) * (abs(ax * by) + abs(ay * bx)))
+    return convert(T, (s1 + s2 + s3) / convert(T, 3))
+end
+
+function _bracket_abs_bound(
+        br::CyclicBracket{T}, a::AbstractMatrix, b::AbstractMatrix
+) where {T}
+    fs = br.space
+    Wa = abs.(br.W)
+    A0 = fs.X0T * a * fs.Y0
+    Ax = fs.X1T * a * fs.Y0
+    Ay = fs.X0T * a * fs.Y1
+    B0 = fs.X0T * b * fs.Y0
+    Bx = fs.X1T * b * fs.Y0
+    By = fs.X0T * b * fs.Y1
+    G00 = @. Wa * (abs(Ax * By) + abs(Ay * Bx))
+    G01 = @. Wa * (abs(A0 * Bx) + abs(B0 * Ax))
+    G10 = @. Wa * (abs(B0 * Ay) + abs(A0 * By))
+    X0a = abs.(fs.X0)
+    X1a = abs.(fs.X1)
+    Y0Ta = abs.(fs.Y0T)
+    Y1Ta = abs.(fs.Y1T)
+    B_mat = (X0a * (G00 * Y0Ta + G01 * Y1Ta) + X1a * (G10 * Y0Ta)) ./ convert(T, 3)
+    return convert(T, LinearAlgebra.norm(B_mat))
+end
+
+function _bracket_abs_bound(
+        br::RawBracket{T}, a::AbstractMatrix, b::AbstractMatrix
+) where {T}
+    fs = br.space
+    Wa = abs.(br.W)
+    Ax = fs.X1T * a * fs.Y0
+    Ay = fs.X0T * a * fs.Y1
+    Bx = fs.X1T * b * fs.Y0
+    By = fs.X0T * b * fs.Y1
+    G00 = @. Wa * (abs(Ax * By) + abs(Ay * Bx))
+    return convert(T, LinearAlgebra.norm(abs.(fs.X0) * (G00 * abs.(fs.Y0T))))
+end
+
+function _verify_bracket(model::ReducedMHD{T}, atol::T, rtol::T) where {T}
+    fs = _scalar_space(model)
+    sz = size(fs)
     a = Matrix{T}(undef, sz...)
     b = Matrix{T}(undef, sz...)
     c = Matrix{T}(undef, sz...)
     br = model.bracket
-    max_err = zero(T)
+    max_rel = zero(T)
+    all_ok = true
 
     for trial in 1:4
         base_seed = UInt64(0x6d68645f62720000) + UInt64(3 * trial)
@@ -727,39 +861,52 @@ function _verify_bracket_error(model::ReducedMHD{T}) where {T}
         t_acb = trilinear_form(br, a, c, b)
         t_aab = trilinear_form(br, a, a, b)
 
-        scale = max(abs(t_abc), abs(t_bca), abs(t_cab), abs(t_acb))
-        num = max(
-            abs(t_abc - t_bca),
-            abs(t_abc - t_cab),
-            abs(t_abc + t_acb),
-            abs(t_aab)
-        )
-        err = iszero(scale) ? num : num / scale
-        max_err = max(max_err, err)
+        scale_abc = _bracket_trilinear_scale(fs, br.W, a, b, c)
+        num_abc = max(abs(t_abc - t_bca), abs(t_abc - t_cab), abs(t_abc + t_acb))
+        rel_abc = iszero(scale_abc) ? num_abc : num_abc / scale_abc
+        all_ok &= _check_tol(num_abc, scale_abc, atol, rtol)
+
+        scale_aab = _bracket_trilinear_scale(fs, br.W, a, a, b)
+        num_aab = abs(t_aab)
+        rel_aab = iszero(scale_aab) ? num_aab : num_aab / scale_aab
+        all_ok &= _check_tol(num_aab, scale_aab, atol, rtol)
+
+        max_rel = max(max_rel, rel_abc, rel_aab)
     end
-    return max_err
+    return all_ok, convert(T, max_rel)
 end
 
-function _operator_symmetry_error(model::ReducedMHD{T}) where {T}
-    sym_err(A) = begin
-        nA = LinearAlgebra.norm(A)
-        d = LinearAlgebra.norm(A - transpose(A))
-        iszero(nA) ? d : d / nA
-    end
-    return convert(T, max(
-        sym_err(model.M1),
-        sym_err(model.K1),
-        sym_err(model.M2T),
-        sym_err(model.K2T)
-    ))
+function _stiffness_abs_bound(model::ReducedMHD{T}, U::AbstractMatrix) where {T}
+    Ua = abs.(U)
+    K_abs = abs.(model.K1) * Ua * abs.(model.M2T) + abs.(model.M1) * Ua * abs.(model.K2T)
+    return convert(T, LinearAlgebra.norm(K_abs))
 end
 
-function _verify_elliptic_error(model::ReducedMHD{T, :reduced}, state::AbstractVector) where {T}
-    max_err = _operator_symmetry_error(model)
+function _operator_symmetry_check(model::ReducedMHD{T}, atol::T, rtol::T) where {T}
+    max_rel = zero(T)
+    all_ok = true
+    for A in (model.M1, model.K1, model.M2T, model.K2T)
+        nA = convert(T, LinearAlgebra.norm(A))
+        d = convert(T, LinearAlgebra.norm(A - transpose(A)))
+        rel = iszero(nA) ? d : d / nA
+        all_ok &= _check_tol(d, nA, atol, rtol)
+        max_rel = max(max_rel, rel)
+    end
+    return all_ok, max_rel
+end
+
+function _verify_elliptic(
+        model::ReducedMHD{T, :reduced}, u::Vector{T}, atol::T, rtol::T
+) where {T}
+    all_ok, max_rel = _operator_symmetry_check(model, atol, rtol)
+    s_u = LinearAlgebra.norm(u)
+    iszero(s_u) && return all_ok, max_rel
+    û = u ./ s_u
+    mult = Float64(s_u)
+
     lay = model.layout
-    u = Vector{T}(state)
-    ω = field_view(u, lay, :omega)
-    ψ̄ = field_view(u, lay, :psi_bar)
+    ω = field_view(û, lay, :omega)
+    ψ̄ = field_view(û, lay, :psi_bar)
     sz = size(_scalar_space(model))
 
     tmp = Matrix{T}(undef, sz...)
@@ -770,61 +917,78 @@ function _verify_elliptic_error(model::ReducedMHD{T, :reduced}, state::AbstractV
         model.K2T, φ)
 
     λ = model.periodic ? LinearAlgebra.dot(model.iota, ω) / model.area : zero(T)
-    res_φ_num = LinearAlgebra.norm(Kφ .+ λ .* model.iota .- Mω)
-    res_φ_den = LinearAlgebra.norm(Kφ) + LinearAlgebra.norm(Mω) +
-                abs(λ) * LinearAlgebra.norm(model.iota)
-    max_err = max(max_err, iszero(res_φ_den) ? res_φ_num : res_φ_num / res_φ_den)
+    res_φ_num = convert(T, LinearAlgebra.norm(Kφ .+ λ .* model.iota .- Mω))
+    res_φ_den = convert(T,
+        LinearAlgebra.norm(Kφ) + LinearAlgebra.norm(Mω) +
+        abs(λ) * LinearAlgebra.norm(model.iota))
+    all_ok &= _check_scaled_tol(res_φ_num, res_φ_den, mult, atol, rtol)
+    max_rel = max(max_rel, iszero(res_φ_den) ? res_φ_num : res_φ_num / res_φ_den)
 
     if model.periodic
-        g_num = abs(LinearAlgebra.dot(model.iota, φ))
-        g_den = LinearAlgebra.norm(model.iota) * LinearAlgebra.norm(φ)
-        max_err = max(max_err, iszero(g_den) ? g_num : g_num / g_den)
+        g_num = convert(T, abs(LinearAlgebra.dot(model.iota, φ)))
+        k_op = LinearAlgebra.norm(model.K1) * LinearAlgebra.norm(model.M2T) +
+               LinearAlgebra.norm(model.M1) * LinearAlgebra.norm(model.K2T)
+        φ_scale = max(LinearAlgebra.norm(φ), iszero(k_op) ? zero(T) :
+                                             LinearAlgebra.norm(Mω) / k_op)
+        g_den = convert(T, LinearAlgebra.norm(model.iota) * φ_scale)
+        all_ok &= _check_scaled_tol(g_num, g_den, mult, atol, rtol)
+        max_rel = max(max_rel, iszero(g_den) ? g_num : g_num / g_den)
     end
 
     if model.helmholtz_solver === nothing
-        ψ = ψ̄
+        Kψ = _apply_stiffness!(Matrix{T}(undef, sz...), tmp, model.M1, model.K1, model.M2T,
+            model.K2T, ψ̄)
+        kψ_bound = _stiffness_abs_bound(model, ψ̄)
     else
-        Mψ̄ = _apply_mass!(Matrix{T}(undef, sz...), tmp, model.M1, model.M2T, ψ̄)
-        ψ = Matrix{T}(undef, sz...)
-        PoissonSolvers.solve!(ψ, model.helmholtz_solver, Mψ̄)
-        Mψ = _apply_mass!(Matrix{T}(undef, sz...), tmp, model.M1, model.M2T, ψ)
-        Kψ_h = _apply_stiffness!(Matrix{T}(undef, sz...), tmp, model.M1, model.K1,
-            model.M2T, model.K2T, ψ)
+        ψ_in = if model.periodic
+            ψ_mean = convert(T, LinearAlgebra.dot(model.iota, ψ̄)) / model.area
+            ψ̄ .- ψ_mean
+        else
+            ψ̄
+        end
+        Mψ̄ = _apply_mass!(Matrix{T}(undef, sz...), tmp, model.M1, model.M2T, ψ_in)
+        ψ_sol = Matrix{T}(undef, sz...)
+        PoissonSolvers.solve!(ψ_sol, model.helmholtz_solver, Mψ̄)
+        Mψ = _apply_mass!(Matrix{T}(undef, sz...), tmp, model.M1, model.M2T, ψ_sol)
+        Kψ = _apply_stiffness!(Matrix{T}(undef, sz...), tmp, model.M1, model.K1,
+            model.M2T, model.K2T, ψ_sol)
+        kψ_bound = _stiffness_abs_bound(model, ψ_sol)
         de2 = model.de * model.de
-        h_num = LinearAlgebra.norm(Mψ .+ de2 .* Kψ_h .- Mψ̄)
-        h_den = LinearAlgebra.norm(Mψ) + de2 * LinearAlgebra.norm(Kψ_h) +
-                LinearAlgebra.norm(Mψ̄)
-        max_err = max(max_err, iszero(h_den) ? h_num : h_num / h_den)
+        h_num = convert(T, LinearAlgebra.norm(Mψ .+ de2 .* Kψ .- Mψ̄))
+        h_den = convert(T,
+            LinearAlgebra.norm(Mψ) + de2 * LinearAlgebra.norm(Kψ) +
+            LinearAlgebra.norm(Mψ̄))
+        all_ok &= _check_scaled_tol(h_num, h_den, mult, atol, rtol)
+        max_rel = max(max_rel, iszero(h_den) ? h_num : h_num / h_den)
     end
 
-    Kψ = _apply_stiffness!(Matrix{T}(undef, sz...), tmp, model.M1, model.K1, model.M2T,
-        model.K2T, ψ)
     j = Matrix{T}(undef, sz...)
     PoissonSolvers.solve!(j, model.mass_solver, Kψ)
     Mj = _apply_mass!(Matrix{T}(undef, sz...), tmp, model.M1, model.M2T, j)
-    j_num = LinearAlgebra.norm(Mj .- Kψ)
-    j_den = LinearAlgebra.norm(Mj) + LinearAlgebra.norm(Kψ)
-    max_err = max(max_err, iszero(j_den) ? j_num : j_num / j_den)
-    return convert(T, max_err)
+    j_num = convert(T, LinearAlgebra.norm(Mj .- Kψ))
+    j_den = convert(T, LinearAlgebra.norm(Mj) + max(LinearAlgebra.norm(Kψ), kψ_bound))
+    all_ok &= _check_scaled_tol(j_num, j_den, mult, atol, rtol)
+    max_rel = max(max_rel, iszero(j_den) ? j_num : j_num / j_den)
+    return all_ok, convert(T, max_rel)
 end
 
-function _verify_elliptic_error(model::ReducedMHD{T, :coupled}, state::AbstractVector) where {T}
-    max_err = _operator_symmetry_error(model)
-    n = state_length(model)
-    u = Vector{T}(state)
-    r = Vector{T}(undef, n)
-    residual!(r, model, u)
+function _verify_elliptic(
+        model::ReducedMHD{T, :coupled}, u::Vector{T}, atol::T, rtol::T
+) where {T}
+    all_ok, max_rel = _operator_symmetry_check(model, atol, rtol)
+    s_u = LinearAlgebra.norm(u)
+    iszero(s_u) && return all_ok, max_rel
+    û = u ./ s_u
+    mult = Float64(s_u)
 
+    n = state_length(model)
     lay = model.layout
     n_fields = length(lay)
-    uf = view(u, 1:n_fields)
-    rf = view(r, 1:n_fields)
+    uf = view(û, 1:n_fields)
     ω = field_view(uf, lay, :omega)
     ψ = field_view(uf, lay, :psi)
     φ = field_view(uf, lay, :phi)
     j = field_view(uf, lay, :j)
-    r_φ = field_view(rf, lay, :phi)
-    r_j = field_view(rf, lay, :j)
 
     sz = size(_scalar_space(model))
     tmp = Matrix{T}(undef, sz...)
@@ -835,21 +999,91 @@ function _verify_elliptic_error(model::ReducedMHD{T, :coupled}, state::AbstractV
     Kψ = _apply_stiffness!(Matrix{T}(undef, sz...), tmp, model.M1, model.K1, model.M2T,
         model.K2T, ψ)
 
-    scale_φ = LinearAlgebra.norm(Kφ) + LinearAlgebra.norm(Mω) +
-              (model.gauge ? abs(u[n]) * LinearAlgebra.norm(model.iota) : zero(T))
-    rφ_norm = LinearAlgebra.norm(r_φ)
-    max_err = max(max_err, iszero(scale_φ) ? rφ_norm : rφ_norm / scale_φ)
+    r_φ = model.gauge ? (Kφ .+ û[n] .* model.iota .- Mω) : (Kφ .- Mω)
+    scale_φ = convert(T,
+        LinearAlgebra.norm(Kφ) + LinearAlgebra.norm(Mω) +
+        (model.gauge ? abs(û[n]) * LinearAlgebra.norm(model.iota) : zero(T)))
+    rφ_norm = convert(T, LinearAlgebra.norm(r_φ))
+    all_ok &= _check_scaled_tol(rφ_norm, scale_φ, mult, atol, rtol)
+    max_rel = max(max_rel, iszero(scale_φ) ? rφ_norm : rφ_norm / scale_φ)
 
-    scale_j = LinearAlgebra.norm(Mj) + LinearAlgebra.norm(Kψ)
-    rj_norm = LinearAlgebra.norm(r_j)
-    max_err = max(max_err, iszero(scale_j) ? rj_norm : rj_norm / scale_j)
+    scale_j = convert(T,
+        LinearAlgebra.norm(Mj) +
+        max(LinearAlgebra.norm(Kψ), _stiffness_abs_bound(model, ψ)))
+    rj_norm = convert(T, LinearAlgebra.norm(Mj .- Kψ))
+    all_ok &= _check_scaled_tol(rj_norm, scale_j, mult, atol, rtol)
+    max_rel = max(max_rel, iszero(scale_j) ? rj_norm : rj_norm / scale_j)
 
     if model.gauge
-        g_num = abs(r[n])
-        g_den = LinearAlgebra.norm(model.iota) * LinearAlgebra.norm(φ)
-        max_err = max(max_err, iszero(g_den) ? g_num : g_num / g_den)
+        g_num = convert(T, abs(LinearAlgebra.dot(model.iota, φ)))
+        k_op = LinearAlgebra.norm(model.K1) * LinearAlgebra.norm(model.M2T) +
+               LinearAlgebra.norm(model.M1) * LinearAlgebra.norm(model.K2T)
+        φ_scale = max(LinearAlgebra.norm(φ), iszero(k_op) ? zero(T) :
+                                             LinearAlgebra.norm(Mω) / k_op)
+        g_den = convert(T, LinearAlgebra.norm(model.iota) * φ_scale)
+        all_ok &= _check_scaled_tol(g_num, g_den, mult, atol, rtol)
+        max_rel = max(max_rel, iszero(g_den) ? g_num : g_num / g_den)
     end
-    return convert(T, max_err)
+    return all_ok, convert(T, max_rel)
+end
+
+function _verify_jvp_scale_floor(
+        model::ReducedMHD{T, :reduced}, u::AbstractVector, v::AbstractVector
+) where {T}
+    lay = model.layout
+    ω = field_view(u, lay, :omega)
+    ψ̄ = field_view(u, lay, :psi_bar)
+    δω = field_view(v, lay, :omega)
+    δψ̄ = field_view(v, lay, :psi_bar)
+    w = model.work
+    hs = model.helmholtz_solver
+    br = model.bracket
+
+    if hs === nothing
+        _solve_reduced_phi_j_ideal!(w.phi, w.j, w.rhs, w.tmp, model, ω, ψ̄)
+        _solve_reduced_phi_j_ideal!(w.dphi, w.dj, w.rhs, w.tmp, model, δω, δψ̄)
+        f_ω = _bracket_abs_bound(br, δω, w.phi) + _bracket_abs_bound(br, ω, w.dphi) +
+              _bracket_abs_bound(br, δψ̄, w.j) + _bracket_abs_bound(br, ψ̄, w.dj)
+    else
+        _solve_reduced_phi_psi_j_inertial!(
+            w.phi, w.psi, w.j, w.rhs, w.tmp, model, hs, ω, ψ̄, true)
+        _solve_reduced_phi_psi_j_inertial!(
+            w.dphi, w.dpsi, w.dj, w.rhs, w.tmp, model, hs, δω, δψ̄, true)
+        f_ω = _bracket_abs_bound(br, δω, w.phi) + _bracket_abs_bound(br, ω, w.dphi) +
+              _bracket_abs_bound(br, w.dpsi, w.j) + _bracket_abs_bound(br, w.psi, w.dj)
+    end
+    f_ψ = _bracket_abs_bound(br, δψ̄, w.phi) + _bracket_abs_bound(br, ψ̄, w.dphi)
+    return convert(T, hypot(f_ω, f_ψ))
+end
+
+function _verify_jvp_scale_floor(
+        model::ReducedMHD{T, :coupled}, u::AbstractVector, v::AbstractVector
+) where {T}
+    lay = model.layout
+    n_fields = length(lay)
+    uf = view(u, 1:n_fields)
+    vf = view(v, 1:n_fields)
+    ω = field_view(uf, lay, :omega)
+    ψ = field_view(uf, lay, :psi)
+    φ = field_view(uf, lay, :phi)
+    j = field_view(uf, lay, :j)
+    δω = field_view(vf, lay, :omega)
+    δψ = field_view(vf, lay, :psi)
+    δφ = field_view(vf, lay, :phi)
+    δj = field_view(vf, lay, :j)
+    br = model.bracket
+
+    f_ω = _bracket_abs_bound(br, δω, φ) + _bracket_abs_bound(br, ω, δφ) +
+          _bracket_abs_bound(br, δψ, j) + _bracket_abs_bound(br, ψ, δj)
+    if iszero(model.de)
+        f_ψ = _bracket_abs_bound(br, δψ, φ) + _bracket_abs_bound(br, ψ, δφ)
+    else
+        de2 = model.de * model.de
+        ψ̄ = ψ .+ de2 .* j
+        δψ̄ = δψ .+ de2 .* δj
+        f_ψ = _bracket_abs_bound(br, δψ̄, φ) + _bracket_abs_bound(br, ψ̄, δφ)
+    end
+    return convert(T, hypot(f_ω, f_ψ))
 end
 
 function _semi_discrete_rate(model::ReducedMHD{T, :reduced}, u::Vector{T}) where {T}
@@ -863,18 +1097,26 @@ function _semi_discrete_rate(model::ReducedMHD{T, :reduced}, u::Vector{T}) where
     ψ̄̇ = field_view(u̇, lay, :psi_bar)
     PoissonSolvers.solve!(ω̇, model.mass_solver, r_ω)
     PoissonSolvers.solve!(ψ̄̇, model.mass_solver, r_ψ̄)
+
     ω = field_view(u, lay, :omega)
     ψ̄ = field_view(u, lay, :psi_bar)
-    r_ω_norm = LinearAlgebra.norm(r_ω)
-    r_ψ_norm = LinearAlgebra.norm(r_ψ̄)
-    e_scale = LinearAlgebra.norm(model.work.phi) * r_ω_norm +
-              LinearAlgebra.norm(model.work.j) * r_ψ_norm
-    l2_scale = convert(T, 2) * LinearAlgebra.norm(ψ̄) * r_ψ_norm
-    ch_scale = LinearAlgebra.norm(ψ̄) * r_ω_norm + LinearAlgebra.norm(ω) * r_ψ_norm
-    dyn_num = LinearAlgebra.norm(ω)^2 + LinearAlgebra.norm(ψ̄)^2
-    dyn_den = LinearAlgebra.norm(ω̇)^2 + LinearAlgebra.norm(ψ̄̇)^2
-    return (; u̇, ω̇_norm = LinearAlgebra.norm(ω̇), ψ̄̇_norm = LinearAlgebra.norm(ψ̄̇),
-        e_scale, l2_scale, ch_scale, dyn_num, dyn_den)
+    w = model.work
+    ψ_used = model.helmholtz_solver === nothing ? ψ̄ : w.psi
+    br = model.bracket
+    r_ω_floor = _bracket_abs_bound(br, ω, w.phi) + _bracket_abs_bound(br, ψ_used, w.j)
+    r_ψ_floor = _bracket_abs_bound(br, ψ̄, w.phi)
+    r_ω_eff = max(convert(T, LinearAlgebra.norm(r_ω)), r_ω_floor)
+    r_ψ_eff = max(convert(T, LinearAlgebra.norm(r_ψ̄)), r_ψ_floor)
+
+    e_scale = convert(T, LinearAlgebra.norm(w.phi) * r_ω_eff +
+                         LinearAlgebra.norm(w.j) * r_ψ_eff)
+    l2_scale = convert(T, convert(T, 2) * LinearAlgebra.norm(ψ̄) * r_ψ_eff)
+    ch_scale = convert(T, LinearAlgebra.norm(ψ̄) * r_ω_eff + LinearAlgebra.norm(ω) * r_ψ_eff)
+    iota_norm = convert(T, LinearAlgebra.norm(model.iota))
+    sqrt_n = sqrt(convert(T, length(model.iota)))
+    mh_scale = max(convert(T, iota_norm * LinearAlgebra.norm(ψ̄̇)), sqrt_n * r_ψ_floor)
+    c_scale = max(convert(T, iota_norm * LinearAlgebra.norm(ω̇)), sqrt_n * r_ω_floor)
+    return (; u̇, e_scale, l2_scale, ch_scale, mh_scale, c_scale)
 end
 
 function _semi_discrete_rate(model::ReducedMHD{T, :coupled}, u::Vector{T}) where {T}
@@ -914,82 +1156,164 @@ function _semi_discrete_rate(model::ReducedMHD{T, :coupled}, u::Vector{T}) where
     ψ = field_view(uf_in, lay, :psi)
     φ = field_view(uf_in, lay, :phi)
     j = field_view(uf_in, lay, :j)
-    ψ̄_norm = if iszero(model.de)
-        LinearAlgebra.norm(ψ)
-    else
-        LinearAlgebra.norm(ψ .+ (model.de * model.de) .* j)
-    end
-    ψ̄̇_norm = if iszero(model.de)
-        LinearAlgebra.norm(ψ̇)
-    else
-        LinearAlgebra.norm(ψ̇ .+ (model.de * model.de) .* j̇)
-    end
-    ω̇_norm = LinearAlgebra.norm(ω̇)
-    r_ω_norm = LinearAlgebra.norm(r_ω)
-    r_ψ_norm = LinearAlgebra.norm(r_ψ)
-    e_scale = LinearAlgebra.norm(φ) * r_ω_norm + LinearAlgebra.norm(j) * r_ψ_norm
-    l2_scale = convert(T, 2) * ψ̄_norm * r_ψ_norm
-    ch_scale = ψ̄_norm * r_ω_norm + LinearAlgebra.norm(ω) * r_ψ_norm
-    dyn_num = LinearAlgebra.norm(ω)^2 + ψ̄_norm^2
-    dyn_den = ω̇_norm^2 + ψ̄̇_norm^2
-    return (; u̇, ω̇_norm, ψ̄̇_norm, e_scale, l2_scale, ch_scale, dyn_num, dyn_den)
+    de2 = model.de * model.de
+    ψ̄_mat = iszero(model.de) ? ψ : (ψ .+ de2 .* j)
+    ψ̄_norm = convert(T, LinearAlgebra.norm(ψ̄_mat))
+    ψ̄̇_norm = convert(T, iszero(model.de) ? LinearAlgebra.norm(ψ̇) :
+                        LinearAlgebra.norm(ψ̇ .+ de2 .* j̇))
+    br = model.bracket
+    r_ω_floor = _bracket_abs_bound(br, ω, φ) + _bracket_abs_bound(br, ψ, j)
+    r_ψ_floor = _bracket_abs_bound(br, ψ̄_mat, φ)
+    r_ω_eff = max(convert(T, LinearAlgebra.norm(r_ω)), r_ω_floor)
+    r_ψ_eff = max(convert(T, LinearAlgebra.norm(r_ψ)), r_ψ_floor)
+
+    e_scale = convert(T, LinearAlgebra.norm(φ) * r_ω_eff + LinearAlgebra.norm(j) * r_ψ_eff)
+    l2_scale = convert(T, convert(T, 2) * ψ̄_norm * r_ψ_eff)
+    ch_scale = convert(T, ψ̄_norm * r_ω_eff + LinearAlgebra.norm(ω) * r_ψ_eff)
+    iota_norm = convert(T, LinearAlgebra.norm(model.iota))
+    sqrt_n = sqrt(convert(T, length(model.iota)))
+    mh_scale = max(convert(T, iota_norm * ψ̄̇_norm), sqrt_n * r_ψ_floor)
+    c_scale = max(convert(T, iota_norm * LinearAlgebra.norm(ω̇)), sqrt_n * r_ω_floor)
+    return (; u̇, e_scale, l2_scale, ch_scale, mh_scale, c_scale)
 end
 
-function _verify_invariant_errors(model::ReducedMHD{T}, state::AbstractVector) where {T}
-    u = Vector{T}(state)
-    rt = _semi_discrete_rate(model, u)
-    u̇ = rt.u̇
-    u̇_norm = LinearAlgebra.norm(u̇)
+function _split_rmhd_blocks(model::ReducedMHD{T, :reduced}, x::Vector{T}) where {T}
+    n = state_length(model)
+    lay = model.layout
+    x_ω = zeros(T, n)
+    x_ψ = zeros(T, n)
+    copyto!(field_view(x_ω, lay, :omega), field_view(x, lay, :omega))
+    copyto!(field_view(x_ψ, lay, :psi_bar), field_view(x, lay, :psi_bar))
+    return x_ω, x_ψ
+end
 
-    if iszero(u̇_norm)
-        z = zero(T)
+function _split_rmhd_blocks(model::ReducedMHD{T, :coupled}, x::Vector{T}) where {T}
+    n = state_length(model)
+    lay = model.layout
+    nf = length(lay)
+    xf = view(x, 1:nf)
+    x_ω = zeros(T, n)
+    x_ψ = zeros(T, n)
+    xf_ω = view(x_ω, 1:nf)
+    xf_ψ = view(x_ψ, 1:nf)
+    copyto!(field_view(xf_ω, lay, :omega), field_view(xf, lay, :omega))
+    copyto!(field_view(xf_ω, lay, :phi), field_view(xf, lay, :phi))
+    if model.gauge
+        x_ω[n] = x[n]
+    end
+    copyto!(field_view(xf_ψ, lay, :psi), field_view(xf, lay, :psi))
+    copyto!(field_view(xf_ψ, lay, :j), field_view(xf, lay, :j))
+    return x_ω, x_ψ
+end
+
+function _zero_invariant_errors(model::ReducedMHD{T}) where {T}
+    z = zero(T)
+    if model.periodic
+        return (; energy = z, magnetic_helicity = z, psi_l2 = z,
+            cross_helicity = z, circulation = z)
+    else
+        return (; energy = z, psi_l2 = z, cross_helicity = z)
+    end
+end
+
+function _verify_invariants(
+        model::ReducedMHD{T}, u::Vector{T}, atol::T, rtol::T
+) where {T}
+    s_u = LinearAlgebra.norm(u)
+    iszero(s_u) && return true, _zero_invariant_errors(model)
+
+    û = u ./ s_u
+    mult_u2 = Float64(s_u) * Float64(s_u)
+    mult_quad = mult_u2 * Float64(s_u)
+    mult_lin = mult_u2
+
+    # Verify energy decomposition consistency on invariants(model, û).
+    iu = invariants(model, û)
+    e_sum = iu.kinetic_energy + iu.magnetic_energy + iu.inertial_energy
+    e_cons_abs = convert(T, abs(iu.energy - e_sum))
+    e_cons_scale = convert(T,
+        max(
+            abs(iu.energy),
+            abs(iu.kinetic_energy) + abs(iu.magnetic_energy) + abs(iu.inertial_energy)
+        ))
+    e_cons_ok = _check_scaled_tol(e_cons_abs, e_cons_scale, mult_u2, atol, rtol)
+    e_cons_rel = convert(T, iszero(e_cons_scale) ? e_cons_abs : e_cons_abs / e_cons_scale)
+
+    rt = _semi_discrete_rate(model, û)
+    u̇ = rt.u̇
+    if iszero(LinearAlgebra.norm(u̇))
+        errs = _zero_invariant_errors(model)
         if model.periodic
-            return (; energy = z, magnetic_helicity = z, psi_l2 = z,
-                cross_helicity = z, circulation = z)
+            return e_cons_ok,
+            (; energy = e_cons_rel, magnetic_helicity = errs.magnetic_helicity,
+                psi_l2 = errs.psi_l2, cross_helicity = errs.cross_helicity,
+                circulation = errs.circulation)
         else
-            return (; energy = z, psi_l2 = z, cross_helicity = z)
+            return e_cons_ok,
+            (; energy = e_cons_rel, psi_l2 = errs.psi_l2,
+                cross_helicity = errs.cross_helicity)
         end
     end
 
-    iu = invariants(model, u)
-    iud = invariants(model, u̇)
+    # Split state and rate into ω-block and ψ-block and unit-normalize each block so energy
+    # derivatives never cancel across unbalanced ||ω|| << ||ψ|| scales and never overflow.
+    u_ω, u_ψ = _split_rmhd_blocks(model, û)
+    v_ω, v_ψ = _split_rmhd_blocks(model, u̇)
+    n_uω = convert(T, LinearAlgebra.norm(u_ω))
+    n_uψ = convert(T, LinearAlgebra.norm(u_ψ))
+    n_vω = convert(T, LinearAlgebra.norm(v_ω))
+    n_vψ = convert(T, LinearAlgebra.norm(v_ψ))
+    û_ω = iszero(n_uω) ? u_ω : u_ω ./ n_uω
+    û_ψ = iszero(n_uψ) ? u_ψ : u_ψ ./ n_uψ
+    v̂_ω = iszero(n_vω) ? v_ω : v_ω ./ n_vω
+    v̂_ψ = iszero(n_vψ) ? v_ψ : v_ψ ./ n_vψ
+
     two = convert(T, 2)
+    dE_ω = if iszero(n_uω) || iszero(n_vω)
+        zero(T)
+    else
+        (n_uω * n_vω) *
+        (invariants(model, û_ω .+ v̂_ω).energy - invariants(model, û_ω .- v̂_ω).energy) / two
+    end
+    if iszero(n_uψ) || iszero(n_vψ)
+        dE_ψ = zero(T)
+        l2_rate = zero(T)
+    else
+        ip_ψ = invariants(model, û_ψ .+ v̂_ψ)
+        im_ψ = invariants(model, û_ψ .- v̂_ψ)
+        dE_ψ = (n_uψ * n_vψ) * (ip_ψ.energy - im_ψ.energy) / two
+        l2_rate = convert(T, abs((n_uψ * n_vψ) * (ip_ψ.psi_l2 - im_ψ.psi_l2) / two))
+    end
+    e_rate = convert(T, abs(dE_ω + dE_ψ))
 
-    # Energy rate via exact quadratic central difference at optimal step h_E = sqrt(E(u)/E(u̇))
-    h_E = (iu.energy > zero(T) && iud.energy > zero(T)) ?
-          sqrt(iu.energy / iud.energy) : one(T)
-    ip_E = invariants(model, u .+ h_E .* u̇)
-    im_E = invariants(model, u .- h_E .* u̇)
-    e_rate = abs(ip_E.energy - im_E.energy) / (two * h_E)
-    energy = convert(T, iszero(rt.e_scale) ? e_rate : e_rate / rt.e_scale)
+    ch_1 = (iszero(n_vω) || iszero(n_uψ)) ? zero(T) :
+           (n_vω * n_uψ) * invariants(model, v̂_ω .+ û_ψ).cross_helicity
+    ch_2 = (iszero(n_uω) || iszero(n_vψ)) ? zero(T) :
+           (n_uω * n_vψ) * invariants(model, û_ω .+ v̂_ψ).cross_helicity
+    ch_rate = convert(T, abs(ch_1 + ch_2))
 
-    # psi_l2 rate via exact quadratic central difference at optimal step h_L2 = sqrt(L2(u)/L2(u̇))
-    h_L2 = (iu.psi_l2 > zero(T) && iud.psi_l2 > zero(T)) ?
-           sqrt(iu.psi_l2 / iud.psi_l2) : one(T)
-    ip_L2 = invariants(model, u .+ h_L2 .* u̇)
-    im_L2 = invariants(model, u .- h_L2 .* u̇)
-    l2_rate = abs(ip_L2.psi_l2 - im_L2.psi_l2) / (two * h_L2)
+    e_rate_rel = convert(T, iszero(rt.e_scale) ? e_rate : e_rate / rt.e_scale)
+    energy = max(e_cons_rel, e_rate_rel)
     psi_l2 = convert(T, iszero(rt.l2_scale) ? l2_rate : l2_rate / rt.l2_scale)
-
-    # cross_helicity rate via exact bilinear central difference at dynamical step h_dyn
-    h_dyn = (rt.dyn_num > zero(T) && rt.dyn_den > zero(T)) ?
-            sqrt(rt.dyn_num / rt.dyn_den) : one(T)
-    ip_D = invariants(model, u .+ h_dyn .* u̇)
-    im_D = invariants(model, u .- h_dyn .* u̇)
-    ch_rate = abs(ip_D.cross_helicity - im_D.cross_helicity) / (two * h_dyn)
     cross_helicity = convert(T, iszero(rt.ch_scale) ? ch_rate : ch_rate / rt.ch_scale)
 
-    if model.periodic
-        iota_norm = LinearAlgebra.norm(model.iota)
-        mh_scale = iota_norm * rt.ψ̄̇_norm
-        mh_rate = abs(iud.magnetic_helicity)
-        magnetic_helicity = convert(T, iszero(mh_scale) ? mh_rate : mh_rate / mh_scale)
+    all_ok = e_cons_ok &&
+             _check_scaled_tol(e_rate, rt.e_scale, mult_quad, atol, rtol) &&
+             _check_scaled_tol(l2_rate, rt.l2_scale, mult_quad, atol, rtol) &&
+             _check_scaled_tol(ch_rate, rt.ch_scale, mult_quad, atol, rtol)
 
-        c_scale = iota_norm * rt.ω̇_norm
-        c_rate = abs(iud.circulation)
-        circulation = convert(T, iszero(c_scale) ? c_rate : c_rate / c_scale)
-        return (; energy, magnetic_helicity, psi_l2, cross_helicity, circulation)
+    if model.periodic
+        mh_rate = iszero(n_vψ) ? zero(T) :
+                  convert(T, abs(n_vψ * invariants(model, v̂_ψ).magnetic_helicity))
+        c_rate = iszero(n_vω) ? zero(T) :
+                 convert(T, abs(n_vω * invariants(model, v̂_ω).circulation))
+        magnetic_helicity = convert(T, iszero(rt.mh_scale) ? mh_rate :
+                                       mh_rate / rt.mh_scale)
+        circulation = convert(T, iszero(rt.c_scale) ? c_rate : c_rate / rt.c_scale)
+        all_ok &= _check_scaled_tol(mh_rate, rt.mh_scale, mult_lin, atol, rtol) &&
+                  _check_scaled_tol(c_rate, rt.c_scale, mult_lin, atol, rtol)
+        return all_ok, (; energy, magnetic_helicity, psi_l2, cross_helicity, circulation)
     else
-        return (; energy, psi_l2, cross_helicity)
+        return all_ok, (; energy, psi_l2, cross_helicity)
     end
 end

@@ -36,7 +36,38 @@ function Magnetohydrodynamics.jvp!(Jv, m::CorruptedJVPModel, u, v)
     return Jv
 end
 
+struct ZeroJVPModel{M <: AbstractFieldModel} <: AbstractFieldModel
+    inner::M
+end
+Magnetohydrodynamics.field_space(m::ZeroJVPModel) = field_space(m.inner)
+Magnetohydrodynamics.layout(m::ZeroJVPModel) = layout(m.inner)
+Magnetohydrodynamics.state_length(m::ZeroJVPModel) = state_length(m.inner)
+Magnetohydrodynamics.has_gauge(m::ZeroJVPModel) = has_gauge(m.inner)
+Magnetohydrodynamics.mass_apply!(out, m::ZeroJVPModel, u) = mass_apply!(out, m.inner, u)
+Magnetohydrodynamics.residual!(r, m::ZeroJVPModel, u) = residual!(r, m.inner, u)
+GeometricBase.invariants(m::ZeroJVPModel, u) = invariants(m.inner, u)
+Magnetohydrodynamics.jvp!(Jv, m::ZeroJVPModel, u, v) = (fill!(Jv, zero(eltype(Jv))); Jv)
+
+struct ScaledJVPModel{M <: AbstractFieldModel, S} <: AbstractFieldModel
+    inner::M
+    factor::S
+end
+Magnetohydrodynamics.field_space(m::ScaledJVPModel) = field_space(m.inner)
+Magnetohydrodynamics.layout(m::ScaledJVPModel) = layout(m.inner)
+Magnetohydrodynamics.state_length(m::ScaledJVPModel) = state_length(m.inner)
+Magnetohydrodynamics.has_gauge(m::ScaledJVPModel) = has_gauge(m.inner)
+Magnetohydrodynamics.mass_apply!(out, m::ScaledJVPModel, u) = mass_apply!(out, m.inner, u)
+Magnetohydrodynamics.residual!(r, m::ScaledJVPModel, u) = residual!(r, m.inner, u)
+GeometricBase.invariants(m::ScaledJVPModel, u) = invariants(m.inner, u)
+function Magnetohydrodynamics.jvp!(Jv, m::ScaledJVPModel, u, v)
+    jvp!(Jv, m.inner, u, v)
+    Jv .*= m.factor
+    return Jv
+end
+
 _alloc_collect(a) = (collect(a); @allocated collect(a))
+_alloc_field_space(model::M) where {M} = (field_space(model); @allocated field_space(model))
+_alloc_eltype(model::M) where {M} = (eltype(model); @allocated eltype(model))
 function _alloc_mass!(out::O, model::M, u::U) where {O, M, U}
     mass_apply!(out, model, u)
     return @allocated mass_apply!(out, model, u)
@@ -96,11 +127,19 @@ function _reduced_residual_dual(model::ReducedMHD{T}, u::AbstractVector{D}) wher
     φ = _solve_linear_dual(model.poisson_solver, Mω)
     if model.helmholtz_solver === nothing
         ψ = ψ̄
+        Kψ = K1 * ψ * M2T + M1 * ψ * K2T
+    elseif model.periodic
+        ψ_mean = sum(model.iota .* ψ̄) / model.area
+        ψ_osc_in = ψ̄ .- ψ_mean
+        Mψ̄ = M1 * ψ_osc_in * M2T
+        ψ_osc = _solve_linear_dual(model.helmholtz_solver, Mψ̄)
+        Kψ = K1 * ψ_osc * M2T + M1 * ψ_osc * K2T
+        ψ = ψ_osc .+ ψ_mean
     else
         Mψ̄ = M1 * ψ̄ * M2T
         ψ = _solve_linear_dual(model.helmholtz_solver, Mψ̄)
+        Kψ = K1 * ψ * M2T + M1 * ψ * K2T
     end
-    Kψ = K1 * ψ * M2T + M1 * ψ * K2T
     j = _solve_linear_dual(model.mass_solver, Kψ)
 
     r_ω = bracket(model.bracket, ω, φ) .+ bracket(model.bracket, ψ, j)
@@ -125,11 +164,18 @@ end
 
 # Compute exact semi-discrete relative invariant drift rates for a ReducedMHD model on state u.
 function _semi_discrete_invariant_drifts(model::ReducedMHD{T}, u::AbstractVector{T}) where {T}
-    u_vec = Vector{T}(u)
+    s_u = norm(u)
+    if iszero(s_u)
+        z = zero(T)
+        return (; energy = z, magnetic_helicity = z, psi_l2 = z,
+            cross_helicity = z, circulation = z)
+    end
+    u_vec = Vector{T}(u) ./ s_u
     r = similar(u_vec)
     residual!(r, model, u_vec)
     lay = layout(model)
-    u̇ = zeros(T, state_length(model))
+    n = state_length(model)
+    u̇ = zeros(T, n)
     two = convert(T, 2)
 
     if model.formulation === :reduced
@@ -147,10 +193,20 @@ function _semi_discrete_invariant_drifts(model::ReducedMHD{T}, u::AbstractVector
         e_scale = norm(model.work.phi) * r_ω_norm + norm(model.work.j) * r_ψ_norm
         l2_scale = two * ψ̄_norm * r_ψ_norm
         ch_scale = ψ̄_norm * r_ω_norm + ω_norm * r_ψ_norm
+
+        u_ω = zeros(T, n)
+        u_ψ = zeros(T, n)
+        v_ω = zeros(T, n)
+        v_ψ = zeros(T, n)
+        copyto!(field_view(u_ω, lay, :omega), ω)
+        copyto!(field_view(u_ψ, lay, :psi_bar), ψ̄)
+        copyto!(field_view(v_ω, lay, :omega), ω̇)
+        copyto!(field_view(v_ψ, lay, :psi_bar), ψ̄̇)
     else
-        uf_in = view(u_vec, 1:length(lay))
-        rf = view(r, 1:length(lay))
-        uf = view(u̇, 1:length(lay))
+        nf = length(lay)
+        uf_in = view(u_vec, 1:nf)
+        rf = view(r, 1:nf)
+        uf = view(u̇, 1:nf)
         r_ω = field_view(rf, lay, :omega)
         r_ψ = field_view(rf, lay, :psi)
         ω̇ = field_view(uf, lay, :omega)
@@ -181,29 +237,57 @@ function _semi_discrete_invariant_drifts(model::ReducedMHD{T}, u::AbstractVector
         e_scale = norm(φ) * r_ω_norm + norm(j) * r_ψ_norm
         l2_scale = two * ψ̄_norm * r_ψ_norm
         ch_scale = ψ̄_norm * r_ω_norm + ω_norm * r_ψ_norm
+
+        u_ω = zeros(T, n)
+        u_ψ = zeros(T, n)
+        v_ω = zeros(T, n)
+        v_ψ = zeros(T, n)
+        copyto!(field_view(view(u_ω, 1:nf), lay, :omega), ω)
+        copyto!(field_view(view(u_ω, 1:nf), lay, :phi), φ)
+        copyto!(field_view(view(v_ω, 1:nf), lay, :omega), ω̇)
+        copyto!(field_view(view(v_ω, 1:nf), lay, :phi), φ̇)
+        if has_gauge(model)
+            u_ω[n] = u_vec[n]
+            v_ω[n] = u̇[n]
+        end
+        copyto!(field_view(view(u_ψ, 1:nf), lay, :psi), ψ)
+        copyto!(field_view(view(u_ψ, 1:nf), lay, :j), j)
+        copyto!(field_view(view(v_ψ, 1:nf), lay, :psi), ψ̇)
+        copyto!(field_view(view(v_ψ, 1:nf), lay, :j), j̇)
     end
 
-    iu = invariants(model, u_vec)
-    iud = invariants(model, u̇)
+    n_uω, n_uψ = norm(u_ω), norm(u_ψ)
+    n_vω, n_vψ = norm(v_ω), norm(v_ψ)
+    û_ω = iszero(n_uω) ? u_ω : u_ω ./ n_uω
+    û_ψ = iszero(n_uψ) ? u_ψ : u_ψ ./ n_uψ
+    v̂_ω = iszero(n_vω) ? v_ω : v_ω ./ n_vω
+    v̂_ψ = iszero(n_vψ) ? v_ψ : v_ψ ./ n_vψ
 
-    h_E = sqrt(iu.energy / iud.energy)
-    ip_E = invariants(model, u_vec .+ h_E .* u̇)
-    im_E = invariants(model, u_vec .- h_E .* u̇)
-    e_rel = abs(ip_E.energy - im_E.energy) / (two * h_E * e_scale)
+    dE_ω = (iszero(n_uω) || iszero(n_vω)) ? zero(T) :
+           (n_uω * n_vω) *
+           (invariants(model, û_ω .+ v̂_ω).energy - invariants(model, û_ω .- v̂_ω).energy) /
+           two
+    ip_ψ = (iszero(n_uψ) || iszero(n_vψ)) ? nothing : invariants(model, û_ψ .+ v̂_ψ)
+    im_ψ = (iszero(n_uψ) || iszero(n_vψ)) ? nothing : invariants(model, û_ψ .- v̂_ψ)
+    dE_ψ = ip_ψ === nothing ? zero(T) :
+           (n_uψ * n_vψ) * (ip_ψ.energy - im_ψ.energy) / two
+    e_rel = abs(dE_ω + dE_ψ) / e_scale
 
-    h_L2 = sqrt(iu.psi_l2 / iud.psi_l2)
-    ip_L2 = invariants(model, u_vec .+ h_L2 .* u̇)
-    im_L2 = invariants(model, u_vec .- h_L2 .* u̇)
-    l2_rel = abs(ip_L2.psi_l2 - im_L2.psi_l2) / (two * h_L2 * l2_scale)
+    l2_rate = ip_ψ === nothing ? zero(T) :
+              abs((n_uψ * n_vψ) * (ip_ψ.psi_l2 - im_ψ.psi_l2) / two)
+    l2_rel = l2_rate / l2_scale
 
-    h_dyn = sqrt((ω_norm^2 + ψ̄_norm^2) / (ω̇_norm^2 + ψ̄̇_norm^2))
-    ip_D = invariants(model, u_vec .+ h_dyn .* u̇)
-    im_D = invariants(model, u_vec .- h_dyn .* u̇)
-    ch_rel = abs(ip_D.cross_helicity - im_D.cross_helicity) / (two * h_dyn * ch_scale)
+    ch_1 = (iszero(n_vω) || iszero(n_uψ)) ? zero(T) :
+           (n_vω * n_uψ) * invariants(model, v̂_ω .+ û_ψ).cross_helicity
+    ch_2 = (iszero(n_uω) || iszero(n_vψ)) ? zero(T) :
+           (n_uω * n_vψ) * invariants(model, û_ω .+ v̂_ψ).cross_helicity
+    ch_rel = abs(ch_1 + ch_2) / ch_scale
 
     iota_norm = norm(model.iota)
-    mh_rel = abs(iud.magnetic_helicity) / (iota_norm * ψ̄̇_norm)
-    circ_rel = abs(iud.circulation) / (iota_norm * ω̇_norm)
+    mh_rel = iszero(n_vψ) ? zero(T) :
+             abs(n_vψ * invariants(model, v̂_ψ).magnetic_helicity) / (iota_norm * ψ̄̇_norm)
+    circ_rel = iszero(n_vω) ? zero(T) :
+               abs(n_vω * invariants(model, v̂_ω).circulation) / (iota_norm * ω̇_norm)
 
     return (;
         energy = e_rel,
@@ -259,11 +343,13 @@ end
             m0 = ReducedMHD(fs; de = zero(T), formulation = :reduced)
             @test m0 isa AbstractFieldModel
             @test eltype(m0) === T
+            @test eltype(typeof(m0)) === T
             @test field_space(m0) isa MultiFieldSpace{T}
+            @test field_space(m0) === m0.space
             @test layout(m0) isa FieldLayout
             @test dynamical_fields(m0) == (:omega, :psi_bar)
             @test algebraic_fields(m0) == ()
-            @test has_gauge(m0) == false
+            @test !has_gauge(m0)
             @test state_length(m0) == 2 * nbasis(fs)
             @test state_length(m0) == length(layout(m0))
             @test m0.helmholtz_solver === nothing
@@ -300,23 +386,25 @@ end
         mc_per = ReducedMHD(fs_per; de = zero(T), formulation = :coupled)
         @test mc_per isa AbstractFieldModel
         @test eltype(mc_per) === T
+        @test eltype(typeof(mc_per)) === T
         @test field_space(mc_per) isa MultiFieldSpace{T}
+        @test field_space(mc_per) === mc_per.space
         @test layout(mc_per) isa FieldLayout
         @test dynamical_fields(mc_per) == (:omega, :psi)
         @test algebraic_fields(mc_per) == (:phi, :j)
-        @test has_gauge(mc_per) == true
+        @test has_gauge(mc_per)
         @test state_length(mc_per) == 4 * nbasis(fs_per) + 1
         @test state_length(mc_per) == length(layout(mc_per)) + 1
 
         mc_dir = ReducedMHD(fs_dir; de = T(0.2), formulation = :coupled)
         @test dynamical_fields(mc_dir) == (:omega, :psi)
         @test algebraic_fields(mc_dir) == (:phi, :j)
-        @test has_gauge(mc_dir) == false
+        @test !has_gauge(mc_dir)
         @test state_length(mc_dir) == 4 * nbasis(fs_dir)
         @test state_length(mc_dir) == length(layout(mc_dir))
 
         mc_mix = ReducedMHD(fs_mix; de = zero(T), formulation = :coupled)
-        @test has_gauge(mc_mix) == false
+        @test !has_gauge(mc_mix)
         @test state_length(mc_mix) == 4 * nbasis(fs_mix)
     end
 end
@@ -344,6 +432,8 @@ end
             fs; de = floatmax(T))
         @test_throws r"^ArgumentError: ReducedMHD: unknown formulation" ReducedMHD(
             fs; formulation = :invalid)
+        @test_throws r"^ArgumentError: ReducedMHD: unknown formulation" ReducedMHD(
+            fs; formulation = "reduced")
         @test_throws r"^ArgumentError: ReducedMHD: bracket must be" ReducedMHD(
             fs; bracket = :not_a_bracket)
         @test_throws r"^ArgumentError: ReducedMHD: bracket space does not match" ReducedMHD(
@@ -360,7 +450,7 @@ end
         )
             B_sing = BSplineBasis(UniformMesh(6, zero(T) .. one(T)), 2, bcx) ⊗
                      BSplineBasis(UniformMesh(6, zero(T) .. one(T)), 2, bcy)
-            @test_throws ArgumentError ReducedMHD(FieldSpace(B_sing))
+            @test_throws r"^ArgumentError: the 2D stiffness matrix of this basis is singular:" ReducedMHD(FieldSpace(B_sing))
         end
 
         # Runtime guards on both :reduced and :coupled
@@ -378,37 +468,53 @@ end
 
             # Length mismatches do not mutate out
             for bad in (short, long, empty_v)
-                @test_throws DimensionMismatch mass_apply!(out, m, bad)
+                @test_throws r"^DimensionMismatch: mass_apply!: u has length" mass_apply!(
+                    out, m, bad)
                 @test out == out_orig
-                @test_throws DimensionMismatch mass_apply!(bad, m, u)
-                @test_throws DimensionMismatch residual!(out, m, bad)
+                @test_throws r"^DimensionMismatch: mass_apply!: out has length" mass_apply!(
+                    bad, m, u)
+                @test_throws r"^DimensionMismatch: residual!: u has length" residual!(
+                    out, m, bad)
                 @test out == out_orig
-                @test_throws DimensionMismatch residual!(bad, m, u)
-                @test_throws DimensionMismatch jvp!(out, m, bad, v)
+                @test_throws r"^DimensionMismatch: residual!: r has length" residual!(
+                    bad, m, u)
+                @test_throws r"^DimensionMismatch: jvp!: u has length" jvp!(out, m, bad, v)
                 @test out == out_orig
-                @test_throws DimensionMismatch jvp!(out, m, u, bad)
+                @test_throws r"^DimensionMismatch: jvp!: v has length" jvp!(out, m, u, bad)
                 @test out == out_orig
-                @test_throws DimensionMismatch jvp!(bad, m, u, v)
-                @test_throws DimensionMismatch project_constraints!(bad, m)
-                @test_throws DimensionMismatch invariants(m, bad)
-                @test_throws DimensionMismatch verify_structure(m, bad)
+                @test_throws r"^DimensionMismatch: jvp!: Jv has length" jvp!(bad, m, u, v)
+                @test_throws r"^DimensionMismatch: project_constraints!: u has length" project_constraints!(
+                    bad, m)
+                @test_throws r"^DimensionMismatch: invariants: u has length" invariants(m, bad)
+                @test_throws r"^DimensionMismatch: verify_structure: state has length" verify_structure(
+                    m, bad)
             end
 
             # Offset axes rejected without mutating out
-            @test_throws ArgumentError mass_apply!(out, m, zb)
+            @test_throws r"^ArgumentError: mass_apply!: u must use 1-based indexing" mass_apply!(
+                out, m, zb)
             @test out == out_orig
-            @test_throws ArgumentError mass_apply!(zb, m, u)
-            @test_throws ArgumentError residual!(out, m, zb)
+            @test_throws r"^ArgumentError: mass_apply!: out must use 1-based indexing" mass_apply!(
+                zb, m, u)
+            @test_throws r"^ArgumentError: residual!: u must use 1-based indexing" residual!(
+                out, m, zb)
             @test out == out_orig
-            @test_throws ArgumentError residual!(zb, m, u)
-            @test_throws ArgumentError jvp!(out, m, zb, v)
+            @test_throws r"^ArgumentError: residual!: r must use 1-based indexing" residual!(
+                zb, m, u)
+            @test_throws r"^ArgumentError: jvp!: u must use 1-based indexing" jvp!(
+                out, m, zb, v)
             @test out == out_orig
-            @test_throws ArgumentError jvp!(out, m, u, zb)
+            @test_throws r"^ArgumentError: jvp!: v must use 1-based indexing" jvp!(
+                out, m, u, zb)
             @test out == out_orig
-            @test_throws ArgumentError jvp!(zb, m, u, v)
-            @test_throws ArgumentError project_constraints!(zb, m)
-            @test_throws ArgumentError invariants(m, zb)
-            @test_throws ArgumentError verify_structure(m, zb)
+            @test_throws r"^ArgumentError: jvp!: Jv must use 1-based indexing" jvp!(
+                zb, m, u, v)
+            @test_throws r"^ArgumentError: project_constraints!: u must use 1-based indexing" project_constraints!(
+                zb, m)
+            @test_throws r"^ArgumentError: invariants: u must use 1-based indexing" invariants(
+                m, zb)
+            @test_throws r"^ArgumentError: verify_structure: state must use 1-based indexing" verify_structure(
+                m, zb)
 
             # Aliasing rejected without mutating input
             u_orig = copy(u)
@@ -452,21 +558,84 @@ end
     B64 = BSplineBasis(UniformMesh(6, 0.0 .. 1.0), 2, Periodic()) ⊗
           BSplineBasis(UniformMesh(6, 0.0 .. 1.0), 2, Periodic())
     m64 = ReducedMHD(FieldSpace(B64); de = 0.2, formulation = :reduced)
+    m64_c = ReducedMHD(FieldSpace(B64); de = 0.2, formulation = :coupled)
     u64 = ones(Float64, state_length(m64))
     out32 = fill(7.0f0, state_length(m64))
-    @test_throws ArgumentError mass_apply!(out32, m64, u64)
+    @test_throws r"^ArgumentError: mass_apply!: output element type Float32 cannot hold" mass_apply!(
+        out32, m64, u64)
     @test out32 == fill(7.0f0, state_length(m64))
-    @test_throws ArgumentError residual!(out32, m64, u64)
+    @test_throws r"^ArgumentError: residual!: output element type Float32 cannot hold" residual!(
+        out32, m64, u64)
     @test out32 == fill(7.0f0, state_length(m64))
-    @test_throws ArgumentError jvp!(out32, m64, u64, u64)
+    @test_throws r"^ArgumentError: jvp!: output element type Float32 cannot hold" jvp!(
+        out32, m64, u64, u64)
     @test out32 == fill(7.0f0, state_length(m64))
+    @test_throws r"^ArgumentError: project_constraints!: state element type Float32 must match model element type Float64" project_constraints!(
+        ones(Float32, state_length(m64_c)), m64_c)
+    @test_throws r"^ArgumentError: project_constraints!: state element type Int" project_constraints!(
+        ones(Int, state_length(m64_c)), m64_c)
 
-    # Float64 de values that underflow negative to -0.0f0 or overflow to Inf32 in Float32
+    # Float64 de values that underflow or overflow in Float32, plus mixed-precision guards
     B32 = BSplineBasis(UniformMesh(6, 0.0f0 .. 1.0f0), 2, Periodic()) ⊗
           BSplineBasis(UniformMesh(6, 0.0f0 .. 1.0f0), 2, Periodic())
     fs32 = FieldSpace(B32)
     @test_throws r"^ArgumentError: ReducedMHD: de must be" ReducedMHD(fs32; de = -1e-50)
+    @test_throws r"^ArgumentError: ReducedMHD: positive de underflows" ReducedMHD(
+        fs32; de = 1e-50)
     @test_throws r"^ArgumentError: ReducedMHD: de overflows" ReducedMHD(fs32; de = 1e40)
+
+    # Mixed-precision input guards: elliptic-solve paths refuse wider Float64 on Float32 model
+    # cleanly at entry without crashing inside bracket! or silently narrowing.
+    for de in (0.0f0, 0.2f0)
+        m32_r = ReducedMHD(fs32; de = de, formulation = :reduced)
+        nr = state_length(m32_r)
+        u64_r = ones(Float64, nr)
+        u32_r = ones(Float32, nr)
+        out64_r = fill(9.0, nr)
+        @test mass_apply!(out64_r, m32_r, u64_r) === out64_r
+        out64_snap = copy(out64_r)
+        @test_throws r"^ArgumentError: residual!: u element type Float64 cannot be represented at model precision Float32" residual!(
+            out64_r, m32_r, u64_r)
+        @test out64_r == out64_snap
+        @test_throws r"^ArgumentError: jvp!: u element type Float64 cannot be represented at model precision Float32" jvp!(
+            out64_r, m32_r, u64_r, u32_r)
+        @test out64_r == out64_snap
+        @test_throws r"^ArgumentError: jvp!: v element type Float64 cannot be represented at model precision Float32" jvp!(
+            out64_r, m32_r, u32_r, u64_r)
+        @test out64_r == out64_snap
+        @test_throws r"^ArgumentError: invariants: u element type Float64 cannot be represented at model precision Float32" invariants(
+            m32_r, u64_r)
+        @test_throws r"^ArgumentError: project_constraints!: state element type Float64 must match model element type Float32" project_constraints!(
+            u64_r, m32_r)
+        @test_throws r"^ArgumentError: project_constraints!: state element type Int" project_constraints!(
+            ones(Int, nr), m32_r)
+
+        m32_c = ReducedMHD(fs32; de = de, formulation = :coupled)
+        nc = state_length(m32_c)
+        u64_c = ones(Float64, nc)
+        v64_c = fill(2.0, nc)
+        out64_c = zeros(Float64, nc)
+        # :coupled algebraic-free operators support wider promoted Float64 cleanly
+        @test mass_apply!(out64_c, m32_c, u64_c) === out64_c
+        @test residual!(out64_c, m32_c, u64_c) === out64_c
+        @test jvp!(out64_c, m32_c, u64_c, v64_c) === out64_c
+        # project_constraints! and invariants guard precision cleanly without mutating u
+        u64_c_snap = copy(u64_c)
+        @test_throws r"^ArgumentError: project_constraints!: state element type Float64 must match model element type Float32" project_constraints!(
+            u64_c, m32_c)
+        @test u64_c == u64_c_snap
+        u_int_c = ones(Int, nc)
+        @test_throws r"^ArgumentError: project_constraints!: state element type Int" project_constraints!(
+            u_int_c, m32_c)
+        @test u_int_c == ones(Int, nc)
+        @test_throws r"^ArgumentError: invariants: u element type Float64 cannot be represented at model precision Float32" invariants(
+            m32_c, u64_c)
+    end
+
+    # verify_structure rejects Float64 state that overflows Float32 upon conversion
+    m32_ov = ReducedMHD(fs32; de = 0.2f0, formulation = :reduced)
+    @test_throws r"^ArgumentError: verify_structure: state entry overflows Float32" verify_structure(
+        m32_ov, fill(1e40, state_length(m32_ov)))
 end
 
 @testset "Reduced vs Coupled equivalence, mass_apply!, and project_constraints!" begin
@@ -485,7 +654,19 @@ end
                 BSplineBasis(UniformMesh(8, zero(T) .. T(1.7)), 2, Dirichlet())),
             FieldSpace(
                 BSplineBasis(GradedMesh(7, zero(T) .. T(1.3)), 2, Dirichlet()) ⊗
-                BSplineBasis(GradedMesh(8, zero(T) .. T(1.7)), 3, Dirichlet()))
+                BSplineBasis(GradedMesh(8, zero(T) .. T(1.7)), 3, Dirichlet())),
+            FieldSpace(
+                BSplineBasis(UniformMesh(7, zero(T) .. T(1.3)), 2, Periodic()) ⊗
+                BSplineBasis(UniformMesh(8, zero(T) .. T(1.7)), 3, Dirichlet())),
+            FieldSpace(
+                BSplineBasis(UniformMesh(7, zero(T) .. T(1.3)), 2, Dirichlet()) ⊗
+                BSplineBasis(UniformMesh(8, zero(T) .. T(1.7)), 3, Periodic())),
+            FieldSpace(
+                BSplineBasis(UniformMesh(7, zero(T) .. T(1.3)), 2, Dirichlet()) ⊗
+                BSplineBasis(UniformMesh(8, zero(T) .. T(1.7)), 2, Free())),
+            FieldSpace(
+                BSplineBasis(UniformMesh(7, zero(T) .. T(1.3)), 2, Dirichlet()) ⊗
+                BSplineBasis(UniformMesh(8, zero(T) .. T(1.7)), 2, Neumann()))
         ]
 
         for fs in spaces, de in (zero(T), T(0.2))
@@ -757,12 +938,22 @@ end
             end
         end
 
-        # Homogeneous Dirichlet: energy, psi_l2, cross_helicity conserved
-        for (mx, my) in (
-            (UniformMesh(6, zero(T) .. T(1.2)), UniformMesh(7, zero(T) .. T(1.5))),
-            (GradedMesh(6, zero(T) .. T(1.2)), GradedMesh(7, zero(T) .. T(1.5)))
+        # Homogeneous Dirichlet and mixed BCs: energy, psi_l2, cross_helicity conserved
+        for (mx, my, bcx, bcy) in (
+            (UniformMesh(6, zero(T) .. T(1.2)), UniformMesh(7, zero(T) .. T(1.5)),
+            Dirichlet(), Dirichlet()),
+            (GradedMesh(6, zero(T) .. T(1.2)), GradedMesh(7, zero(T) .. T(1.5)),
+            Dirichlet(), Dirichlet()),
+            (UniformMesh(6, zero(T) .. T(1.2)), UniformMesh(7, zero(T) .. T(1.5)),
+            Periodic(), Dirichlet()),
+            (UniformMesh(6, zero(T) .. T(1.2)), UniformMesh(7, zero(T) .. T(1.5)),
+            Dirichlet(), Periodic()),
+            (UniformMesh(6, zero(T) .. T(1.2)), UniformMesh(7, zero(T) .. T(1.5)),
+            Dirichlet(), Free()),
+            (UniformMesh(6, zero(T) .. T(1.2)), UniformMesh(7, zero(T) .. T(1.5)),
+            Dirichlet(), Neumann())
         )
-            B_dir = BSplineBasis(mx, 2, Dirichlet()) ⊗ BSplineBasis(my, 3, Dirichlet())
+            B_dir = BSplineBasis(mx, 2, bcx) ⊗ BSplineBasis(my, 3, bcy)
             fs_dir = FieldSpace(B_dir)
 
             for de in (zero(T), T(0.2))
@@ -776,6 +967,22 @@ end
                         @test drifts[k] <= 32 * eps(T)
                     end
                 end
+            end
+        end
+
+        # Large de on periodic spaces (periodic constant-mean deflation keeps accuracy)
+        B_lde = BSplineBasis(UniformMesh(6, zero(T) .. T(1.3)), 2, Periodic()) ⊗
+                BSplineBasis(UniformMesh(7, zero(T) .. T(1.7)), 3, Periodic())
+        fs_lde = FieldSpace(B_lde)
+        for de in (T(10), T(100), T(1000))
+            m_lde = ReducedMHD(fs_lde; de = de, formulation = :reduced)
+            u_lde = randn(rng, T, state_length(m_lde)) .+ T(0.5)
+            inv_lde = invariants(m_lde, u_lde)
+            @test inv_lde.inertial_energy > zero(T)
+            @test verify_structure(m_lde, u_lde).passed === true
+            drifts_lde = _semi_discrete_invariant_drifts(m_lde, u_lde)
+            for k in (:energy, :magnetic_helicity, :psi_l2, :cross_helicity, :circulation)
+                @test drifts_lde[k] <= 32 * eps(T)
             end
         end
 
@@ -812,6 +1019,22 @@ end
             end
         end
     end
+
+    # Large de = 1.0f12 on Dirichlet Float32: inertial_energy must not underflow to 0.0f0
+    B_d32 = BSplineBasis(UniformMesh(6, 0.0f0 .. 1.3f0), 2, Dirichlet()) ⊗
+            BSplineBasis(UniformMesh(7, 0.0f0 .. 1.7f0), 2, Dirichlet())
+    B_d64 = BSplineBasis(UniformMesh(6, 0.0 .. 1.3), 2, Dirichlet()) ⊗
+            BSplineBasis(UniformMesh(7, 0.0 .. 1.7), 2, Dirichlet())
+    m_d32 = ReducedMHD(FieldSpace(B_d32); de = 1.0f12, formulation = :reduced)
+    m_d64 = ReducedMHD(FieldSpace(B_d64); de = 1.0e12, formulation = :reduced)
+    u_d32 = randn(rng, Float32, state_length(m_d32)) .+ 0.5f0
+    u_d64 = Float64.(u_d32)
+    inv_d32 = invariants(m_d32, u_d32)
+    inv_d64 = invariants(m_d64, u_d64)
+    @test inv_d32.inertial_energy > 0.0f0
+    @test isapprox(Float64(inv_d32.inertial_energy), inv_d64.inertial_energy;
+        rtol = 128 * eps(Float32))
+    @test verify_structure(m_d32, u_d32).passed === true
 end
 
 @testset "Pre-flight verify_structure and must-fail controls" begin
@@ -872,11 +1095,9 @@ end
             res_raw = verify_structure(m_raw, u)
             @test res_raw.passed === false
             @test res_raw.bracket_error > T(1e-4)
-            @test max(
-                res_raw.invariant_errors.energy,
-                res_raw.invariant_errors.psi_l2,
-                res_raw.invariant_errors.cross_helicity
-            ) > T(1e-4)
+            @test res_raw.invariant_errors.energy > T(1e-4)
+            @test res_raw.invariant_errors.psi_l2 > T(1e-4)
+            @test res_raw.invariant_errors.cross_helicity > T(1e-4)
             @test_throws AssertionError verify_structure(m_raw, u; throw_on_failure = true)
         end
 
@@ -888,7 +1109,121 @@ end
         @test res_unproj.passed === false
         @test res_unproj.elliptic_error > T(1e-2)
         @test_throws AssertionError verify_structure(mc, u_unproj; throw_on_failure = true)
+
+        # Constant-shifted φ isolates elliptic_error (DM2): bracket, JVP, and invariants all pass
+        u_gauge_bad = copy(u_unproj)
+        project_constraints!(u_gauge_bad, mc)
+        lay_c = layout(mc)
+        field_view(view(u_gauge_bad, 1:length(lay_c)), lay_c, :phi) .+= one(T)
+        res_gb = verify_structure(mc, u_gauge_bad)
+        @test res_gb.bracket_error <= 128 * eps(T)
+        @test res_gb.jvp_error <= 128 * eps(T)
+        @test all(<=(128 * eps(T)), values(res_gb.invariant_errors))
+        @test res_gb.elliptic_error > T(0.5)
+        @test res_gb.passed === false
+        @test_throws AssertionError verify_structure(mc, u_gauge_bad; throw_on_failure = true)
+
+        # Small-scale state: valid model passes while ZeroJVPModel fails loudly
+        m_small = ReducedMHD(fs_per; de = T(0.2), formulation = :reduced)
+        small_s = T === Float32 ? 1.0f-8 : 1e-15
+        u_small = small_s .* randn(rng, T, state_length(m_small))
+        @test verify_structure(m_small, u_small).passed === true
+        res_zero_jvp = verify_structure(ZeroJVPModel(m_small), u_small)
+        @test res_zero_jvp.passed === false
+        @test res_zero_jvp.jvp_error > T(0.1)
+
+        # Large-scale valid ReducedMHD (s = 1e8) must not overflow to NaN/Inf
+        for form in (:reduced, :coupled)
+            m_big = ReducedMHD(fs_per; de = T(0.2), formulation = form)
+            u_big = T(1e8) .* randn(rng, T, state_length(m_big))
+            project_constraints!(u_big, m_big)
+            res_big = verify_structure(m_big, u_big)
+            @test res_big.passed === true
+            @test all(isfinite, values(res_big.invariant_errors))
+        end
+
+        # Unbalanced ||ω|| << ||ψ|| states must not suffer energy-rate cancellation false-FAIL
+        eps_w = T === Float32 ? 1.0f-4 : 1e-10
+        for form in (:reduced, :coupled), de in (zero(T), T(0.2))
+
+            m_unb = ReducedMHD(fs_per; de = de, formulation = form)
+            lay_u = layout(m_unb)
+            u_unb = zeros(T, state_length(m_unb))
+            if form === :reduced
+                copyto!(field_view(u_unb, lay_u, :omega), eps_w .*
+                                                          randn(rng, T, size(fs_per)...))
+                copyto!(field_view(u_unb, lay_u, :psi_bar), randn(rng, T, size(fs_per)...))
+            else
+                uf_u = view(u_unb, 1:length(lay_u))
+                copyto!(field_view(uf_u, lay_u, :omega), eps_w .*
+                                                         randn(rng, T, size(fs_per)...))
+                copyto!(field_view(uf_u, lay_u, :psi), randn(rng, T, size(fs_per)...))
+                project_constraints!(u_unb, m_unb)
+            end
+            @test verify_structure(m_unb, u_unb).passed === true
+        end
+
+        # Uncancelled bracket normalization on Periodic×Dirichlet and Graded p=4 Dirichlet
+        for (B_br, form, de) in (
+            (
+            BSplineBasis(UniformMesh(6, zero(T) .. T(1.3)), 2, Periodic()) ⊗
+            BSplineBasis(UniformMesh(7, zero(T) .. T(1.7)), 3, Dirichlet()),
+            :reduced, zero(T)),
+            (
+            BSplineBasis(GradedMesh(6, zero(T) .. T(1.3)), 4, Dirichlet()) ⊗
+            BSplineBasis(GradedMesh(7, zero(T) .. T(1.7)), 4, Dirichlet()),
+            :coupled, T(0.2))
+        )
+            m_br = ReducedMHD(FieldSpace(B_br); de = de, formulation = form)
+            u_br = randn(rng, T, state_length(m_br)) .+ T(0.3)
+            project_constraints!(u_br, m_br)
+            @test verify_structure(m_br, u_br).passed === true
+        end
+
+        # Degenerate 1-DOF grids and constant/zero states pass cleanly without 0/0 false-FAIL
+        for B_deg in (
+            BSplineBasis(UniformMesh(1, zero(T) .. one(T)), 2, Dirichlet()) ⊗
+            BSplineBasis(UniformMesh(1, zero(T) .. one(T)), 2, Dirichlet()),
+            BSplineBasis(UniformMesh(2, zero(T) .. one(T)), 1, Periodic()) ⊗
+            BSplineBasis(UniformMesh(2, zero(T) .. one(T)), 1, Periodic())
+        )
+            fs_deg = FieldSpace(B_deg)
+            for form in (:reduced, :coupled)
+                m_deg = ReducedMHD(fs_deg; de = T(0.2), formulation = form)
+                u_deg = randn(rng, T, state_length(m_deg)) .+ T(0.5)
+                project_constraints!(u_deg, m_deg)
+                @test verify_structure(m_deg, u_deg).passed === true
+            end
+        end
+        for form in (:reduced, :coupled),
+            u_const in (
+                zeros(T, state_length(ReducedMHD(fs_per; de = T(0.2), formulation = form))),
+                ones(T, state_length(ReducedMHD(fs_per; de = T(0.2), formulation = form)))
+            )
+
+            m_const = ReducedMHD(fs_per; de = T(0.2), formulation = form)
+            project_constraints!(u_const, m_const)
+            @test verify_structure(m_const, u_const).passed === true
+        end
     end
+
+    # True atol / rtol semantics: abs_err <= max(atol, rtol * scale)
+    B64_tol = BSplineBasis(UniformMesh(6, 0.0 .. 1.3), 2, Periodic()) ⊗
+              BSplineBasis(UniformMesh(7, 0.0 .. 1.7), 3, Periodic())
+    m64_tol = ReducedMHD(FieldSpace(B64_tol); de = 0.2, formulation = :reduced)
+    m64_scaled = ScaledJVPModel(m64_tol, 1.0 + 1e-6)
+    u_large = randn(rng, Float64, state_length(m64_tol)) .* 1e3
+    # rel_err ~ 1e-6 >> rtol = 1e-12 AND abs_err >> atol = 1e-4 => must FAIL
+    res_tol_fail = verify_structure(m64_scaled, u_large; atol = 1e-4, rtol = 1e-12)
+    @test res_tol_fail.passed === false
+    # Small state where abs_err << atol = 1e-4 (even though rel_err ~ 1e-6 > rtol = 1e-12) => PASS via atol
+    u_tiny = randn(rng, Float64, state_length(m64_tol)) .* 1e-6
+    res_tol_pass = verify_structure(m64_scaled, u_tiny; atol = 1e-4, rtol = 1e-12)
+    @test res_tol_pass.passed === true
+    # atol only (rtol = nothing => rtol = 0) fails on large state when abs_err > atol
+    @test verify_structure(m64_scaled, u_large; atol = 1e-4).passed === false
+    # rtol only (atol = nothing => atol = 0) fails on tiny state when rel_err > rtol
+    @test verify_structure(m64_scaled, u_tiny; rtol = 1e-12).passed === false
 end
 
 @testset "Zero-allocation hot paths" begin
@@ -920,6 +1255,8 @@ end
                 out = zeros(T, n)
                 project_constraints!(u, m)
 
+                @test _alloc_field_space(m) == 0
+                @test _alloc_eltype(m) == 0
                 @test _alloc_mass!(out, m, u) == 0
                 @test _alloc_residual!(out, m, u) == 0
                 @test _alloc_jvp!(out, m, u, v) == 0
