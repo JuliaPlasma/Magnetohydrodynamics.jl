@@ -82,9 +82,17 @@ end
         @test size(basis_values(quadratures(fs_nq_scalar.quadrature)[1], 2)) ==
               (nbasis(bx), 7 * 4)
 
-        fs_nq_tuple = FieldSpace(B; nq = (3, 5), dmax = 1)
+        fs_nq_tuple = FieldSpace(B; nq = (3, 5), dmax = (2, 3))
         @test size(fs_nq_tuple.W_unweighted) == (7 * 3, 9 * 5)
+        @test size(basis_values(quadratures(fs_nq_tuple.quadrature)[1], 2)) ==
+              (nbasis(bx), 7 * 3)
+        @test size(basis_values(quadratures(fs_nq_tuple.quadrature)[2], 3)) ==
+              (nbasis(by), 9 * 5)
         @test eltype(fs_nq_tuple) === T
+
+        # Non-Int integer types (Int32, BigInt) are accepted for nq and dmax.
+        fs_int32 = FieldSpace(B; nq = (Int32(3), BigInt(4)), dmax = Int32(2))
+        @test size(fs_int32.W_unweighted) == (7 * 3, 9 * 4)
 
         # Lift storage in precision T and defensive copy (mutating caller input does not affect fs.lift).
         lift_in = randn(rng, Float64, size(B)...)
@@ -94,6 +102,15 @@ end
         @test fs_lift.lift == T.(lift_copy)
         lift_in .= 999.0
         @test fs_lift.lift == T.(lift_copy)
+
+        # SubArray and Transpose lift and weight matrices are accepted and defensively copied.
+        lift_pad = randn(rng, T, size(B, 1) + 2, size(B, 2) + 2)
+        lift_sub = view(lift_pad, 2:(size(B, 1) + 1), 2:(size(B, 2) + 1))
+        fs_lift_sub = FieldSpace(B; lift = lift_sub)
+        @test fs_lift_sub.lift == Matrix(lift_sub)
+        lift_tr_src = randn(rng, T, size(B, 2), size(B, 1))
+        fs_lift_tr = FieldSpace(B; lift = transpose(lift_tr_src))
+        @test fs_lift_tr.lift == Matrix(transpose(lift_tr_src))
 
         # Geometric weight: 1/R via w(x, y), w((x, y)), and Matrix{T} / Matrix{Float64}.
         w_2arg(x, y) = inv(x) + T(0.1) * y^2
@@ -127,14 +144,33 @@ end
         @test fs_wf64.W_weighted isa Matrix{T}
         @test fs_wf64.W_weighted ≈ T.(fs_wf64.W_unweighted .* W_f64_snap) rtol = 8 * eps(T)
 
+        # SubArray and Transpose weight matrices.
+        qx_n, qy_n = size(fs_w2.W_unweighted)
+        W_pad = ones(T, qx_n + 2, qy_n + 2)
+        W_pad[2:(qx_n + 1), 2:(qy_n + 1)] .= W_user
+        fs_w_sub = FieldSpace(B; weight = view(W_pad, 2:(qx_n + 1), 2:(qy_n + 1)))
+        @test fs_w_sub.W_weighted ≈ fs_wmat.W_weighted rtol = 8 * eps(T)
+        fs_w_tr = FieldSpace(B; weight = transpose(Matrix(transpose(W_user))))
+        @test fs_w_tr.W_weighted ≈ fs_wmat.W_weighted rtol = 8 * eps(T)
+
         # Rejected inputs validate all FieldSpace constructor guards.
         @test_throws r"^ArgumentError: FieldSpace: dmax" FieldSpace(B; dmax = 0)
         @test_throws r"^ArgumentError: FieldSpace: dmax" FieldSpace(B; dmax = -2)
         @test_throws r"^ArgumentError: FieldSpace: dmax" FieldSpace(B; dmax = (1, 0))
+        @test_throws r"^ArgumentError: FieldSpace: dmax" FieldSpace(B; dmax = true)
+        @test_throws r"^ArgumentError: FieldSpace: dmax" FieldSpace(B; dmax = (2, false))
+        @test_throws r"^ArgumentError: FieldSpace: dmax" FieldSpace(
+            B; dmax = BigInt(10)^30)
         @test_throws r"^DimensionMismatch: FieldSpace: dmax" FieldSpace(B; dmax = (2,))
         @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(B; nq = 0)
         @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(B; nq = -1)
         @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(B; nq = (3, 0))
+        @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(B; nq = true)
+        @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(B; nq = (true, 2))
+        @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(
+            B; nq = BigInt(10)^30)
+        @test_throws r"^ArgumentError: FieldSpace: nq" FieldSpace(
+            B; nq = (2, BigInt(10)^30))
         @test_throws r"^DimensionMismatch: FieldSpace: nq" FieldSpace(B; nq = (3,))
 
         bad_lift = zeros(T, size(B, 1) + 1, size(B, 2))
@@ -144,8 +180,13 @@ end
         @test_throws r"^ArgumentError: FieldSpace: lift" FieldSpace(B; lift = 1.0)
         @test_throws r"^ArgumentError: FieldSpace: lift" FieldSpace(
             B; lift = ZeroBasedMatrix(zeros(T, size(B)...)))
+        @test_throws r"^ArgumentError: FieldSpace: lift matrix must have Real eltype" FieldSpace(
+            B; lift = fill("a", size(B)...))
+        @test_throws r"^ArgumentError: FieldSpace: lift matrix must have Real eltype" FieldSpace(
+            B; lift = fill(1 + 1im, size(B)...))
+        @test_throws r"^ArgumentError: FieldSpace: lift matrix must have Real eltype" FieldSpace(
+            B; lift = ones(ComplexF64, size(B)...))
 
-        qx_n, qy_n = size(fs_w2.W_unweighted)
         bad_w1 = ones(T, qx_n + 1, qy_n)
         bad_w2 = ones(T, qx_n, qy_n - 1)
         @test_throws r"^DimensionMismatch: FieldSpace: weight" FieldSpace(B; weight = bad_w1)
@@ -153,6 +194,20 @@ end
         @test_throws r"^ArgumentError: FieldSpace: weight" FieldSpace(B; weight = 42)
         @test_throws r"^ArgumentError: FieldSpace: weight" FieldSpace(
             B; weight = ZeroBasedMatrix(ones(T, qx_n, qy_n)))
+        @test_throws r"^ArgumentError: FieldSpace: weight matrix must have Real eltype" FieldSpace(
+            B; weight = fill("a", qx_n, qy_n))
+        @test_throws r"^ArgumentError: FieldSpace: weight matrix must have Real eltype" FieldSpace(
+            B; weight = ones(ComplexF64, qx_n, qy_n))
+        @test_throws r"^ArgumentError: FieldSpace: weight callable" FieldSpace(
+            B; weight = x -> inv(x))
+        @test_throws r"^ArgumentError: FieldSpace: weight callable" FieldSpace(
+            B; weight = x -> 2x)
+        @test_throws r"^ArgumentError: FieldSpace: weight callable must return a Real value" FieldSpace(
+            B; weight = (x, y) -> "bad")
+        @test_throws r"^ArgumentError: FieldSpace: weight callable must return a Real value" FieldSpace(
+            B; weight = (x, y) -> 1 + 0im)
+        @test_throws r"^ArgumentError: FieldSpace: weight callable must return a Real value" FieldSpace(
+            B; weight = pt -> pt)
     end
 end
 
@@ -176,6 +231,7 @@ end
             BSplineBasis(UniformMesh(8, zero(T) .. T(1.7)), 3, Dirichlet()))
 
         configs = [
+            ("1-field (1 dyn, 0 alg)", (f1 = fs1,), NamedTuple()),
             ("2-field (2 dyn, 0 alg)", (f1 = fs1, f2 = fs2), NamedTuple()),
             ("3-field (2 dyn, 1 alg)", (f1 = fs1, f2 = fs2), (g1 = fs3,)),
             ("4-field (2 dyn, 2 alg)", (f1 = fs1, f2 = fs2), (g1 = fs3, g2 = fs4)),
@@ -246,6 +302,16 @@ end
                     @test _allocations_view(u, layout, name) == 0
                 end
             end
+
+            # SubArray vector input to field_view aliases its slice cleanly.
+            u_padded = fill(T(-777), length(layout) + 4)
+            u_sub = view(u_padded, 3:(length(layout) + 2))
+            u_sub .= u
+            v_sub = field_view(u_sub, layout, all_names[1])
+            @test eltype(v_sub) === T
+            @test v_sub == views[all_names[1]][2]
+            v_sub[1, 1] = T(123.5)
+            @test u_padded[3] == T(123.5)
 
             # Guard checks on field_view.
             @test_throws r"^DimensionMismatch: field_view:" field_view(

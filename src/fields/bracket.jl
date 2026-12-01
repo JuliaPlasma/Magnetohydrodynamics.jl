@@ -129,10 +129,9 @@ end
     return p === x ? x : _unwrap_subarray(p)
 end
 
-@inline _idx_overlap(a::AbstractUnitRange, b::AbstractUnitRange) = first(a) <= last(b) &&
-                                                                   first(b) <= last(a)
-@inline _idx_overlap(a::Integer, b::AbstractUnitRange) = a in b
-@inline _idx_overlap(a::AbstractUnitRange, b::Integer) = b in a
+@inline _idx_overlap(a::OrdinalRange, b::OrdinalRange) = !isempty(intersect(a, b))
+@inline _idx_overlap(a::Integer, b::OrdinalRange) = a in b
+@inline _idx_overlap(a::OrdinalRange, b::Integer) = b in a
 @inline _idx_overlap(a::Integer, b::Integer) = a == b
 @inline _idx_overlap(::Any, ::Any) = true
 
@@ -297,28 +296,18 @@ end
     out ./= convert(eltype(out), 3); out)
 @inline _finalize_bracket!(out::AbstractMatrix, ::RawBracket) = out
 
-function _eval_bracket!(
-        out::AbstractMatrix,
-        br::CyclicBracket{T},
-        a::AbstractMatrix,
-        b::AbstractMatrix,
-        ::Type{R},
-        add::Bool,
-        reuse::Bool
-) where {T, R}
-    sc = if reuse && R === T
-        br.scratch
-    else
-        _, ny = size(br.space)
-        qx, qy = size(br.W)
-        _CyclicScratch(R, ny, qx, qy)
-    end
-    return _accum_bracket!(out, br, a, b, sc, add)
+function _make_scratch(::CyclicBracket, ::Type{R}, ny::Int, qx::Int, qy::Int) where {R}
+    _CyclicScratch(
+        R, ny, qx, qy)
+end
+function _make_scratch(::RawBracket, ::Type{R}, ny::Int, qx::Int, qy::Int) where {R}
+    _RawScratch(
+        R, ny, qx, qy)
 end
 
 function _eval_bracket!(
         out::AbstractMatrix,
-        br::RawBracket{T},
+        br::AbstractBracket{T},
         a::AbstractMatrix,
         b::AbstractMatrix,
         ::Type{R},
@@ -330,7 +319,7 @@ function _eval_bracket!(
     else
         _, ny = size(br.space)
         qx, qy = size(br.W)
-        _RawScratch(R, ny, qx, qy)
+        _make_scratch(br, R, ny, qx, qy)
     end
     return _accum_bracket!(out, br, a, b, sc, add)
 end

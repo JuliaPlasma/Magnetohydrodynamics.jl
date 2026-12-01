@@ -107,6 +107,13 @@ struct FieldLayout{K, Kd, Ka}
     total_length::Int
 end
 
+_field_ranges(::Tuple{}, offset::Int) = ((), offset)
+function _field_ranges(sps::Tuple, offset::Int)
+    n = length(first(sps))
+    rest, total = _field_ranges(Base.tail(sps), offset + n)
+    return (((offset + 1):(offset + n), rest...), total)
+end
+
 function FieldLayout(mfs::MultiFieldSpace)
     dyn = keys(mfs.dynamical)
     alg = keys(mfs.algebraic)
@@ -116,20 +123,9 @@ function FieldLayout(mfs::MultiFieldSpace)
     Kd = length(dyn)
     Ka = length(alg)
 
-    ranges_vec = Vector{UnitRange{Int}}(undef, K)
-    shapes_vec = Vector{NTuple{2, Int}}(undef, K)
-    offset = 0
-    for i in 1:K
-        sp = all_spaces[i]
-        n = length(sp)
-        ranges_vec[i] = (offset + 1):(offset + n)
-        shapes_vec[i] = size(sp)
-        offset += n
-    end
-
-    ranges = NTuple{K, UnitRange{Int}}(ranges_vec)
-    shapes = NTuple{K, NTuple{2, Int}}(shapes_vec)
-    return FieldLayout{K, Kd, Ka}(all_names, dyn, alg, ranges, shapes, offset)
+    ranges, total_length = _field_ranges(all_spaces, 0)
+    shapes = map(size, all_spaces)
+    return FieldLayout{K, Kd, Ka}(all_names, dyn, alg, ranges, shapes, total_length)
 end
 
 dynamical_fields(layout::FieldLayout) = layout.dynamical

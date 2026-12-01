@@ -73,19 +73,22 @@ end
             b = randn(rng, T, size(B)...)
             c = randn(rng, T, size(B)...)
 
-            # Antisymmetry of bracket!(out, br, a, b) in (a, b).
+            # Antisymmetry of bracket!(out, br, a, b) in (a, b) and return-value identity.
             out_ab = zeros(T, size(B)...)
             out_ba = zeros(T, size(B)...)
-            bracket!(out_ab, br, a, b)
-            bracket!(out_ba, br, b, a)
+            @test bracket!(out_ab, br, a, b) === out_ab
+            @test bracket!(out_ba, br, b, a) === out_ba
             @test eltype(out_ab) === T
             @test norm(out_ab .+ out_ba) <= 16 * eps(T) * max(norm(out_ab), one(T))
+            @test isapprox(
+                bracket!(out_ba, br, b, a), -bracket!(out_ab, br, a, b);
+                rtol = 16 * eps(T))
 
             # RawBracket is also antisymmetric in (a, b) (its last two arguments).
             raw_ab = zeros(T, size(B)...)
             raw_ba = zeros(T, size(B)...)
-            bracket!(raw_ab, raw, a, b)
-            bracket!(raw_ba, raw, b, a)
+            @test bracket!(raw_ab, raw, a, b) === raw_ab
+            @test bracket!(raw_ba, raw, b, a) === raw_ba
             @test norm(raw_ab .+ raw_ba) <= 16 * eps(T) * max(norm(raw_ab), one(T))
 
             # Total antisymmetry of CyclicBracket trilinear_form.
@@ -107,7 +110,7 @@ end
 
             # Self-bracket bracket!(out, br, a, a) == 0 (also validates aliasing a === b is permitted).
             out_aa = fill(T(7), size(B)...)
-            bracket!(out_aa, br, a, a)
+            @test bracket!(out_aa, br, a, a) === out_aa
             @test norm(out_aa) <= 16 * eps(T) * norm(out_ab)
 
             # Must-fail control: RawBracket violates total antisymmetry on Free/Neumann or under-integrated Periodic/Dirichlet.
@@ -142,9 +145,10 @@ end
             end
         end
 
-        # Weighted CyclicBracket (weighted = true) preserves total antisymmetry and differs from unweighted.
+        # Weighted vs unweighted CyclicBracket and RawBracket: verify which quadrature matrix is used.
         B_w = BSplineBasis(UniformMesh(7, T(1.0) .. T(2.5)), 3, Free()) ⊗
               BSplineBasis(GradedMesh(8, T(-0.5) .. T(1.5)), 2, Neumann())
+        fs_unw = FieldSpace(B_w)
         fs_w = FieldSpace(B_w; weight = (r, z) -> inv(r))
         br_unw = CyclicBracket(fs_w; weighted = false)
         br_w = CyclicBracket(fs_w; weighted = true)
@@ -157,12 +161,43 @@ end
         R_unw = bracket(br_unw, a, b)
         R_w = bracket(br_w, a, b)
         @test eltype(R_w) === T
+        @test R_unw == bracket(CyclicBracket(fs_unw), a, b)
+        @test R_unw == bracket(CyclicBracket(fs_w), a, b)
         @test norm(R_w .- R_unw) > T(0.1) * norm(R_unw)
 
         Raw_unw = bracket(raw_unw, a, b)
         Raw_w = bracket(raw_w, a, b)
         @test eltype(Raw_w) === T
+        @test Raw_unw == bracket(RawBracket(fs_unw), a, b)
+        @test Raw_unw == bracket(RawBracket(fs_w), a, b)
         @test norm(Raw_w .- Raw_unw) > T(0.1) * norm(Raw_unw)
+
+        # Direct weighted quadrature reference for both RawBracket and CyclicBracket.
+        a0 = fs_w.X0T * a * fs_w.Y0
+        ax = fs_w.X1T * a * fs_w.Y0
+        ay = fs_w.X0T * a * fs_w.Y1
+        b0 = fs_w.X0T * b * fs_w.Y0
+        bx = fs_w.X1T * b * fs_w.Y0
+        by = fs_w.X0T * b * fs_w.Y1
+        Raw_w_ref = fs_w.X0 * ((fs_w.W_weighted .* (ax .* by .- ay .* bx)) * fs_w.Y0T)
+        @test Raw_w ≈ Raw_w_ref rtol = 16 * eps(T)
+        c0 = fs_w.X0T * c * fs_w.Y0
+        cx = fs_w.X1T * c * fs_w.Y0
+        cy = fs_w.X0T * c * fs_w.Y1
+        tril_w_ref = (sum(fs_w.W_weighted .* c0 .* (ax .* by .- ay .* bx)) +
+                      sum(fs_w.W_weighted .* a0 .* (bx .* cy .- by .* cx)) +
+                      sum(fs_w.W_weighted .* b0 .* (cx .* ay .- cy .* ax))) / T(3)
+        @test trilinear_form(br_w, c, a, b) ≈ tril_w_ref rtol = 32 * eps(T)
+
+        # Constant non-unit weight scales weighted = true by c_w while weighted = false is unchanged.
+        c_w = T(3.5)
+        fs_const = FieldSpace(B_w; weight = (r, z) -> c_w)
+        @test bracket(CyclicBracket(fs_const; weighted = false), a, b) == R_unw
+        @test bracket(CyclicBracket(fs_const; weighted = true), a, b) ≈ c_w .* R_unw rtol = 16 *
+                                                                                            eps(T)
+        @test bracket(RawBracket(fs_const; weighted = false), a, b) == Raw_unw
+        @test bracket(RawBracket(fs_const; weighted = true), a, b) ≈ c_w .* Raw_unw rtol = 16 *
+                                                                                           eps(T)
 
         S_w_abc = _eval_scale(fs_w, fs_w.W_weighted, a, b, c)
         S_w_aab = _eval_scale(fs_w, fs_w.W_weighted, a, a, b)
@@ -267,7 +302,7 @@ end
                     ε -> vec(bracket(br, a, b .+ ε .* δb)), zero(T))
 
                 out = fill(T(NaN), size(B)...)
-                bracket_jvp!(out, br, a, b, δa, δb)
+                @test bracket_jvp!(out, br, a, b, δa, δb) === out
                 out_oop = bracket_jvp(br, a, b, δa, δb)
                 @test eltype(out) === T
                 @test eltype(out_oop) === T
@@ -286,7 +321,7 @@ end
 
                 # Input aliasing (a === b, δa === δb, a === δa) is permitted.
                 out_same = zeros(T, size(B)...)
-                bracket_jvp!(out_same, br, a, a, δa, δa)
+                @test bracket_jvp!(out_same, br, a, a, δa, δa) === out_same
                 fd_same = ForwardDiff.derivative(
                     ε -> vec(bracket(br, a .+ ε .* δa, a .+ ε .* δa)), zero(T))
                 @test norm(vec(out_same) .- fd_same) <= 16 * eps(T) * op_scale
@@ -400,6 +435,36 @@ end
             v_same_base = reshape(view(vec(mat_same), 1:n), sz)
             @test_throws r"^ArgumentError: bracket!: output aliases" bracket!(
                 v_same_base, br, mat_same, b)
+
+            # Disjoint StepRange SubArrays succeed while overlapping StepRange SubArrays throw.
+            M_str = randn(rng, T, 2 * sz[1] + 2, 2 * sz[2] + 2)
+            a_st = view(M_str, 1:2:(2 * sz[1]), 1:2:(2 * sz[2]))
+            b_st = view(M_str, 2:2:(2 * sz[1]), 1:2:(2 * sz[2]))
+            out_st = view(M_str, 1:2:(2 * sz[1]), 2:2:(2 * sz[2]))
+            @test bracket!(out_st, br, a_st, b_st) === out_st
+            @test out_st ≈ bracket(br, Matrix(a_st), Matrix(b_st)) rtol = 16 * eps(T)
+            @test bracket_jvp!(out_st, br, a_st, b_st, a_st, b_st) === out_st
+            @test out_st ≈ bracket_jvp(
+                br, Matrix(a_st), Matrix(b_st), Matrix(a_st), Matrix(b_st)) rtol = 16 *
+                                                                                   eps(T)
+
+            # Negative-step disjoint StepRange views and Slice + StepRange disjoint views.
+            M_sl = randn(rng, T, sz[1], 2 * sz[2])
+            a_sl = view(M_sl, :, 1:2:(2 * sz[2]))
+            out_sl = view(M_sl, :, 2:2:(2 * sz[2]))
+            @test bracket!(out_sl, br, a_sl, b) === out_sl
+            @test out_sl ≈ bracket(br, Matrix(a_sl), b) rtol = 16 * eps(T)
+            a_neg = view(M_str, (2 * sz[1]):-2:2, 1:2:(2 * sz[2]))
+            out_neg = view(M_str, (2 * sz[1] - 1):-2:1, 1:2:(2 * sz[2]))
+            @test bracket!(out_neg, br, a_neg, b) === out_neg
+            @test out_neg ≈ bracket(br, Matrix(a_neg), b) rtol = 16 * eps(T)
+
+            # Overlapping StepRange SubArrays are rejected without modifying M_str.
+            out_st_ov = view(M_str, 3:2:(2 * sz[1] + 1), 1:2:(2 * sz[2]))
+            snap_M = copy(M_str)
+            @test_throws r"^ArgumentError: bracket!: output aliases" bracket!(
+                out_st_ov, br, a_st, b_st)
+            @test M_str == snap_M
 
             # Non-1-based arrays rejected without modifying out.
             out = copy(out_init)

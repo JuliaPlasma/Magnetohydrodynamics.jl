@@ -12,14 +12,15 @@ tabulations (`X0`, `X1`, `Y0`, `Y1`) together with their materialized transposes
 optional background `lift` matrix of size `size(basis)`.
 
 # Keyword arguments
-- `nq`: Gauss–Legendre quadrature points per cell (scalar `Integer` or 2-tuple of `Integer`s,
-  each at least `1`).
-- `dmax`: highest derivative order tabulated per axis (scalar `Integer` or 2-tuple of
-  `Integer`s, each at least `1`).
-- `lift`: `nothing` or a 1-based `AbstractMatrix` of size `size(basis)`, copied and stored as
-  `Matrix{T}`.
-- `weight`: `nothing`, a 1-based `AbstractMatrix` of quadrature grid size `(Q_x, Q_y)`, or a
-  callable `w(x, y)` / `w((x, y))` evaluated at the physical quadrature nodes.
+- `nq`: Gauss–Legendre quadrature points per cell (scalar non-`Bool` `Integer` or 2-tuple of
+  non-`Bool` `Integer`s, each in `1:typemax(Int)`).
+- `dmax`: highest derivative order tabulated per axis (scalar non-`Bool` `Integer` or 2-tuple of
+  non-`Bool` `Integer`s, each in `1:typemax(Int)`).
+- `lift`: `nothing` or a real-valued 1-based `AbstractMatrix` of size `size(basis)`, copied and
+  stored as `Matrix{T}`.
+- `weight`: `nothing`, a real-valued 1-based `AbstractMatrix` of quadrature grid size
+  `(Q_x, Q_y)`, or a real-valued callable `w(x, y)` / `w((x, y))` evaluated at the physical
+  quadrature nodes.
 """
 struct FieldSpace{
     T,
@@ -44,21 +45,45 @@ struct FieldSpace{
     lift::LT
 end
 
+function _validate_axis_int(name::String, v, minval::Int)
+    if !(v isa Integer) || v isa Bool
+        throw(ArgumentError(
+            "FieldSpace: $name must be an Integer (not Bool) >= $minval, got $(typeof(v))"))
+    end
+    v < minval && throw(ArgumentError(
+        "FieldSpace: $name must be >= $minval, got $name = $v"))
+    v > typemax(Int) && throw(ArgumentError(
+        "FieldSpace: $name exceeds typemax(Int) ($(typemax(Int)))"))
+    return Int(v)
+end
+
 function _validate_axis_ints(name::String, val, minval::Int)
-    if val isa Integer
-        val >= minval || throw(ArgumentError(
-            "FieldSpace: $name must be >= $minval, got $name = $val"))
-        return (Int(val), Int(val))
-    elseif val isa Tuple
+    if val isa Tuple
         length(val) == 2 || throw(DimensionMismatch(
             "FieldSpace: $name tuple has length $(length(val)), expected 2"))
-        all(v -> v isa Integer && v >= minval, val) || throw(ArgumentError(
-            "FieldSpace: $name entries must be integers >= $minval, got $name = $val"))
-        return (Int(val[1]), Int(val[2]))
+        return (_validate_axis_int(name, val[1], minval),
+            _validate_axis_int(name, val[2], minval))
     else
-        throw(ArgumentError(
-            "FieldSpace: $name must be an Integer or 2-tuple of Integers, got $(typeof(val))"))
+        n = _validate_axis_int(name, val, minval)
+        return (n, n)
     end
+end
+
+function _fill_weighted!(
+        W_weighted::Matrix{T},
+        W_unweighted::Matrix{T},
+        xs::AbstractVector{T},
+        ys::AbstractVector{T},
+        f::F
+) where {T, F}
+    for j in axes(W_weighted, 2), i in axes(W_weighted, 1)
+
+        v = f(xs[i], ys[j])
+        v isa Real || throw(ArgumentError(
+            "FieldSpace: weight callable must return a Real value, got $(typeof(v))"))
+        W_weighted[i, j] = convert(T, W_unweighted[i, j] * v)
+    end
+    return W_weighted
 end
 
 function _build_weighted_matrix(
@@ -73,30 +98,32 @@ function _build_weighted_matrix(
     elseif weight isa AbstractMatrix
         Base.has_offset_axes(weight) && throw(ArgumentError(
             "FieldSpace: weight matrix must use 1-based indexing"))
+        eltype(weight) <: Real || throw(ArgumentError(
+            "FieldSpace: weight matrix must have Real eltype, got $(eltype(weight))"))
         size(weight) == size(W_unweighted) || throw(DimensionMismatch(
             "FieldSpace: weight matrix has size $(size(weight)), expected $(size(W_unweighted))"))
         return Matrix{T}(W_unweighted .* weight)
     else
         x0 = first(xs)
         y0 = first(ys)
-        W_weighted = Matrix{T}(undef, size(W_unweighted))
-        if applicable(weight, x0, y0)
-            for j in axes(W_weighted, 2), i in axes(W_weighted, 1)
-
-                W_weighted[i, j] = convert(T, W_unweighted[i, j] * weight(xs[i], ys[j]))
-            end
-            return W_weighted
+        f = if applicable(weight, x0, y0)
+            weight
         elseif applicable(weight, (x0, y0))
-            for j in axes(W_weighted, 2), i in axes(W_weighted, 1)
-
-                W_weighted[i, j] = convert(T, W_unweighted[i, j] * weight((xs[i], ys[j])))
-            end
-            return W_weighted
+            (x, y) -> weight((x, y))
         else
             throw(ArgumentError(
                 "FieldSpace: weight must be nothing, an AbstractMatrix, or a callable " *
                 "w(x, y) / w((x, y)), got $(typeof(weight))"))
         end
+        try
+            f(x0, y0)
+        catch e
+            e isa MethodError && throw(ArgumentError(
+                "FieldSpace: weight callable $(typeof(weight)) could not be evaluated at a 2D point"))
+            rethrow()
+        end
+        W_weighted = Matrix{T}(undef, size(W_unweighted))
+        return _fill_weighted!(W_weighted, W_unweighted, xs, ys, f)
     end
 end
 
@@ -115,6 +142,8 @@ function FieldSpace(
     elseif lift isa AbstractMatrix
         Base.has_offset_axes(lift) && throw(ArgumentError(
             "FieldSpace: lift matrix must use 1-based indexing"))
+        eltype(lift) <: Real || throw(ArgumentError(
+            "FieldSpace: lift matrix must have Real eltype, got $(eltype(lift))"))
         size(lift) == size(b) || throw(DimensionMismatch(
             "FieldSpace: lift has size $(size(lift)), expected $(size(b))"))
         Matrix{T}(lift)
