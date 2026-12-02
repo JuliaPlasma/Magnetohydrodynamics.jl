@@ -27,7 +27,7 @@ function _exact_sech2_fourier_l2(psi0::Float64, N::Int)
         hh = 0.5 * h
         for q in 1:8
             x = xc + hh * xi[q]
-            w = hh * wi[q] * (-psi0 / cosh(x)^2) * (2.0 / Float64(π))
+            w = hh * wi[q] * (psi0 / cosh(x)^2) * (2.0 / Float64(π))
             for k in 0:N
                 a[k + 1] += w * cos(k * x)
             end
@@ -151,6 +151,21 @@ end
             fs, (x, y) -> cos(x), (x, y) -> sin(y); de = true)
         @test_throws r"^ArgumentError: project_initial_condition: unknown formulation" project_initial_condition(
             fs, (x, y) -> cos(x), (x, y) -> sin(y); formulation = :bad)
+        @test_throws r"^ArgumentError: project_initial_condition: de\^2 overflows" project_initial_condition(
+            fs, (x, y) -> cos(x), (x, y) -> sin(y); de = floatmax(T))
+        @test_throws r"^ArgumentError: project_initial_condition: positive de\^2 underflows" project_initial_condition(
+            fs, (x, y) -> cos(x), (x, y) -> sin(y); de = sqrt(nextfloat(zero(T))) * T(0.5))
+        if T === Float32
+            @test_throws r"^ArgumentError: project_initial_condition: positive de underflows" project_initial_condition(
+                fs, (x, y) -> cos(x), (x, y) -> sin(y); de = 1.0e-46)
+            @test_throws r"^ArgumentError: project_initial_condition: positive de\^2 underflows" project_initial_condition(
+                fs, (x, y) -> cos(x), (x, y) -> sin(y); de = 1.0f-23)
+        end
+        # Negative zero is treated as zero, not positive underflow
+        u_negzero = project_initial_condition(
+            fs, (x, y) -> cos(x), (x, y) -> sin(y); de = -zero(T))
+        @test eltype(u_negzero) === T
+        @test all(isfinite, u_negzero)
     end
 end
 
@@ -269,6 +284,17 @@ end
     # Dropping the 22-mode truncation measurably shifts the L2 norm (> 100x the tolerance).
     @test abs(l2_untrunc - l2_ref_22) > 1e-9 * l2_ref_22
     @test abs(l2_untrunc - l2_trunc) > 1e-9 * l2_ref_22
+    # Positive +psi0 / cosh^2(x) flux gives positive magnetic helicity and psi(0, 0) ≈ +1.29
+    @test inv_trunc.magnetic_helicity > 0.0
+    @test inv_untrunc.magnetic_helicity > 0.0
+    B64 = SimpleSplines.basis(fs64)
+    @test isapprox(
+        SimpleSplines.evaluate(B64, field_view(u_trunc, layout(m64), :psi_bar), (0.0, 0.0)),
+        1.29; rtol = 1e-4)
+    @test isapprox(
+        SimpleSplines.evaluate(B64, field_view(u_untrunc, layout(m64), :psi_bar), (
+            0.0, 0.0)),
+        1.29; rtol = 1e-4)
 
     # Non-default parameters and both precisions
     for T in (Float64, Float32)
@@ -283,6 +309,10 @@ end
         @test isapprox(u_fs, u_m; rtol = 64 * eps(T), atol = 64 * eps(T))
         @test verify_structure(m_red, u_m).passed
         @test verify_structure(m_cpl, u_c).passed
+        @test invariants(m_red, u_m).magnetic_helicity > zero(T)
+        @test SimpleSplines.evaluate(
+            SimpleSplines.basis(fs), field_view(u_m, layout(m_red), :psi_bar),
+            (zero(T), zero(T))) > one(T)
 
         # nfourier = 0 keeps only the constant mode => magnetic_energy == 0
         u_zero_mode = current_sheet(m_red; nfourier = 0)
@@ -321,6 +351,11 @@ end
         @test inv.inertial_energy > zero(T)
         @test inv.magnetic_energy > zero(T)
         @test inv.kinetic_energy > zero(T)
+        @test inv.magnetic_helicity > zero(T)
+        lay_c = layout(m_cpl)
+        psi_c = field_view(view(u_c, 1:length(lay_c)), lay_c, :psi)
+        @test SimpleSplines.evaluate(SimpleSplines.basis(fs), psi_c, (zero(T), zero(T))) >
+              one(T)
 
         # Differs from ideal current_sheet (de = 0) because psi_bar = psi + de^2 * j
         u_ideal = current_sheet(fs)
@@ -335,28 +370,67 @@ end
 
 @testset "Lamb dipole" begin
     for T in (Float64, Float32)
-        fs = _periodic_space(T, 16, 16, 3, (-1, 1), (-1, 1))
+        fs = _periodic_space(T, 32, 32, 3, (-1, 1), (-1, 1))
         m_red = ReducedMHD(fs; de = zero(T), formulation = :reduced)
         m_cpl = ReducedMHD(fs; de = zero(T), formulation = :coupled)
 
+        # Canonical R = 0.2, U = 1.0 on [-1, 1]^2: exact R^2 KE is 2π R^2 U^2 ≈ 0.2513
+        # (periodic box ≈ 0.2474) and peak vorticity is ≈ 55.36 (bounded, not diverging).
+        u_can_fs = lamb_dipole(fs; R = T(0.2), U = one(T))
+        u_can_m = lamb_dipole(m_red; R = T(0.2), U = one(T))
+        u_can_cpl_fs = lamb_dipole(fs; R = T(0.2), U = one(T), formulation = :coupled)
+        u_can_cpl_m = lamb_dipole(m_cpl; R = T(0.2), U = one(T))
+        @test eltype(u_can_fs) === T
+        @test isapprox(u_can_fs, u_can_m; rtol = 64 * eps(T), atol = 64 * eps(T))
+        @test isapprox(u_can_cpl_fs, u_can_cpl_m; rtol = 256 * eps(T), atol = 256 * eps(T))
+        @test verify_structure(m_red, u_can_m).passed
+        @test verify_structure(m_cpl, u_can_cpl_m).passed
+
+        inv_can = invariants(m_red, u_can_m)
+        ke_exact = T(2) * T(π) * T(0.2)^2 * one(T)^2
+        @test isapprox(inv_can.kinetic_energy, ke_exact; rtol = T(0.03))
+        @test inv_can.magnetic_energy == zero(T)
+        @test inv_can.psi_l2 == zero(T)
+        omega_can = field_view(u_can_m, layout(m_red), :omega)
+        @test T(40) < maximum(abs, omega_can) < T(100)
+
+        # Non-default parameters and U-scaling check (KE ~ U^2, omega ~ U)
         u_fs = lamb_dipole(fs; R = T(0.35), U = T(1.5), x0 = T(0.1), y0 = T(-0.05))
         u_m = lamb_dipole(m_red; R = T(0.35), U = T(1.5), x0 = T(0.1), y0 = T(-0.05))
-        u_c = lamb_dipole(m_cpl; R = T(0.35), U = T(1.5), x0 = T(0.1), y0 = T(-0.05))
-        @test eltype(u_fs) === T
-        @test isapprox(u_fs, u_m; rtol = 128 * eps(T), atol = 128 * eps(T))
-        @test verify_structure(m_red, u_m).passed
-        @test verify_structure(m_cpl, u_c).passed
-
-        inv = invariants(m_red, u_m)
-        @test inv.kinetic_energy > zero(T)
-        @test inv.magnetic_energy == zero(T)
-        @test inv.psi_l2 == zero(T)
+        u_2 = lamb_dipole(m_red; R = T(0.35), U = T(3.0), x0 = T(0.1), y0 = T(-0.05))
+        @test isapprox(u_fs, u_m; rtol = 64 * eps(T), atol = 64 * eps(T))
+        @test isapprox(u_2, T(2) .* u_m; rtol = 64 * eps(T), atol = 64 * eps(T))
+        inv_1 = invariants(m_red, u_m)
+        inv_2 = invariants(m_red, u_2)
+        @test isapprox(inv_2.kinetic_energy, T(4) * inv_1.kinetic_energy; rtol = 256 *
+                                                                                 eps(T))
 
         # Default parameters also work
         u_def = lamb_dipole(m_red)
         @test eltype(u_def) === T
         @test all(isfinite, u_def)
-        @test invariants(m_red, u_def).kinetic_energy > zero(T)
+        @test isapprox(
+            invariants(m_red, u_def).kinetic_energy,
+            T(2) * T(π) * T(0.1)^2; rtol = T(0.1))
+
+        # Non-elliptic Free() FieldSpace works in both :reduced and :coupled (C^1 lab-frame phi)
+        B_free = BSplineBasis(UniformMesh{T}(12, (T(-1), T(1))), 3, Free()) ⊗
+                 BSplineBasis(UniformMesh{T}(12, (T(-1), T(1))), 3, Free())
+        fs_free = FieldSpace(B_free)
+        u_free_red = lamb_dipole(fs_free; R = T(0.3), U = T(1.2), formulation = :reduced)
+        u_free_cpl = lamb_dipole(fs_free; R = T(0.3), U = T(1.2), formulation = :coupled)
+        @test eltype(u_free_red) === T
+        @test eltype(u_free_cpl) === T
+        @test all(isfinite, u_free_red)
+        @test all(isfinite, u_free_cpl)
+        @test length(u_free_cpl) == 4 * length(fs_free)
+        mfs_free = MultiFieldSpace(
+            (; omega = fs_free, psi = fs_free), (; phi = fs_free, j = fs_free))
+        lay_free = FieldLayout(mfs_free)
+        @test maximum(abs, field_view(u_free_cpl, lay_free, :omega)) > one(T)
+        phi_free = field_view(u_free_cpl, lay_free, :phi)
+        @test maximum(abs, phi_free) > T(1e-2)
+        @test SimpleSplines.evaluate(B_free, phi_free, (T(0.5), zero(T))) < zero(T)
 
         # Guards
         @test_throws r"^ArgumentError: lamb_dipole: R must be" lamb_dipole(fs; R = zero(T))
@@ -365,18 +439,55 @@ end
         @test_throws r"^ArgumentError: lamb_dipole: U must be" lamb_dipole(fs; U = T(NaN))
         @test_throws r"^ArgumentError: lamb_dipole: x0 must be" lamb_dipole(fs; x0 = T(Inf))
         @test_throws r"^ArgumentError: lamb_dipole: y0 must be" lamb_dipole(fs; y0 = T(NaN))
+        @test_throws r"^ArgumentError: lamb_dipole: unknown formulation" lamb_dipole(
+            fs; formulation = :bad)
+        @test_throws r"^ArgumentError: lamb_dipole: de must be" lamb_dipole(
+            fs; de = -T(0.1))
     end
 end
 
 @testset "Loop advection" begin
     for T in (Float64, Float32)
-        fs = _periodic_space(T, 16, 10, 3, (-1, 1), (-0.5, 0.5))
+        fs = _periodic_space(T, 32, 16, 3, (-1, 1), (-0.5, 0.5))
         m_red = ReducedMHD(fs; de = zero(T), formulation = :reduced)
         m_cpl = ReducedMHD(fs; de = zero(T), formulation = :coupled)
 
         u_def = loop_advection(m_red)
+        u_def_c = loop_advection(m_cpl)
         @test eltype(u_def) === T
         @test verify_structure(m_red, u_def).passed
+        @test verify_structure(m_cpl, u_def_c).passed
+
+        # Check interior advection velocity (-dphi/dy, +dphi/dx) matches (+vx, +vy) = (2, 1).
+        B = SimpleSplines.basis(fs)
+        bx, by = SimpleSplines.bases(B)
+        lay_c = layout(m_cpl)
+        phi_def = field_view(view(u_def_c, 1:length(lay_c)), lay_c, :phi)
+        dphidx_def = sum(
+            phi_def[i, j] * SimpleSplines.evaluate(bx, i, zero(T), 1) *
+            SimpleSplines.evaluate(by, j, zero(T), 0)
+        for i in 1:size(fs, 1), j in 1:size(fs, 2)
+        )
+        dphidy_def = sum(
+            phi_def[i, j] * SimpleSplines.evaluate(bx, i, zero(T), 0) *
+            SimpleSplines.evaluate(by, j, zero(T), 1)
+        for i in 1:size(fs, 1), j in 1:size(fs, 2)
+        )
+        @test dphidx_def > T(0.5)
+        @test dphidy_def < -T(1.0)
+        @test invariants(m_red, u_def).kinetic_energy > zero(T)
+
+        # Verify u0 scaling and theta rotation affect phi and omega
+        u_2u0_c = loop_advection(m_cpl; u0 = T(2) * sqrt(T(5)))
+        phi_2u0 = field_view(view(u_2u0_c, 1:length(lay_c)), lay_c, :phi)
+        omega_def = field_view(view(u_def_c, 1:length(lay_c)), lay_c, :omega)
+        omega_2u0 = field_view(view(u_2u0_c, 1:length(lay_c)), lay_c, :omega)
+        @test isapprox(phi_2u0, T(2) .* phi_def; rtol = 64 * eps(T), atol = 64 * eps(T))
+        @test isapprox(omega_2u0, T(2) .* omega_def; rtol = 64 * eps(T), atol = 64 * eps(T))
+
+        u_flip_c = loop_advection(m_cpl; theta = atan(T(0.5)) + T(π))
+        phi_flip = field_view(view(u_flip_c, 1:length(lay_c)), lay_c, :phi)
+        @test isapprox(phi_flip, -phi_def; rtol = 128 * eps(T), atol = 128 * eps(T))
 
         u_fs = loop_advection(fs; A0 = T(2e-3), R0 = T(0.25), u0 = T(1.8),
             theta = T(0.3), x0 = T(0.1), y0 = T(-0.05))
@@ -391,6 +502,7 @@ end
         inv = invariants(m_red, u_m)
         @test inv.magnetic_energy > zero(T)
         @test inv.psi_l2 > zero(T)
+        @test inv.kinetic_energy > zero(T)
 
         # Exact L2^2 of A0*(R0 - r) over disk r < R0 is 2π * A0^2 * R0^4 / 12 = π * A0^2 * R0^4 / 6
         psi_l2_exact = T(π) * T(2e-3)^2 * T(0.25)^4 / T(6)

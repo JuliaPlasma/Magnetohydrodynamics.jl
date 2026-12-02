@@ -15,7 +15,7 @@ so that a compat-only bump can be told apart from an interface change.
   extension.** Added `project_l2`, `project_initial_condition`, and seven named Reduced MHD
   benchmark initial-condition constructors (`orszag_tang`, `alfven_wave`,
   `island_coalescence`, `current_sheet` with 22-mode Fourier cosine truncation of
-  $-\psi_0 / \cosh^2(x)$, `collisionless_reconnection` with default $d_e = 0.2$,
+  $\psi_0 / \cosh^2(x)$, `collisionless_reconnection` with default $d_e = 0.2$,
   `lamb_dipole` with pure-Julia $J_0$/$J_1$ series evaluation, and `loop_advection`),
   supporting any `FieldSpace` and `ReducedMHD` model in `Float64` and `Float32`. Added
   `RMHDCheckpoint` and `GeometricBase.h5save`/`h5load` extensions (re-exported as `h5save`

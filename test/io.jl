@@ -188,24 +188,44 @@ end
             linsolve = GeometricSolvers.LUFactorization()
 
             cases = [
-                ("uniform_red_ideal", false, :reduced,
+                ("uniform_red_ideal", :uniform, 2, Periodic(), false, :reduced,
                     zero(T), nothing, ImplicitMidpoint()),
-                ("uniform_cpl_inertial", false, :coupled,
+                ("uniform_cpl_inertial", :uniform, 2, Periodic(), false, :coupled,
                     T(0.2), nothing, ImplicitMidpoint()),
-                ("graded_red_db", true, :reduced, T(0.2),
+                ("graded_red_db", :graded, 2, Periodic(), false, :reduced, T(0.2),
                     DoubleBracketDissipation(T(0.01)), ImplicitMidpoint()),
-                ("uniform_red_gl2", false, :reduced, zero(T), nothing, GaussLegendreRK(2))
+                ("uniform_red_gl2", :uniform, 2, Periodic(), false, :reduced, zero(T),
+                    nothing, GaussLegendreRK(2)),
+                ("dirichlet_random_general_p3_weighted", :random_general, 3, Dirichlet(),
+                    true, :reduced, T(0.15), nothing, ImplicitMidpoint())
             ]
 
-            for (label, graded, form, de, diss, method) in cases
-                mx = graded ? GradedMesh{T}(6, (zero(T), T(2π)); amplitude = T(0.1)) :
-                     UniformMesh{T}(6, (zero(T), T(2π)))
-                my = graded ? GradedMesh{T}(6, (zero(T), T(2π)); amplitude = T(0.12)) :
-                     UniformMesh{T}(6, (zero(T), T(2π)))
-                B = BSplineBasis(mx, 2, Periodic()) ⊗ BSplineBasis(my, 2, Periodic())
-                fs = FieldSpace(B)
-                m = ReducedMHD(fs; de = de, formulation = form, dissipation = diss)
-                u0 = orszag_tang(m)
+            for (label, mesh_mode, p_deg, bc_kind, weighted, form, de, diss, method) in cases
+                if mesh_mode === :uniform
+                    mx = UniformMesh{T}(6, (zero(T), T(2π)))
+                    my = UniformMesh{T}(6, (zero(T), T(2π)))
+                elseif mesh_mode === :graded
+                    mx = GradedMesh{T}(6, (zero(T), T(2π)); amplitude = T(0.1))
+                    my = GradedMesh{T}(6, (zero(T), T(2π)); amplitude = T(0.12))
+                else
+                    mx = RandomMesh{T}(5, (zero(T), one(T)); seed = UInt(11), spread = T(0.3))
+                    my = GeneralMesh{T}(T[0.0, 0.18, 0.42, 0.65, 0.84, 1.0])
+                end
+                B = BSplineBasis(mx, p_deg, bc_kind) ⊗ BSplineBasis(my, p_deg, bc_kind)
+                w_fn = weighted ? (x, y) -> one(T) + T(0.1) * x + T(0.05) * y : nothing
+                fs = FieldSpace(B; weight = w_fn)
+                br = CyclicBracket(fs; weighted = weighted)
+                m = ReducedMHD(
+                    fs; de = de, formulation = form, bracket = br, dissipation = diss)
+                u0 = if bc_kind isa Periodic
+                    orszag_tang(m)
+                else
+                    project_initial_condition(
+                        m,
+                        (x, y) -> T(0.5) * sinpi(x) * sinpi(y),
+                        (x, y) -> T(0.4) * sinpi(x) * sinpi(T(2) * y)
+                    )
+                end
 
                 # Uninterrupted run: 0 -> T
                 u_full = copy(u0)
@@ -213,6 +233,7 @@ end
                     linsolve = linsolve, f_abstol = tol_nl)
                 res_full = integrate!(u_full, c_full, n_full; throw_on_failure = true)
                 @test res_full.converged
+                @test norm(u_full .- u0) > zero(T)
 
                 # Split run: 0 -> T/2, save, load, T/2 -> T
                 u_half = copy(u0)
@@ -228,6 +249,9 @@ end
                 loaded = h5load(RMHDCheckpoint, fpath)
                 @test SimpleSplines.degree(SimpleSplines.basis(loaded.model.bracket.space)) ==
                       SimpleSplines.degree(B)
+                @test SimpleSplines.boundary(SimpleSplines.basis(loaded.model.bracket.space)) ==
+                      SimpleSplines.boundary(B)
+                @test loaded.model.bracket.weighted == weighted
                 for ax in 1:2
                     @test SimpleSplines.breakpoints(
                         SimpleSplines.mesh(SimpleSplines.bases(
@@ -406,5 +430,140 @@ end
         end
         @test_throws r"^ArgumentError: h5load: states has size" h5load(
             RMHDCheckpoint, p)
+
+        # Mismatched HDF5 object kinds (dataset where group expected, group where dataset expected)
+        p = make_copy("group_is_dataset")
+        HDF5.h5open(p, "r+") do h5
+            HDF5.delete_object(h5["checkpoint"], "invariants")
+            h5["checkpoint/invariants"] = [1.0]
+        end
+        @test_throws r"^ArgumentError: h5load: object at \"invariants\" is not an HDF5 group" h5load(
+            RMHDCheckpoint, p)
+
+        p = make_copy("dataset_is_group")
+        HDF5.h5open(p, "r+") do h5
+            HDF5.delete_object(h5["checkpoint"], "times")
+            HDF5.create_group(h5["checkpoint"], "times")
+        end
+        @test_throws r"^ArgumentError: h5load: object 'times' is not an HDF5 dataset" h5load(
+            RMHDCheckpoint, p)
+
+        # Bool attributes rejected in mesh metadata
+        p = make_copy("bool_mesh_endpoints")
+        HDF5.h5open(p, "r+") do h5
+            g = h5["checkpoint/model/field_space/axis_1"]
+            HDF5.delete_attribute(g, "a")
+            HDF5.write_attribute(g, "a", false)
+            HDF5.delete_attribute(g, "b")
+            HDF5.write_attribute(g, "b", true)
+        end
+        @test_throws r"^ArgumentError: h5load: invalid mesh domain endpoints" h5load(
+            RMHDCheckpoint, p)
+
+        # Bool amplitude on GradedMesh and Bool spread on RandomMesh rejected
+        B_gr = BSplineBasis(GradedMesh{Float64}(6, (0.0, 1.0); amplitude = 0.1), 2, Periodic()) ⊗
+               BSplineBasis(RandomMesh{Float64}(6, (0.0, 1.0); seed = UInt(3), spread = 0.2), 2, Periodic())
+        p_gr = joinpath(dir, "corrupt_bool_amp.h5")
+        h5save(p_gr, FieldSpace(B_gr))
+        HDF5.h5open(p_gr, "r+") do h5
+            g = h5["field_space/axis_1"]
+            HDF5.delete_attribute(g, "amplitude")
+            HDF5.write_attribute(g, "amplitude", false)
+        end
+        @test_throws r"^ArgumentError: h5load: invalid GradedMesh amplitude" h5load(
+            FieldSpace, p_gr)
+
+        p_rm = joinpath(dir, "corrupt_bool_spread.h5")
+        h5save(p_rm, FieldSpace(B_gr))
+        HDF5.h5open(p_rm, "r+") do h5
+            g = h5["field_space/axis_2"]
+            HDF5.delete_attribute(g, "spread")
+            HDF5.write_attribute(g, "spread", true)
+        end
+        @test_throws r"^ArgumentError: h5load: invalid RandomMesh spread" h5load(
+            FieldSpace, p_rm)
+
+        # Non-numeric and Bool BC coefficients rejected with ArgumentError (not MethodError)
+        B_rc = BSplineBasis(
+            UniformMesh{Float64}(6, (0.0, 1.0)), 3, (Robin(1.0, 2.0), Constraint(0.0, 1.0))) ⊗
+               BSplineBasis(UniformMesh{Float64}(6, (0.0, 1.0)), 3, Dirichlet())
+        for (tag, field, bad_val, pat) in [
+            ("robin_str", "bc_left_coeffs", ["a", "b"],
+                r"^ArgumentError: h5load: Robin boundary condition requires"),
+            ("robin_bool", "bc_left_coeffs", [true, false],
+                r"^ArgumentError: h5load: Robin boundary condition requires"),
+            ("constraint_str", "bc_right_coeffs", ["a", "b"],
+                r"^ArgumentError: h5load: Constraint boundary condition requires"),
+            ("constraint_bool", "bc_right_coeffs", [true, false],
+                r"^ArgumentError: h5load: Constraint boundary condition requires")
+        ]
+            p_rc = joinpath(dir, "corrupt_$(tag).h5")
+            h5save(p_rc, FieldSpace(B_rc))
+            HDF5.h5open(p_rc, "r+") do h5
+                g = h5["field_space/axis_1"]
+                HDF5.delete_object(g, field)
+                g[field] = bad_val
+            end
+            @test_throws pat h5load(FieldSpace, p_rc)
+        end
+
+        # Float32 overflow and non-numeric / Bool datasets in lift, weight, times, states, invariants
+        B32 = BSplineBasis(UniformMesh{Float32}(6, (0.0f0, Float32(2π))), 2, Periodic()) ⊗
+              BSplineBasis(UniformMesh{Float32}(6, (0.0f0, Float32(2π))), 2, Periodic())
+        fs32 = FieldSpace(B32)
+        m32 = ReducedMHD(fs32; de = 0.2f0)
+        ckpt32 = RMHDCheckpoint(m32, 0.0f0, orszag_tang(m32))
+        for (tag, mut, pat) in [
+            ("times_overflow_f32",
+                h5 -> (HDF5.delete_object(h5["checkpoint"], "times");
+                    h5["checkpoint/times"] = Float64[1e39]),
+                r"^ArgumentError: h5load: times entry overflows Float32"),
+            ("states_overflow_f32",
+                h5 -> (s = Float64.(read(h5["checkpoint/states"])); s[1, 1] = 1e39;
+                    HDF5.delete_object(h5["checkpoint"], "states");
+                    h5["checkpoint/states"] = s),
+                r"^ArgumentError: h5load: states entry overflows Float32"),
+            ("inv_overflow_f32",
+                h5 -> (HDF5.delete_object(h5["checkpoint/invariants"], "energy");
+                    h5["checkpoint/invariants/energy"] = Float64[1e39]),
+                r"^ArgumentError: h5load: invariant dataset 'energy' overflows Float32"),
+            ("lift_str",
+                h5 -> (g = h5["checkpoint/model/field_space"];
+                    HDF5.delete_attribute(g, "has_lift");
+                    HDF5.write_attribute(g, "has_lift", true);
+                    g["lift"] = fill("a", 6, 6)),
+                r"^ArgumentError: h5load: stored lift matrix"),
+            ("lift_bool",
+                h5 -> (g = h5["checkpoint/model/field_space"];
+                    HDF5.delete_attribute(g, "has_lift");
+                    HDF5.write_attribute(g, "has_lift", true);
+                    g["lift"] = fill(true, 6, 6)),
+                r"^ArgumentError: h5load: stored lift matrix"),
+            ("lift_overflow_f32",
+                h5 -> (g = h5["checkpoint/model/field_space"];
+                    HDF5.delete_attribute(g, "has_lift");
+                    HDF5.write_attribute(g, "has_lift", true);
+                    g["lift"] = fill(1e39, 6, 6)),
+                r"^ArgumentError: h5load: stored lift matrix overflows Float32"),
+            ("weight_str",
+                h5 -> (g = h5["checkpoint/model/field_space"];
+                    HDF5.delete_attribute(g, "has_weight");
+                    HDF5.write_attribute(g, "has_weight", true);
+                    g["weight"] = fill("a", 18, 18)),
+                r"^ArgumentError: h5load: stored weight matrix"),
+            ("weight_overflow_f32",
+                h5 -> (g = h5["checkpoint/model/field_space"];
+                    HDF5.delete_attribute(g, "has_weight");
+                    HDF5.write_attribute(g, "has_weight", true);
+                    g["weight"] = fill(1e39, 18, 18)),
+                r"^ArgumentError: h5load: stored weight matrix overflows Float32")
+        ]
+            p32 = joinpath(dir, "corrupt_$(tag).h5")
+            h5save(p32, ckpt32)
+            HDF5.h5open(p32, "r+") do h5
+                mut(h5)
+            end
+            @test_throws pat h5load(RMHDCheckpoint, p32)
+        end
     end
 end

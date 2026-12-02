@@ -166,6 +166,8 @@ end
 # Internal HDF5 helpers with strict validation
 # ---------------------------------------------------------------------------
 
+@inline _is_finite_real(v) = v isa Real && !(v isa Bool) && isfinite(v)
+
 function _open_or_create_group(h5::HDF5.H5DataStore, path::AbstractString)
     isempty(path) && throw(ArgumentError("h5save: path must be non-empty"))
     if haskey(h5, path)
@@ -178,8 +180,11 @@ function _require_group(h5::HDF5.H5DataStore, path::AbstractString)
     (isempty(path) || !haskey(h5, path)) && throw(ArgumentError(
         "h5load: group $(repr(path)) not found in HDF5 store"))
     obj = h5[path]
-    obj isa HDF5.H5DataStore || throw(ArgumentError(
-        "h5load: object at $(repr(path)) is not an HDF5 group"))
+    if !(obj isa HDF5.H5DataStore)
+        close(obj)
+        throw(ArgumentError(
+            "h5load: object at $(repr(path)) is not an HDF5 group"))
+    end
     return obj
 end
 
@@ -194,8 +199,11 @@ function _require_dataset(g::HDF5.H5DataStore, name::String)
     haskey(g, name) || throw(ArgumentError(
         "h5load: missing required dataset '$name'"))
     obj = g[name]
-    obj isa HDF5.H5DataStore && throw(ArgumentError(
-        "h5load: object '$name' is not an HDF5 dataset"))
+    if obj isa HDF5.H5DataStore
+        close(obj)
+        throw(ArgumentError("h5load: object '$name' is not an HDF5 dataset"))
+    end
+    close(obj)
     dset = try
         HDF5.open_dataset(g, name)
     catch
@@ -217,7 +225,7 @@ end
 
 function _read_header(g::HDF5.H5DataStore, expected_kind::String)
     ver = _require_attr(g, "schema_version")
-    if !(ver isa Integer) || ver isa Bool || Int(ver) != _H5_SCHEMA_VERSION
+    if !(ver isa Integer) || ver isa Bool || ver != _H5_SCHEMA_VERSION
         throw(ArgumentError(
             "h5load: unsupported schema_version $(repr(ver)), expected $_H5_SCHEMA_VERSION"))
     end
@@ -317,7 +325,7 @@ function _load_mesh(::Type{T}, g::HDF5.H5DataStore) where {T <: AbstractFloat}
     end
 
     nc_raw = _require_attr(g, "ncells")
-    if !(nc_raw isa Integer) || nc_raw isa Bool || nc_raw < 1 ||
+    if !(nc_raw isa Integer) || nc_raw isa Bool || nc_raw < 1 || nc_raw > typemax(Int) ||
        Int(nc_raw) != length(bps) - 1
         throw(ArgumentError(
             "h5load: ncells $(repr(nc_raw)) is invalid or inconsistent with breakpoints"))
@@ -325,36 +333,48 @@ function _load_mesh(::Type{T}, g::HDF5.H5DataStore) where {T <: AbstractFloat}
     nc = Int(nc_raw)
     a_raw = _require_attr(g, "a")
     b_raw = _require_attr(g, "b")
-    if !(a_raw isa Real) || !(b_raw isa Real) || !isfinite(a_raw) || !isfinite(b_raw) ||
-       !(b_raw > a_raw)
+    if !_is_finite_real(a_raw) || !_is_finite_real(b_raw) || !(b_raw > a_raw)
         throw(ArgumentError(
             "h5load: invalid mesh domain endpoints ($(repr(a_raw)), $(repr(b_raw)))"))
     end
     a_T = convert(T, a_raw)
     b_T = convert(T, b_raw)
+    if !isfinite(a_T) || !isfinite(b_T) || !(b_T > a_T)
+        throw(ArgumentError(
+            "h5load: invalid mesh domain endpoints ($(repr(a_raw)), $(repr(b_raw))) for $T"))
+    end
 
     if kind_s == "UniformMesh"
         m = SimpleSplines.UniformMesh{T}(nc, (a_T, b_T))
         return _verify_mesh_breakpoints(m, bps)
     elseif kind_s == "GradedMesh"
         amp_raw = _require_attr(g, "amplitude")
-        if !(amp_raw isa Real) || !isfinite(amp_raw) || !(abs(amp_raw) < 1)
+        if !_is_finite_real(amp_raw) || !(abs(amp_raw) < 1)
             throw(ArgumentError(
                 "h5load: invalid GradedMesh amplitude $(repr(amp_raw))"))
         end
-        m = SimpleSplines.GradedMesh{T}(nc, (a_T, b_T); amplitude = convert(T, amp_raw))
+        amp_T = convert(T, amp_raw)
+        if !isfinite(amp_T) || !(abs(amp_T) < one(T))
+            throw(ArgumentError(
+                "h5load: invalid GradedMesh amplitude $(repr(amp_raw)) for $T"))
+        end
+        m = SimpleSplines.GradedMesh{T}(nc, (a_T, b_T); amplitude = amp_T)
         return _verify_mesh_breakpoints(m, bps)
     elseif kind_s == "RandomMesh"
         seed_raw = _require_attr(g, "seed")
         spread_raw = _require_attr(g, "spread")
-        if !(seed_raw isa Integer) || seed_raw isa Bool || seed_raw < 0
+        if !(seed_raw isa Integer) || seed_raw isa Bool || seed_raw < 0 ||
+           seed_raw > typemax(UInt)
             throw(ArgumentError("h5load: invalid RandomMesh seed $(repr(seed_raw))"))
         end
-        if !(spread_raw isa Real) || !isfinite(spread_raw) || spread_raw < 0
+        if !_is_finite_real(spread_raw) || spread_raw < 0
             throw(ArgumentError("h5load: invalid RandomMesh spread $(repr(spread_raw))"))
         end
+        spread_T = convert(T, spread_raw)
+        isfinite(spread_T) || throw(ArgumentError(
+            "h5load: invalid RandomMesh spread $(repr(spread_raw)) for $T"))
         m = SimpleSplines.RandomMesh{T}(
-            nc, (a_T, b_T); seed = UInt(seed_raw), spread = convert(T, spread_raw))
+            nc, (a_T, b_T); seed = UInt(seed_raw), spread = spread_T)
         return _verify_mesh_breakpoints(m, bps)
     else
         throw(ArgumentError("h5load: unknown mesh_kind $(repr(kind_s))"))
@@ -397,13 +417,17 @@ function _load_single_bc(g::HDF5.H5DataStore, prefix::String)
         return SimpleSplines.Natural()
     elseif k == "Robin"
         c = _require_dataset(g, prefix * "_coeffs")
-        (c isa AbstractVector && length(c) == 2 && all(isfinite, c)) || throw(ArgumentError(
-            "h5load: Robin boundary condition requires 2 finite coefficients"))
+        if !(c isa AbstractVector) || length(c) != 2 || !all(_is_finite_real, c)
+            throw(ArgumentError(
+                "h5load: Robin boundary condition requires 2 finite Real coefficients"))
+        end
         return SimpleSplines.Robin(c[1], c[2])
     elseif k == "Constraint"
         c = _require_dataset(g, prefix * "_coeffs")
-        (c isa AbstractVector && !isempty(c) && all(isfinite, c)) || throw(ArgumentError(
-            "h5load: Constraint boundary condition requires non-empty finite coefficients"))
+        if !(c isa AbstractVector) || isempty(c) || !all(_is_finite_real, c)
+            throw(ArgumentError(
+                "h5load: Constraint boundary condition requires non-empty finite Real coefficients"))
+        end
         return SimpleSplines.Constraint(Tuple(c))
     else
         throw(ArgumentError("h5load: unknown boundary condition kind $(repr(k))"))
@@ -434,7 +458,7 @@ end
 function _load_axis(::Type{T}, g::HDF5.H5DataStore) where {T <: AbstractFloat}
     m = _load_mesh(T, g)
     p_raw = _require_attr(g, "degree")
-    if !(p_raw isa Integer) || p_raw isa Bool || p_raw < 1
+    if !(p_raw isa Integer) || p_raw isa Bool || p_raw < 1 || p_raw > typemax(Int)
         throw(ArgumentError(
             "h5load: invalid spline degree $(repr(p_raw)), expected integer >= 1"))
     end
@@ -453,11 +477,12 @@ function _load_axis(::Type{T}, g::HDF5.H5DataStore) where {T <: AbstractFloat}
     end
 
     nq_raw = _require_attr(g, "nq")
-    if !(nq_raw isa Integer) || nq_raw isa Bool || nq_raw < 1
+    if !(nq_raw isa Integer) || nq_raw isa Bool || nq_raw < 1 || nq_raw > typemax(Int)
         throw(ArgumentError("h5load: invalid quadrature order nq $(repr(nq_raw))"))
     end
     dmax_raw = _require_attr(g, "dmax")
-    if !(dmax_raw isa Integer) || dmax_raw isa Bool || dmax_raw < 1
+    if !(dmax_raw isa Integer) || dmax_raw isa Bool || dmax_raw < 1 ||
+       dmax_raw > typemax(Int)
         throw(ArgumentError("h5load: invalid derivative order dmax $(repr(dmax_raw))"))
     end
 
@@ -540,10 +565,22 @@ function _load_field_space_typed(::Type{T}, g::HDF5.H5DataStore) where {T <: Abs
     has_lift isa Bool || throw(ArgumentError(
         "h5load: attribute 'has_lift' must be Bool, got $(repr(has_lift))"))
     lift = if has_lift
-        L = _require_dataset(g, "lift")
-        (L isa AbstractMatrix && size(L) == size(B) && all(isfinite, L)) ||
-            throw(ArgumentError("h5load: stored lift matrix has invalid size or non-finite entries"))
-        Matrix{T}(L)
+        L_raw = _require_dataset(g, "lift")
+        if !(L_raw isa AbstractMatrix) || size(L_raw) != size(B)
+            throw(ArgumentError(
+                "h5load: stored lift matrix has invalid size or non-finite entries"))
+        end
+        L = Matrix{T}(undef, size(B))
+        for idx in eachindex(L, L_raw)
+            v = @inbounds L_raw[idx]
+            _is_finite_real(v) || throw(ArgumentError(
+                "h5load: stored lift matrix has invalid size or non-finite entries"))
+            vt = convert(T, v)
+            isfinite(vt) || throw(ArgumentError(
+                "h5load: stored lift matrix overflows $T"))
+            @inbounds L[idx] = vt
+        end
+        L
     else
         nothing
     end
@@ -552,11 +589,23 @@ function _load_field_space_typed(::Type{T}, g::HDF5.H5DataStore) where {T <: Abs
     has_weight isa Bool || throw(ArgumentError(
         "h5load: attribute 'has_weight' must be Bool, got $(repr(has_weight))"))
     weight = if has_weight
-        W = _require_dataset(g, "weight")
+        W_raw = _require_dataset(g, "weight")
         qsz = (SimpleSplines.ncells(bx) * nqx, SimpleSplines.ncells(by) * nqy)
-        (W isa AbstractMatrix && size(W) == qsz && all(isfinite, W)) ||
-            throw(ArgumentError("h5load: stored weight matrix has invalid size or non-finite entries"))
-        Matrix{T}(W)
+        if !(W_raw isa AbstractMatrix) || size(W_raw) != qsz
+            throw(ArgumentError(
+                "h5load: stored weight matrix has invalid size or non-finite entries"))
+        end
+        W = Matrix{T}(undef, qsz)
+        for idx in eachindex(W, W_raw)
+            v = @inbounds W_raw[idx]
+            _is_finite_real(v) || throw(ArgumentError(
+                "h5load: stored weight matrix has invalid size or non-finite entries"))
+            vt = convert(T, v)
+            isfinite(vt) || throw(ArgumentError(
+                "h5load: stored weight matrix overflows $T"))
+            @inbounds W[idx] = vt
+        end
+        W
     else
         nothing
     end
@@ -613,10 +662,13 @@ function _load_rmhd_typed(::Type{T}, g::HDF5.H5DataStore) where {T <: AbstractFl
         "h5load: FieldSpace eltype $(eltype(space)) does not match ReducedMHD eltype $T"))
 
     de_raw = _require_attr(g, "de")
-    if !(de_raw isa Real) || de_raw isa Bool || !isfinite(de_raw) || de_raw < 0
+    if !_is_finite_real(de_raw) || de_raw < 0
         throw(ArgumentError("h5load: invalid de $(repr(de_raw))"))
     end
     de_T = convert(T, de_raw)
+    if !isfinite(de_T) || (de_raw > 0 && iszero(de_T))
+        throw(ArgumentError("h5load: invalid de $(repr(de_raw)) for $T"))
+    end
 
     form_raw = _require_attr(g, "formulation")
     form = if form_raw == "reduced"
@@ -644,10 +696,14 @@ function _load_rmhd_typed(::Type{T}, g::HDF5.H5DataStore) where {T <: AbstractFl
         nothing
     elseif diss_kind == "DoubleBracketDissipation"
         nu_raw = _require_attr(g, "dissipation_nu")
-        if !(nu_raw isa Real) || nu_raw isa Bool || !isfinite(nu_raw) || nu_raw < 0
+        if !_is_finite_real(nu_raw) || nu_raw < 0
             throw(ArgumentError("h5load: invalid dissipation_nu $(repr(nu_raw))"))
         end
-        DoubleBracketDissipation{T}(convert(T, nu_raw))
+        nu_T = convert(T, nu_raw)
+        if !isfinite(nu_T) || (nu_raw > 0 && iszero(nu_T))
+            throw(ArgumentError("h5load: invalid dissipation_nu $(repr(nu_raw)) for $T"))
+        end
+        DoubleBracketDissipation{T}(nu_T)
     else
         throw(ArgumentError("h5load: unknown dissipation_kind $(repr(diss_kind))"))
     end
@@ -702,9 +758,12 @@ function _load_checkpoint_typed(::Type{T}, g::HDF5.H5DataStore) where {T <: Abst
     times = Vector{T}(undef, nt)
     for j in 1:nt
         tj = times_raw[j]
-        (tj isa Real && !(tj isa Bool) && isfinite(tj)) || throw(ArgumentError(
+        _is_finite_real(tj) || throw(ArgumentError(
             "h5load: times contains non-finite entry"))
-        @inbounds times[j] = convert(T, tj)
+        tj_T = convert(T, tj)
+        isfinite(tj_T) || throw(ArgumentError(
+            "h5load: times entry overflows $T"))
+        @inbounds times[j] = tj_T
         if j > 1 && times[j] < times[j - 1]
             throw(ArgumentError("h5load: times must be non-decreasing"))
         end
@@ -720,9 +779,12 @@ function _load_checkpoint_typed(::Type{T}, g::HDF5.H5DataStore) where {T <: Abst
     for j in 1:nt, i in 1:n_state
 
         val = @inbounds states_raw[i, j]
-        (val isa Real && !(val isa Bool) && isfinite(val)) || throw(ArgumentError(
+        _is_finite_real(val) || throw(ArgumentError(
             "h5load: states contains non-finite entry"))
-        @inbounds states[i, j] = convert(T, val)
+        v = convert(T, val)
+        isfinite(v) || throw(ArgumentError(
+            "h5load: states entry overflows $T"))
+        @inbounds states[i, j] = v
     end
 
     gi = _require_group(g, "invariants")
@@ -736,9 +798,12 @@ function _load_checkpoint_typed(::Type{T}, g::HDF5.H5DataStore) where {T <: Abst
         col = Vector{T}(undef, nt)
         for j in 1:nt
             v = raw[j]
-            (v isa Real && !(v isa Bool) && isfinite(v)) || throw(ArgumentError(
+            _is_finite_real(v) || throw(ArgumentError(
                 "h5load: invariant dataset '$(String(k))' contains non-finite entry"))
-            @inbounds col[j] = convert(T, v)
+            vt = convert(T, v)
+            isfinite(vt) || throw(ArgumentError(
+                "h5load: invariant dataset '$(String(k))' overflows $T"))
+            @inbounds col[j] = vt
         end
         col
     end

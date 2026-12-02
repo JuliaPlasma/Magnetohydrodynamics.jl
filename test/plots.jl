@@ -124,6 +124,14 @@ using CairoMakie
             m, u0; fields = (:bogus,))
         @test_throws r"^ArgumentError: plot_fields: nx must be" plot_fields(
             m, u0; nx = 1)
+        @test_throws r"^ArgumentError: plot_fields: nx must be" plot_fields(
+            m, u0; nx = typemax(Int128))
+        @test_throws r"^ArgumentError: plot_fields: levels must be" plot_fields(
+            m, u0; levels = 0)
+        @test_throws r"^ArgumentError: plot_fields: levels must be" plot_fields(
+            m, u0; levels = true)
+        @test_throws r"^ArgumentError: plot_fields: levels must be" plot_fields(
+            m, u0; levels = typemax(Int128))
         @test_throws r"^ArgumentError: plot_invariants: times must be non-empty" plot_invariants(
             Float64[], NamedTuple[])
         @test_throws r"^DimensionMismatch: plot_invariants: times length" plot_invariants(

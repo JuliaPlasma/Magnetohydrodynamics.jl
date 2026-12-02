@@ -109,3 +109,14 @@
   central difference avoids the `0 / 0`.
 - **kind:** found late
 - **found:** 2026-12-02 (`DoubleBracketDissipation` `verify_structure` clause)
+
+### K10 · `test/io.jl` exceeds the 60 s `core` per-file test runtime target
+
+- **location:** `test/io.jl:1-569`
+- **evidence:** Registered in `core` at `test/runtests.jl:17`, `test/io.jl` runs in `154.7 s`
+  (`2m 34.7s`) cold (compilation included; `1m 04.2s` in `"Split-run checkpoint-restart
+  equivalence (<= 16 * eps(T))"` across `Float64` and `Float32`), exceeding the 60 s `core`
+  per-file runtime target. Moving slow split-run integration cases into a `"slow"` group with
+  `test/ci-groups.toml` reduces the `core` runtime.
+- **kind:** found late
+- **found:** 2026-12-03 (HDF5 checkpoint/restart I/O clause)

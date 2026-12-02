@@ -24,6 +24,23 @@ function _validate_bench_real(fn::String, name::String, val, ::Type{T};
     return v
 end
 
+function _validate_bench_de(fn::String, de, ::Type{T}) where {T <: AbstractFloat}
+    de_T = _validate_bench_real(fn, "de", de, T; nonnegative = true)
+    if de > 0 && iszero(de_T)
+        throw(ArgumentError(
+            "$fn: positive de underflows to zero in $T for value $(repr(de))"))
+    end
+    de_T = iszero(de_T) ? zero(T) : de_T
+    de2 = de_T * de_T
+    isfinite(de2) || throw(ArgumentError(
+        "$fn: de^2 overflows $T for de = $(repr(de))"))
+    if de > 0 && iszero(de2)
+        throw(ArgumentError(
+            "$fn: positive de^2 underflows to zero in $T for value $(repr(de))"))
+    end
+    return de_T
+end
+
 function _validate_nfourier(fn::String, nfourier)
     nfourier === nothing && return nothing
     if !(nfourier isa Integer) || nfourier isa Bool || nfourier < 0 ||
@@ -202,11 +219,7 @@ function project_initial_condition(
         de = zero(T),
         formulation::Symbol = :reduced
 ) where {T}
-    de_T = _validate_bench_real(
-        "project_initial_condition", "de", de, T; nonnegative = true)
-    de2 = de_T * de_T
-    isfinite(de2) || throw(ArgumentError(
-        "project_initial_condition: de^2 overflows $T for de = $(repr(de))"))
+    de_T = _validate_bench_de("project_initial_condition", de, T)
     if formulation !== :reduced && formulation !== :coupled
         throw(ArgumentError(
             "project_initial_condition: unknown formulation $(repr(formulation)), expected :reduced or :coupled"))
@@ -285,7 +298,7 @@ function _sech2_fourier_cosine_coeffs(psi0::Float64, nfourier::Int)
         for q in 1:8
             x = xc + half_h * _GL8_NODES[q]
             cx = cosh(x)
-            w = half_h * _GL8_WEIGHTS[q] * (-psi0 / (cx * cx)) * scale
+            w = half_h * _GL8_WEIGHTS[q] * (psi0 / (cx * cx)) * scale
             @inbounds for k in 0:nfourier
                 coeffs[k + 1] += w * cos(k * x)
             end
@@ -463,7 +476,7 @@ function _current_sheet_fns(
     if nf === nothing
         psi_fn = (x, y) -> begin
             cx = cosh(x)
-            -psi0_T / (cx * cx)
+            psi0_T / (cx * cx)
         end
         return phi_fn, psi_fn
     else
@@ -489,7 +502,7 @@ Construct the ``L^2``-projected Harris current sheet initial state on `space` or
 
 ```math
 \phi(x, y) = \phi_0\bigl(\cos(x + y) - \cos(x - y)\bigr), \qquad
-\psi(x, y) = \mathcal{F}_{N}\!\left(-\frac{\psi_0}{\cosh^2(x)}\right),
+\psi(x, y) = \mathcal{F}_{N}\!\left(\frac{\psi_0}{\cosh^2(x)}\right),
 ```
 
 where ``\mathcal{F}_N`` is the `nfourier`-mode Fourier cosine expansion on ``[-\pi, \pi]``
@@ -567,20 +580,34 @@ function _lamb_dipole_fns(
     x0_64 = Float64(x0_T)
     y0_64 = Float64(y0_T)
     lam = _LAMB_LAMBDA_R / R64
-    prefactor = 2.0 * lam * lam * U64 / _LAMB_J0_LAMBDA_R
-    phi_fn = (x, y) -> begin
+    omega_pref = 2.0 * lam * lam * U64 / _LAMB_J0_LAMBDA_R
+    omega_fn = (x, y) -> begin
         dx = Float64(x) - x0_64
         dy = Float64(y) - y0_64
         r = hypot(dx, dy)
         if r < R64
-            # 2 * lam * U * J1(lam * r) / J0(lambdaR) * (dx / r) = prefactor * dx * (J1(lam*r)/(lam*r))
-            return convert(T, prefactor * dx * _bessel_j1_over_z(lam * r))
+            # 2 * lam * U * J1(lam * r) / J0(lambdaR) * (dx / r) = omega_pref * dx * (J1(lam*r)/(lam*r))
+            return convert(T, omega_pref * dx * _bessel_j1_over_z(lam * r))
         else
             return zero(T)
         end
     end
-    psi_fn = (x, y) -> zero(T)
-    return phi_fn, psi_fn
+    # C^1 lab-frame streamfunction in R^2 satisfying -Delta phi = omega_0:
+    # r < R:  (2*U / (lam * J0(lambdaR)) * J1(lam*r) - U*r) * cos(theta)
+    # r >= R: -(U * R^2 / r) * cos(theta)
+    phi_in_pref = 2.0 * U64 / _LAMB_J0_LAMBDA_R
+    phi_out_pref = -U64 * R64 * R64
+    phi_lab_fn = (x, y) -> begin
+        dx = Float64(x) - x0_64
+        dy = Float64(y) - y0_64
+        r = hypot(dx, dy)
+        if r < R64
+            return convert(T, (phi_in_pref * _bessel_j1_over_z(lam * r) - U64) * dx)
+        else
+            return convert(T, phi_out_pref * (dx / r) / r)
+        end
+    end
+    return omega_fn, phi_lab_fn
 end
 
 @doc raw"""
@@ -591,15 +618,20 @@ end
                 x0 = zero(T), y0 = zero(T)) -> Vector{T}
 
 Construct the ``L^2``-projected Lamb–Chaplygin dipole initial state on `space` or `model`
-(canonical periodic domain ``[-1, 1]^2``): ``\psi = 0`` and, for
-``r = \sqrt{(x - x_0)^2 + (y - y_0)^2} < R``,
+(canonical periodic domain ``[-1, 1]^2``): ``\psi = 0`` and vorticity
 
 ```math
-\phi(x, y) = \frac{2\lambda U}{J_0(\lambda R)} J_1(\lambda r) \cos\theta,
+\omega(x, y) = \begin{cases}
+\dfrac{2\lambda U}{J_0(\lambda R)} J_1(\lambda r) \cos\theta, & r < R, \\
+0, & r \ge R,
+\end{cases}
 ```
 
-with ``\lambda R \approx 3.83170597020751231561`` the first positive zero of ``J_1``, and
-``\phi = 0`` for ``r \ge R``.
+where ``r = \sqrt{(x - x_0)^2 + (y - y_0)^2}``, ``\cos\theta = (x - x_0)/r``, and
+``\lambda R \approx 3.83170597020751231561`` is the first positive zero of ``J_1``.
+For `:coupled` states, ``\phi`` is obtained by solving ``-\Delta\phi = \omega`` on elliptic
+spaces (or by ``L^2``-projecting the ``C^1`` lab-frame streamfunction on non-elliptic
+`FieldSpace` instances such as `Free` bases).
 """
 function lamb_dipole(
         space::FieldSpace{T};
@@ -610,9 +642,61 @@ function lamb_dipole(
         de = zero(T),
         formulation::Symbol = :reduced
 ) where {T}
-    phi_fn, psi_fn = _lamb_dipole_fns(T, R, U, x0, y0)
-    return project_initial_condition(space, phi_fn, psi_fn;
-        de = de, formulation = formulation)
+    _validate_bench_de("lamb_dipole", de, T)
+    if formulation !== :reduced && formulation !== :coupled
+        throw(ArgumentError(
+            "lamb_dipole: unknown formulation $(repr(formulation)), expected :reduced or :coupled"))
+    end
+    omega_fn, phi_lab_fn = _lamb_dipole_fns(T, R, U, x0, y0)
+    omega_hat = project_l2(space, omega_fn)
+
+    if formulation === :reduced
+        u = zeros(T, 2 * length(space))
+        mfs = MultiFieldSpace((; omega = space, psi_bar = space))
+        lay = FieldLayout(mfs)
+        copyto!(field_view(u, lay, :omega), omega_hat)
+        return u
+    else
+        b = SimpleSplines.basis(space)
+        elliptic_quad = SimpleSplines.TensorProductQuadrature(b)
+        qx, qy = SimpleSplines.quadratures(elliptic_quad)
+        M1 = SparseArrays.SparseMatrixCSC{T, Int}(SimpleSplines.mass_matrix(qx))
+        M2T = SparseArrays.SparseMatrixCSC{T, Int}(transpose(SimpleSplines.mass_matrix(qy)))
+        ix = SimpleSplines.basis_integrals(qx)
+        iy = SimpleSplines.basis_integrals(qy)
+        iota = Matrix{T}(ix * transpose(iy))
+        area = sum(iota)
+        periodic = _is_periodic_space(space)
+
+        ps = try
+            PoissonSolvers.PoissonSolverSpline(b)
+        catch e
+            e isa ArgumentError ? nothing : rethrow()
+        end
+        phi_hat = if ps !== nothing
+            nx, ny = size(space)
+            tmp = Matrix{T}(undef, nx, ny)
+            rhs = Matrix{T}(undef, nx, ny)
+            _apply_mass!(rhs, tmp, M1, M2T, omega_hat)
+            out = Matrix{T}(undef, nx, ny)
+            PoissonSolvers.solve!(out, ps, rhs)
+            out
+        else
+            project_l2(space, phi_lab_fn)
+        end
+
+        mfs = MultiFieldSpace((; omega = space, psi = space), (; phi = space, j = space))
+        lay = FieldLayout(mfs)
+        n_fields = length(lay)
+        u = zeros(T, n_fields + (periodic ? 1 : 0))
+        uf = view(u, 1:n_fields)
+        copyto!(field_view(uf, lay, :omega), omega_hat)
+        copyto!(field_view(uf, lay, :phi), phi_hat)
+        if periodic
+            @inbounds u[end] = convert(T, LinearAlgebra.dot(iota, omega_hat)) / area
+        end
+        return u
+    end
 end
 
 function lamb_dipole(
@@ -622,8 +706,20 @@ function lamb_dipole(
         x0 = zero(T),
         y0 = zero(T)
 ) where {T}
-    phi_fn, psi_fn = _lamb_dipole_fns(T, R, U, x0, y0)
-    return project_initial_condition(model, phi_fn, psi_fn)
+    omega_fn, _ = _lamb_dipole_fns(T, R, U, x0, y0)
+    space = _scalar_space(model)
+    omega_hat = project_l2(space, omega_fn)
+
+    u = zeros(T, state_length(model))
+    lay = model.layout
+    if model.formulation === :reduced
+        copyto!(field_view(u, lay, :omega), omega_hat)
+    else
+        uf = view(u, 1:length(lay))
+        copyto!(field_view(uf, lay, :omega), omega_hat)
+        project_constraints!(u, model)
+    end
+    return u
 end
 
 function _loop_advection_fns(
@@ -637,7 +733,7 @@ function _loop_advection_fns(
     y0_T = _validate_bench_real("loop_advection", "y0", y0, T)
     vx = u0_T * cos(theta_T)
     vy = u0_T * sin(theta_T)
-    phi_fn = (x, y) -> vx * y - vy * x
+    phi_fn = (x, y) -> vy * x - vx * y
     psi_fn = (x, y) -> begin
         r = hypot(x - x0_T, y - y0_T)
         r < R0_T ? A0_T * (R0_T - r) : zero(T)
@@ -658,12 +754,15 @@ Construct the ``L^2``-projected magnetic loop advection initial state on `space`
 (canonical periodic domain ``[-1, 1] \times [-0.5, 0.5]``):
 
 ```math
-\phi(x, y) = v_x y - v_y x, \qquad
+\phi(x, y) = v_y x - v_x y, \qquad
 \psi(x, y) = \begin{cases} A_0(R_0 - r), & r < R_0, \\ 0, & r \ge R_0, \end{cases}
 ```
 
 where ``v_x = u_0 \cos\theta``, ``v_y = u_0 \sin\theta``, and
-``r = \sqrt{(x - x_0)^2 + (y - y_0)^2}``.
+``r = \sqrt{(x - x_0)^2 + (y - y_0)^2}``, giving interior advection velocity
+``(-\partial_y \phi, +\partial_x \phi) = (v_x, v_y)``. On periodic spaces, the linear
+streamfunction is ``L^2``-projected directly onto the periodic spline space without a
+separate linear background lift.
 """
 function loop_advection(
         space::FieldSpace{T};

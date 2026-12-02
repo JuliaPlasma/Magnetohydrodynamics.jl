@@ -37,10 +37,11 @@ function Magnetohydrodynamics.plot_fields(
 )
     nx_int = _validate_grid_n("nx", nx)
     ny_int = _validate_grid_n("ny", ny)
-    if levels isa Bool || levels < 1
+    if levels isa Bool || levels < 1 || levels > typemax(Int)
         throw(ArgumentError(
             "plot_fields: levels must be an Integer >= 1 (not Bool), got $(repr(levels))"))
     end
+    levels_int = Int(levels)
 
     field_syms = collect(Symbol, fields)
     isempty(field_syms) && throw(ArgumentError(
@@ -75,7 +76,7 @@ function Magnetohydrodynamics.plot_fields(
         zmin, zmax = extrema(Z)
         if zmax > zmin
             CairoMakie.contour!(
-                ax, xs, ys, Z; levels = Int(levels), color = (:black, 0.45), linewidth = 0.75)
+                ax, xs, ys, Z; levels = levels_int, color = (:black, 0.45), linewidth = 0.75)
         end
         CairoMakie.Colorbar(fig[row, 2 * col], hm)
     end
