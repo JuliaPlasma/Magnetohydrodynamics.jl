@@ -1,0 +1,410 @@
+using GeometricBase
+using GeometricSolvers
+using HDF5
+using LinearAlgebra
+using Magnetohydrodynamics
+using SimpleSplines
+using Test
+
+@testset "FieldSpace HDF5 roundtrip across meshes, BCs, lift, and weight" begin
+    mktempdir() do dir
+        for T in (Float64, Float32)
+            cases = [
+                ("uniform_periodic",
+                    BSplineBasis(UniformMesh{T}(6, (zero(T), T(2π))), 3, Periodic()) ⊗
+                    BSplineBasis(UniformMesh{T}(7, (T(-1), T(1))), 2, Periodic()),
+                    (4, 3), (3, 2), nothing, nothing),
+                ("graded_dirichlet_free",
+                    BSplineBasis(GradedMesh{T}(6, (T(-1), T(2)); amplitude = T(0.15)), 3,
+                        (Dirichlet(), Free())) ⊗
+                    BSplineBasis(UniformMesh{T}(5, (zero(T), T(1.5))), 2, Dirichlet()),
+                    5, 3, ones(T, 8, 5), (x, y) -> one(T) + T(0.2) * x^2 + T(0.1) * y),
+                ("random_neumann_natural",
+                    BSplineBasis(
+                        RandomMesh{T}(6, (T(-0.5), T(1.5)); seed = UInt(17),
+                            spread = T(0.4)),
+                        3,
+                        (Neumann(), Natural())) ⊗
+                    BSplineBasis(GeneralMesh{T}(T[-1.0, -0.3, 0.1, 0.4, 1.0]), 3,
+                        (Robin(T(1.5), T(0.5)), Constraint(T(1), T(-2), T(0.5)))),
+                    (5, 5), (3, 3), nothing, nothing)
+            ]
+
+            for (name, B, nq, dmax, lift, weight) in cases
+                fs = FieldSpace(B; nq = nq, dmax = dmax, lift = lift, weight = weight)
+                fpath = joinpath(dir, "$(name)_$(T).h5")
+                h5save(fpath, fs)
+                fs2 = h5load(FieldSpace, fpath)
+
+                @test eltype(fs2) === T
+                @test size(fs2) == size(fs)
+                @test SimpleSplines.degree(SimpleSplines.basis(fs2)) ==
+                      SimpleSplines.degree(SimpleSplines.basis(fs))
+                @test SimpleSplines.boundary(SimpleSplines.basis(fs2)) ==
+                      SimpleSplines.boundary(SimpleSplines.basis(fs))
+                for ax in 1:2
+                    m1 = SimpleSplines.mesh(SimpleSplines.bases(SimpleSplines.basis(fs))[ax])
+                    m2 = SimpleSplines.mesh(SimpleSplines.bases(SimpleSplines.basis(fs2))[ax])
+                    @test typeof(m2) === typeof(m1)
+                    @test SimpleSplines.breakpoints(m2) == SimpleSplines.breakpoints(m1)
+                end
+                @test fs2.X0 == fs.X0
+                @test fs2.Y0 == fs.Y0
+                @test fs2.W_unweighted == fs.W_unweighted
+                @test isapprox(fs2.W_weighted, fs.W_weighted; rtol = 8 * eps(T), atol = 8 *
+                                                                                        eps(T))
+                @test fs2.lift == fs.lift
+            end
+
+            # Nested path inside an open H5DataStore
+            B = BSplineBasis(UniformMesh{T}(6, (zero(T), T(2π))), 2, Periodic()) ⊗
+                BSplineBasis(UniformMesh{T}(6, (zero(T), T(2π))), 2, Periodic())
+            fs = FieldSpace(B)
+            fpath = joinpath(dir, "nested_$(T).h5")
+            HDF5.h5open(fpath, "w") do h5
+                h5save(h5, fs; path = "nested/my_space")
+            end
+            fs_loaded = HDF5.h5open(fpath, "r") do h5
+                h5load(FieldSpace, h5; path = "nested/my_space")
+            end
+            @test SimpleSplines.basis(fs_loaded) == SimpleSplines.basis(fs)
+        end
+    end
+end
+
+@testset "ReducedMHD HDF5 roundtrip across formulations, de, dissipation, brackets" begin
+    mktempdir() do dir
+        for T in (Float64, Float32)
+            B_per = BSplineBasis(UniformMesh{T}(6, (zero(T), T(2π))), 2, Periodic()) ⊗
+                    BSplineBasis(GradedMesh{T}(6, (zero(T), T(2π)); amplitude = T(0.1)), 2, Periodic())
+            fs_per = FieldSpace(B_per; weight = (x, y) -> one(T) + T(0.1) * cos(x))
+            B_dir = BSplineBasis(UniformMesh{T}(6, (zero(T), one(T))), 2, Dirichlet()) ⊗
+                    BSplineBasis(UniformMesh{T}(6, (zero(T), one(T))), 2, Dirichlet())
+            fs_dir = FieldSpace(B_dir)
+
+            configs = [
+                (fs_per, zero(T), :reduced, CyclicBracket(fs_per), nothing),
+                (fs_per, T(0.2), :coupled, CyclicBracket(fs_per; weighted = true),
+                    DoubleBracketDissipation(T(0.015))),
+                (fs_per, T(0.2), :reduced, RawBracket(fs_per),
+                    DoubleBracketDissipation(zero(T))),
+                (fs_dir, T(0.15), :coupled, CyclicBracket(fs_dir),
+                    DoubleBracketDissipation(T(0.005)))
+            ]
+
+            for (idx, (fs, de, form, br, diss)) in enumerate(configs)
+                m = ReducedMHD(
+                    fs; de = de, formulation = form, bracket = br, dissipation = diss)
+                fpath = joinpath(dir, "model_$(idx)_$(T).h5")
+                h5save(fpath, m)
+                m2 = h5load(ReducedMHD, fpath)
+
+                @test eltype(m2) === T
+                @test m2.de == m.de
+                @test m2.formulation === m.formulation
+                @test typeof(m2.bracket) === typeof(m.bracket)
+                @test m2.bracket.weighted == m.bracket.weighted
+                @test m2.dissipation == m.dissipation
+                @test state_length(m2) == state_length(m)
+
+                u = orszag_tang(m)
+                r1 = zeros(T, state_length(m))
+                r2 = zeros(T, state_length(m2))
+                residual!(r1, m, u)
+                residual!(r2, m2, u)
+                @test isapprox(r2, r1; rtol = 16 * eps(T), atol = 16 * eps(T))
+                @test invariants(m2, u) == invariants(m, u)
+            end
+        end
+    end
+end
+
+@testset "RMHDCheckpoint constructors, defensive copy, and HDF5 roundtrip" begin
+    mktempdir() do dir
+        for T in (Float64, Float32)
+            B = BSplineBasis(UniformMesh{T}(6, (zero(T), T(2π))), 2, Periodic()) ⊗
+                BSplineBasis(UniformMesh{T}(6, (zero(T), T(2π))), 2, Periodic())
+            fs = FieldSpace(B)
+            m = ReducedMHD(fs; de = T(0.2), formulation = :reduced)
+            u0 = orszag_tang(m)
+            u1 = T(0.95) .* u0
+
+            # Single-snapshot constructor copies caller state
+            u_mut = copy(u0)
+            ckpt1 = RMHDCheckpoint(m, T(0.5), u_mut)
+            u_mut .= zero(T)
+            @test ckpt1.states[:, 1] == u0
+            @test length(ckpt1) == 1
+            @test eltype(ckpt1) === T
+            @test ckpt1.invariants[1] == invariants(m, u0)
+
+            # Multi-snapshot constructor (vector of vectors)
+            times = T[0.0, 0.25]
+            ckpt2 = RMHDCheckpoint(m, times, [u0, u1])
+            @test length(ckpt2) == 2
+            @test ckpt2.times == times
+            @test ckpt2.states[:, 1] == u0
+            @test ckpt2.states[:, 2] == u1
+            @test ckpt2.invariants[2] == invariants(m, u1)
+
+            fpath = joinpath(dir, "ckpt_$(T).h5")
+            h5save(fpath, ckpt2)
+            loaded = h5load(RMHDCheckpoint, fpath)
+
+            @test eltype(loaded) === T
+            @test length(loaded) == length(ckpt2)
+            @test loaded.times == ckpt2.times
+            @test loaded.states == ckpt2.states
+            @test loaded.invariants == ckpt2.invariants
+            @test loaded.model.de == m.de
+            @test loaded.model.formulation === m.formulation
+
+            # Constructor guards
+            @test_throws r"^ArgumentError: RMHDCheckpoint: times must be non-empty" RMHDCheckpoint(
+                m, T[], Matrix{T}(undef, state_length(m), 0))
+            @test_throws r"^ArgumentError: RMHDCheckpoint: times must be non-decreasing" RMHDCheckpoint(
+                m, T[1.0, 0.5], hcat(u0, u1))
+            @test_throws r"^ArgumentError: RMHDCheckpoint: times contains non-finite" RMHDCheckpoint(
+                m, T[0.0, T(NaN)], hcat(u0, u1))
+            @test_throws r"^DimensionMismatch: RMHDCheckpoint: states has size" RMHDCheckpoint(
+                m, T[0.0, 0.25], zeros(T, state_length(m) + 1, 2))
+            bad_u = copy(u0)
+            bad_u[1] = T(Inf)
+            @test_throws r"^ArgumentError: RMHDCheckpoint: states contains non-finite" RMHDCheckpoint(
+                m, T(0.0), bad_u)
+            @test_throws r"^DimensionMismatch: RMHDCheckpoint: invariants has length" RMHDCheckpoint(
+                m, times, hcat(u0, u1); invariants = [invariants(m, u0)])
+        end
+    end
+end
+
+@testset "Split-run checkpoint-restart equivalence (<= 16 * eps(T))" begin
+    mktempdir() do dir
+        for T in (Float64, Float32)
+            dt = T(0.05)
+            n_half = 3
+            n_full = 2 * n_half
+            tol_nl = T === Float64 ? 1e-13 : 1.0f-6
+            linsolve = GeometricSolvers.LUFactorization()
+
+            cases = [
+                ("uniform_red_ideal", false, :reduced,
+                    zero(T), nothing, ImplicitMidpoint()),
+                ("uniform_cpl_inertial", false, :coupled,
+                    T(0.2), nothing, ImplicitMidpoint()),
+                ("graded_red_db", true, :reduced, T(0.2),
+                    DoubleBracketDissipation(T(0.01)), ImplicitMidpoint()),
+                ("uniform_red_gl2", false, :reduced, zero(T), nothing, GaussLegendreRK(2))
+            ]
+
+            for (label, graded, form, de, diss, method) in cases
+                mx = graded ? GradedMesh{T}(6, (zero(T), T(2π)); amplitude = T(0.1)) :
+                     UniformMesh{T}(6, (zero(T), T(2π)))
+                my = graded ? GradedMesh{T}(6, (zero(T), T(2π)); amplitude = T(0.12)) :
+                     UniformMesh{T}(6, (zero(T), T(2π)))
+                B = BSplineBasis(mx, 2, Periodic()) ⊗ BSplineBasis(my, 2, Periodic())
+                fs = FieldSpace(B)
+                m = ReducedMHD(fs; de = de, formulation = form, dissipation = diss)
+                u0 = orszag_tang(m)
+
+                # Uninterrupted run: 0 -> T
+                u_full = copy(u0)
+                c_full = init_integrator(m, method, u_full, dt;
+                    linsolve = linsolve, f_abstol = tol_nl)
+                res_full = integrate!(u_full, c_full, n_full; throw_on_failure = true)
+                @test res_full.converged
+
+                # Split run: 0 -> T/2, save, load, T/2 -> T
+                u_half = copy(u0)
+                c_half = init_integrator(m, method, u_half, dt;
+                    linsolve = linsolve, f_abstol = tol_nl)
+                res_half = integrate!(u_half, c_half, n_half; throw_on_failure = true)
+                @test res_half.converged
+
+                ckpt = RMHDCheckpoint(m, T[zero(T), T(n_half) * dt], [u0, u_half])
+                fpath = joinpath(dir, "restart_$(label)_$(T).h5")
+                h5save(fpath, ckpt)
+
+                loaded = h5load(RMHDCheckpoint, fpath)
+                @test SimpleSplines.degree(SimpleSplines.basis(loaded.model.bracket.space)) ==
+                      SimpleSplines.degree(B)
+                for ax in 1:2
+                    @test SimpleSplines.breakpoints(
+                        SimpleSplines.mesh(SimpleSplines.bases(
+                        SimpleSplines.basis(loaded.model.bracket.space))[ax])
+                    ) ==
+                          SimpleSplines.breakpoints(SimpleSplines.mesh(SimpleSplines.bases(B)[ax]))
+                end
+
+                u_split = copy(@view loaded.states[:, end])
+                c_rest = init_integrator(loaded.model, method, u_split, dt;
+                    linsolve = linsolve, f_abstol = tol_nl)
+                res_rest = integrate!(u_split, c_rest, n_half; throw_on_failure = true)
+                @test res_rest.converged
+
+                scale = max(one(T), maximum(abs, u_full))
+                err = maximum(abs, u_split .- u_full)
+                @test err <= T(16) * eps(T) * scale
+
+                inv_full = invariants(m, u_full)
+                inv_split = invariants(loaded.model, u_split)
+                for k in keys(inv_full)
+                    iscale = max(one(T), abs(inv_full[k]))
+                    @test abs(inv_split[k] - inv_full[k]) <= T(16) * eps(T) * iscale
+                end
+            end
+        end
+    end
+end
+
+@testset "Corrupt or missing HDF5 schema and basis metadata throws ArgumentError" begin
+    mktempdir() do dir
+        B = BSplineBasis(UniformMesh{Float64}(6, (0.0, 2π)), 2, Periodic()) ⊗
+            BSplineBasis(UniformMesh{Float64}(6, (0.0, 2π)), 2, Periodic())
+        fs = FieldSpace(B)
+        m = ReducedMHD(fs; de = 0.2, formulation = :reduced)
+        u0 = orszag_tang(m)
+        ckpt = RMHDCheckpoint(m, 0.0, u0)
+
+        function make_copy(tag)
+            p = joinpath(dir, "corrupt_$(tag).h5")
+            h5save(p, ckpt)
+            return p
+        end
+
+        # Missing root path
+        p = make_copy("missing_path")
+        @test_throws r"^ArgumentError: h5load: group" h5load(RMHDCheckpoint, p; path = "nonexistent")
+
+        # Missing schema_version
+        p = make_copy("missing_schema")
+        HDF5.h5open(p, "r+") do h5
+            HDF5.delete_attribute(h5["checkpoint"], "schema_version")
+        end
+        @test_throws r"^ArgumentError: h5load: missing required attribute 'schema_version'" h5load(
+            RMHDCheckpoint, p)
+
+        # Unsupported schema_version
+        p = make_copy("bad_schema")
+        HDF5.h5open(p, "r+") do h5
+            HDF5.delete_attribute(h5["checkpoint"], "schema_version")
+            HDF5.write_attribute(h5["checkpoint"], "schema_version", 99)
+        end
+        @test_throws r"^ArgumentError: h5load: unsupported schema_version" h5load(
+            RMHDCheckpoint, p)
+
+        # Wrong object_kind
+        p = make_copy("wrong_kind")
+        HDF5.h5open(p, "r+") do h5
+            HDF5.delete_attribute(h5["checkpoint"], "object_kind")
+            HDF5.write_attribute(h5["checkpoint"], "object_kind", "WrongType")
+        end
+        @test_throws r"^ArgumentError: h5load: expected object_kind" h5load(
+            RMHDCheckpoint, p)
+
+        # Missing degree attribute in basis metadata
+        p = make_copy("missing_degree")
+        HDF5.h5open(p, "r+") do h5
+            HDF5.delete_attribute(h5["checkpoint/model/field_space/axis_1"], "degree")
+        end
+        @test_throws r"^ArgumentError: h5load: missing required attribute 'degree'" h5load(
+            RMHDCheckpoint, p)
+
+        # Invalid degree attribute
+        p = make_copy("bad_degree")
+        HDF5.h5open(p, "r+") do h5
+            HDF5.delete_attribute(h5["checkpoint/model/field_space/axis_1"], "degree")
+            HDF5.write_attribute(h5["checkpoint/model/field_space/axis_1"], "degree", 0)
+        end
+        @test_throws r"^ArgumentError: h5load: invalid spline degree" h5load(
+            RMHDCheckpoint, p)
+
+        # Missing breakpoints dataset
+        p = make_copy("missing_breakpoints")
+        HDF5.h5open(p, "r+") do h5
+            HDF5.delete_object(h5["checkpoint/model/field_space/axis_1"], "breakpoints")
+        end
+        @test_throws r"^ArgumentError: h5load: missing required dataset 'breakpoints'" h5load(
+            RMHDCheckpoint, p)
+
+        # Corrupt breakpoints (non-increasing)
+        p = make_copy("nonincreasing_breakpoints")
+        HDF5.h5open(p, "r+") do h5
+            g = h5["checkpoint/model/field_space/axis_1"]
+            HDF5.delete_object(g, "breakpoints")
+            g["breakpoints"] = [0.0, 2.0, 1.0, 3.0, 4.0, 5.0, 2π]
+        end
+        @test_throws r"^ArgumentError: h5load: breakpoints must be finite and strictly increasing" h5load(
+            RMHDCheckpoint, p)
+
+        # Breakpoints inconsistent with UniformMesh parameters
+        p = make_copy("mismatched_breakpoints")
+        HDF5.h5open(p, "r+") do h5
+            g = h5["checkpoint/model/field_space/axis_1"]
+            bps = collect(Float64, read(g["breakpoints"]))
+            bps[3] += 0.1
+            HDF5.delete_object(g, "breakpoints")
+            g["breakpoints"] = bps
+        end
+        @test_throws r"^ArgumentError: h5load: stored breakpoints do not match" h5load(
+            RMHDCheckpoint, p)
+
+        # Unknown mesh_kind
+        p = make_copy("unknown_mesh")
+        HDF5.h5open(p, "r+") do h5
+            g = h5["checkpoint/model/field_space/axis_1"]
+            HDF5.delete_attribute(g, "mesh_kind")
+            HDF5.write_attribute(g, "mesh_kind", "BogusMesh")
+        end
+        @test_throws r"^ArgumentError: h5load: unknown mesh_kind" h5load(
+            RMHDCheckpoint, p)
+
+        # Unknown bc_kind
+        p = make_copy("unknown_bc")
+        HDF5.h5open(p, "r+") do h5
+            g = h5["checkpoint/model/field_space/axis_1"]
+            HDF5.delete_attribute(g, "bc_kind")
+            HDF5.write_attribute(g, "bc_kind", "BogusBC")
+        end
+        @test_throws r"^ArgumentError: h5load: unknown bc_kind" h5load(
+            RMHDCheckpoint, p)
+
+        # Unknown eltype
+        p = make_copy("unknown_eltype")
+        HDF5.h5open(p, "r+") do h5
+            g = h5["checkpoint/model/field_space"]
+            HDF5.delete_attribute(g, "eltype")
+            HDF5.write_attribute(g, "eltype", "Float128")
+        end
+        @test_throws r"^ArgumentError: h5load: unsupported eltype" h5load(
+            RMHDCheckpoint, p)
+
+        # Unknown formulation
+        p = make_copy("unknown_form")
+        HDF5.h5open(p, "r+") do h5
+            g = h5["checkpoint/model"]
+            HDF5.delete_attribute(g, "formulation")
+            HDF5.write_attribute(g, "formulation", "bogus")
+        end
+        @test_throws r"^ArgumentError: h5load: unknown formulation" h5load(
+            RMHDCheckpoint, p)
+
+        # Missing invariants dataset
+        p = make_copy("missing_inv")
+        HDF5.h5open(p, "r+") do h5
+            HDF5.delete_object(h5["checkpoint/invariants"], "energy")
+        end
+        @test_throws r"^ArgumentError: h5load: missing required dataset 'energy'" h5load(
+            RMHDCheckpoint, p)
+
+        # Corrupted states shape
+        p = make_copy("bad_states_shape")
+        HDF5.h5open(p, "r+") do h5
+            g = h5["checkpoint"]
+            HDF5.delete_object(g, "states")
+            g["states"] = zeros(Float64, 3, 1)
+        end
+        @test_throws r"^ArgumentError: h5load: states has size" h5load(
+            RMHDCheckpoint, p)
+    end
+end

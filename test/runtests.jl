@@ -13,4 +13,7 @@ if "core" in GROUPS
     @safetestset "RMHD Conservation" include("integrators/rmhd_conservation.jl")
     @safetestset "Integrator Convergence" include("integrators/convergence.jl")
     @safetestset "ChaconPreconditioner" include("solvers/chacon_preconditioner.jl")
+    @safetestset "Benchmark Problems" include("problems/benchmarks.jl")
+    @safetestset "HDF5 Checkpoint I/O" include("io.jl")
+    @safetestset "Diagnostic Plotting and CairoMakie Extension" include("plots.jl")
 end

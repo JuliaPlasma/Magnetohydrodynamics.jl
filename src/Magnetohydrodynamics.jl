@@ -3,7 +3,7 @@ Structure-preserving magnetohydrodynamics models and solvers.
 """
 module Magnetohydrodynamics
 
-import GeometricBase: invariants, integrate!, reset!
+import GeometricBase: invariants, integrate!, reset!, h5save, h5load
 import GeometricSolvers
 import HDF5
 import LinearAlgebra
@@ -24,6 +24,11 @@ export AbstractTimeIntegrator, ImplicitMidpoint, GaussLegendreRK, stages
 export AbstractPredictor, PreviousState, LinearExtrapolation, HermiteExtrapolation
 export IntegratorCache, init_integrator, step!, reset!, integrate!
 export ChaconPreconditioner
+export project_l2, project_initial_condition
+export orszag_tang, alfven_wave, island_coalescence, current_sheet
+export collisionless_reconnection, lamb_dipole, loop_advection
+export RMHDCheckpoint, h5save, h5load
+export plot_fields, plot_invariants, plot_reconnection_growth
 
 include("fields/field_space.jl")
 include("fields/multi_field.jl")
@@ -35,5 +40,8 @@ include("integrators/predictors.jl")
 include("integrators/midpoint.jl")
 include("integrators/gauss_rk.jl")
 include("solvers/chacon_preconditioner.jl")
+include("problems/benchmarks.jl")
+include("io.jl")
+include("plots.jl")
 
 end

@@ -11,6 +11,21 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### New Features
 
+- **Benchmark initial conditions, HDF5 checkpoint/restart I/O, and CairoMakie plotting
+  extension.** Added `project_l2`, `project_initial_condition`, and seven named Reduced MHD
+  benchmark initial-condition constructors (`orszag_tang`, `alfven_wave`,
+  `island_coalescence`, `current_sheet` with 22-mode Fourier cosine truncation of
+  $-\psi_0 / \cosh^2(x)$, `collisionless_reconnection` with default $d_e = 0.2$,
+  `lamb_dipole` with pure-Julia $J_0$/$J_1$ series evaluation, and `loop_advection`),
+  supporting any `FieldSpace` and `ReducedMHD` model in `Float64` and `Float32`. Added
+  `RMHDCheckpoint` and `GeometricBase.h5save`/`h5load` extensions (re-exported as `h5save`
+  and `h5load`) persisting full spline basis metadata (mesh family, breakpoints, degree,
+  boundary conditions, quadrature order, lift, and weights), model parameters, time grid,
+  field coefficients, and invariants with strict `ArgumentError` validation on missing or
+  corrupt schema/basis metadata and checkpoint-restart equivalence within `16 * eps(T)`.
+  Added `plot_fields`, `plot_invariants`, and `plot_reconnection_growth` stubs together with
+  the weak-dependency `MagnetohydrodynamicsCairoMakieExt` extension for 2D field contour
+  panels, invariant drift traces, and instantaneous reconnection growth rate $\gamma(t)$.
 - **Composable double-bracket dissipation (`AbstractDissipation`, `DoubleBracketDissipation`).**
   Added `AbstractDissipation` and `DoubleBracketDissipation(nu)` and an optional
   `dissipation = nothing` keyword on `ReducedMHD` for both `:reduced` and `:coupled`

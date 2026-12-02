@@ -71,5 +71,35 @@ integrate!
 ChaconPreconditioner
 ```
 
+## Benchmark Problems
+
+```@docs
+project_l2
+project_initial_condition
+orszag_tang
+alfven_wave
+island_coalescence
+current_sheet
+collisionless_reconnection
+lamb_dipole
+loop_advection
+```
+
+## HDF5 Checkpoint I/O
+
+```@docs
+RMHDCheckpoint
+h5save
+h5load
+```
+
+## Diagnostic Plotting
+
+```@docs
+plot_fields
+plot_invariants
+plot_reconnection_growth
+```
+
 ```@index
 ```

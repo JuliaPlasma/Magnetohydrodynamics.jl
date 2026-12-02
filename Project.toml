@@ -15,6 +15,9 @@ SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 [weakdeps]
 CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
 
+[extensions]
+MagnetohydrodynamicsCairoMakieExt = "CairoMakie"
+
 [compat]
 CairoMakie = "0.15"
 GeometricBase = "0.15.1"
