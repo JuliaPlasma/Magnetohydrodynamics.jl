@@ -89,7 +89,7 @@ function _spline_l2_error(
     return sqrt(acc)
 end
 
-@testset "M3 Temporal convergence order 2s (MU1, MU2)" begin
+@testset "Temporal convergence order 2s" begin
     # Float64: verify exact order 2s within 0.15 for ImplicitMidpoint and GaussLegendreRK(1:3)
     B = BSplineBasis(UniformMesh(6, 0.0 .. 2π), 2, Periodic()) ⊗
         BSplineBasis(UniformMesh(6, 0.0 .. 2π), 2, Periodic())
@@ -170,7 +170,7 @@ end
     end
 end
 
-@testset "M3 Spatial L2 convergence order >= p + 1 - 0.15" begin
+@testset "Spatial L2 convergence order >= p + 1 - 0.15" begin
     Tf = 0.2
     nsteps = 8
     dt = Tf / nsteps

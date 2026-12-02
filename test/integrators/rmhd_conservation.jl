@@ -15,7 +15,7 @@ Base.axes(v::ZeroBasedVec) = (0:(length(v.data) - 1),)
 Base.getindex(v::ZeroBasedVec, i::Int) = v.data[i + 1]
 Base.setindex!(v::ZeroBasedVec, x, i::Int) = (v.data[i + 1] = x)
 
-# Minimal non-MHD AbstractFieldModel implementing ONLY the M3 integrator contract:
+# Minimal non-MHD AbstractFieldModel implementing only the integrator contract:
 # eltype, state_length, mass_apply!, residual!, jvp!, project_constraints!.
 # Models a 3D Euler rigid-body / skew-quadratic ODE M * du/dt = r(u) with
 # non-identity diagonal mass M = diag(1.7, 2.3, 0.9) and conserved H(u) = 0.5 * u' * M * u.
@@ -184,7 +184,7 @@ function Magnetohydrodynamics.project_constraints!(u::AbstractVector{T}, ::_NaNP
     return u
 end
 
-# Recording preconditioner verifying the M4 hook: refresh!(pc, prob, x, Fx, p) sees (model, u_prev, dt).
+# Recording preconditioner verifying that refresh!(pc, prob, x, Fx, p) sees (model, u_prev, dt).
 mutable struct _RecordingPreconditioner{T}
     refreshed::Int
     applied::Int
@@ -312,7 +312,7 @@ function _invariant_drifts(inv0, inv1, ::Type{T}) where {T}
         cross_helicity = dCH, circulation = dC)
 end
 
-@testset "M3 Interface, guards, and error handling" begin
+@testset "Interface, guards, and error handling" begin
     # GeometricBase extension and re-export
     @test Magnetohydrodynamics.integrate! === GeometricBase.integrate!
     @test Magnetohydrodynamics.reset! === GeometricBase.reset!
@@ -817,7 +817,7 @@ end
     @test st_rt_on.fnorm > 1e-14
 end
 
-@testset "M3 Decoupled non-MHD model, M4 preconditioner hook, and analytic JVP" begin
+@testset "Decoupled non-MHD model, preconditioner hook, and analytic JVP" begin
     for T in (Float64, Float32)
         m = _RigidBodyModel(T)
         u0 = T[0.8, -0.6, 1.1]
@@ -945,7 +945,7 @@ end
             end
         end
 
-        # M4 preconditioner seam: ImplicitMidpoint exposes p with (model, u_prev, dt)
+        # Preconditioner hook: ImplicitMidpoint exposes p with (model, u_prev, dt)
         pc = _RecordingPreconditioner(T)
         ls_pc = GeometricSolvers.GMRES(;
             maxiter = 30,
@@ -964,7 +964,7 @@ end
     end
 end
 
-@testset "M3 Zero-allocation warm step" begin
+@testset "Zero-allocation warm step" begin
     if Base.JLOptions().check_bounds != 1
         # Skipped where a run forces --check-bounds=yes.
         @test _alloc_collect(zeros(4)) > 0
@@ -993,7 +993,7 @@ end
     end
 end
 
-@testset "M3 Cache repeatability across reset! (MU4)" begin
+@testset "Cache repeatability across reset!" begin
     for T in (Float64, Float32)
         B = BSplineBasis(UniformMesh(6, zero(T) .. T(2π)), 2, Periodic()) ⊗
             BSplineBasis(UniformMesh(6, zero(T) .. T(2π)), 2, Periodic())
@@ -1043,7 +1043,7 @@ end
     end
 end
 
-@testset "M3 Warm-start predictors: polynomial exactness and Newton iteration reduction (MU3)" begin
+@testset "Warm-start predictors: polynomial exactness and Newton iteration reduction" begin
     # Direct polynomial exactness on uniform and variable dt via internal predictor helpers
     for T in (Float64, Float32)
         dts = T[0.10, 0.17, 0.08, 0.13]
@@ -1145,7 +1145,7 @@ end
     end
 end
 
-@testset "M3 Direct-solver equivalence and :reduced vs :coupled 20-step equivalence" begin
+@testset "Direct-solver equivalence and :reduced vs :coupled 20-step equivalence" begin
     for T in (Float64, Float32)
         B = BSplineBasis(UniformMesh(5, zero(T) .. T(2π)), 2, Periodic()) ⊗
             BSplineBasis(UniformMesh(5, zero(T) .. T(2π)), 2, Periodic())
@@ -1239,7 +1239,7 @@ end
     end
 end
 
-@testset "M3 100-step RMHD invariant conservation (Q5) and RawBracket must-fail control (MU1, MU2)" begin
+@testset "100-step RMHD invariant conservation and RawBracket must-fail control" begin
     for T in (Float64, Float32)
         bound = T === Float64 ? 1e-11 : 1.0f-4
         dt = T(0.08)

@@ -45,7 +45,7 @@
 - **kind:** found late
 - **found:** 2026-12-01 (Pre-flight `verify_structure` clause)
 
-### K5 · Unpreconditioned `GMRES` on `:coupled` `Float32` `ReducedMHD` with `GaussLegendreRK(2, 3)` needs preconditioning or tighter tolerances for 100-step Q5 conservation
+### K5 · Unpreconditioned `GMRES` on `:coupled` `Float32` `ReducedMHD` with `GaussLegendreRK(2, 3)` needs preconditioning or tighter tolerances for 100-step invariant conservation
 
 - **location:** `src/integrators/midpoint.jl:156-163`
 - **evidence:** With the default unpreconditioned `GMRES(maxiter = 100, restart = 50)` and
