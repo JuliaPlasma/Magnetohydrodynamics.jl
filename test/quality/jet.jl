@@ -3,6 +3,7 @@
 # `target_modules = (Magnetohydrodynamics,)` keeps the reports whose innermost frame is in this
 # package; a report raised inside a dependency is not this file's concern.
 
+using GeometricSolvers
 using JET
 using Magnetohydrodynamics
 using SimpleSplines
@@ -148,6 +149,51 @@ end
                         target_modules = (Magnetohydrodynamics,))
                     @test isempty(JET.get_reports(r_reset))
                 end
+            end
+        end
+    end
+end
+
+@testset "JET report_opt on ChaconPreconditioner refresh! and apply_preconditioner!" begin
+    for T in (Float64, Float32)
+        for B in (
+            BSplineBasis(UniformMesh(6, zero(T) .. T(2π)), 2, Periodic()) ⊗
+            BSplineBasis(UniformMesh(6, zero(T) .. T(2π)), 2, Periodic()),
+            BSplineBasis(UniformMesh(6, zero(T) .. one(T)), 2, Dirichlet()) ⊗
+            BSplineBasis(UniformMesh(6, zero(T) .. one(T)), 2, Dirichlet())
+        )
+            fs = FieldSpace(B)
+            for de in (zero(T), T(0.2)), form in (:reduced, :coupled)
+
+                m = ReducedMHD(fs; de = de, formulation = form)
+                pc = ChaconPreconditioner(m)
+                n = state_length(m)
+                u0 = zeros(T, n)
+                z = zeros(T, n)
+                v_vec = zeros(T, n)
+                V = zeros(T, n, 2)
+                v_sub = @view V[:, 2]
+                cache = init_integrator(m, ImplicitMidpoint(), u0, T(0.05))
+                p = cache.params
+                prob = cache.solver.prob
+
+                r_ref = JET.report_opt(
+                    GeometricSolvers.refresh!,
+                    (typeof(pc), typeof(prob), typeof(u0), typeof(u0), typeof(p));
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_ref))
+
+                r_app_vec = JET.report_opt(
+                    GeometricSolvers.apply_preconditioner!,
+                    (typeof(z), typeof(pc), typeof(v_vec));
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_app_vec))
+
+                r_app_sub = JET.report_opt(
+                    GeometricSolvers.apply_preconditioner!,
+                    (typeof(z), typeof(pc), typeof(v_sub));
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_app_sub))
             end
         end
     end

@@ -11,4 +11,5 @@ if "core" in GROUPS
     @safetestset "ReducedMHD" include("models/rmhd.jl")
     @safetestset "RMHD Conservation" include("integrators/rmhd_conservation.jl")
     @safetestset "Integrator Convergence" include("integrators/convergence.jl")
+    @safetestset "ChaconPreconditioner" include("solvers/chacon_preconditioner.jl")
 end

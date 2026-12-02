@@ -22,6 +22,7 @@ export invariants, verify_structure
 export AbstractTimeIntegrator, ImplicitMidpoint, GaussLegendreRK, stages
 export AbstractPredictor, PreviousState, LinearExtrapolation, HermiteExtrapolation
 export IntegratorCache, init_integrator, step!, reset!, integrate!
+export ChaconPreconditioner
 
 include("fields/field_space.jl")
 include("fields/multi_field.jl")
@@ -31,5 +32,6 @@ include("models/rmhd.jl")
 include("integrators/predictors.jl")
 include("integrators/midpoint.jl")
 include("integrators/gauss_rk.jl")
+include("solvers/chacon_preconditioner.jl")
 
 end

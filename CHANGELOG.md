@@ -11,6 +11,16 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### New Features
 
+- **Chacón physics-based right preconditioner (`ChaconPreconditioner`).** Added
+  `ChaconPreconditioner` extending `GeometricSolvers.refresh!` and
+  `GeometricSolvers.apply_preconditioner!` for 2-field (`:reduced`) and 4-field (`:coupled`)
+  Ideal ($d_e = 0$) and Inertial ($d_e > 0$) `ReducedMHD` models on periodic and homogeneous
+  Dirichlet spline spaces. Solves the weak-form SPD Alfvén Schur complement via matrix-free
+  inner PCG preconditioned by `PoissonSolvers` exact elliptic solves, owns its preallocated
+  scratch buffers without touching `model.work`, allocates zero bytes in `apply_preconditioner!`
+  on `Vector{T}` and `SubArray` views (`Float64` and `Float32`), and reduces flexible GMRES
+  iterations by more than $3\times$ on stiff steps with mesh-independent scaling across
+  resolution doublings.
 - **Structure-preserving time integrators and warm-start predictors.** Added
   `AbstractTimeIntegrator`, `ImplicitMidpoint`, `GaussLegendreRK` (1-, 2-, and 3-stage
   symplectic Gauss–Legendre Runge–Kutta methods of orders 2, 4, and 6), `stages`,

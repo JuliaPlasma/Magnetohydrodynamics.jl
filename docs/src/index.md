@@ -63,5 +63,11 @@ reset!
 integrate!
 ```
 
+## Preconditioners
+
+```@docs
+ChaconPreconditioner
+```
+
 ```@index
 ```
