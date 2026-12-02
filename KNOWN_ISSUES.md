@@ -58,3 +58,19 @@
   the unpreconditioned saddle-point system.
 - **kind:** found late
 - **found:** 2026-12-02 (100-step RMHD invariant conservation clause)
+
+### K6 · `ChaconPreconditioner` loses precision in periodic constant-mode `δψ` at extreme `de` and overflows `-v / c` in `:coupled` near `floatmax(T)`
+
+- **location:** `src/solvers/chacon_preconditioner.jl:198-200`
+- **evidence:** Two extreme-scale IEEE 754 precision/range limits outside physical RMHD regimes:
+  (1) Because `_solve_schur_pcg!` (`src/solvers/chacon_preconditioner.jl:252-334`) solves the
+  unsplit periodic Schur system with `_apply_stiffness_defl!` (`lines 198-200`) rather than
+  projecting out the constant mode separately, a nonzero-mean `b_ψ` at extreme electron skin
+  depth (`de = 100.0f0` in `Float32`, `de = 1.0e6` in `Float64`, 6x6 periodic `:reduced` at
+  zero background, `dt = T(0.1)`) leaves a relative Jacobian residual `norm(M*z - c*J*z - v) / norm(v)`
+  of `2.03e-4` (`Float32`) and `4.20e-5` (`Float64`);
+  (2) In `:coupled` `_apply_chacon!` (`lines 550-556`), rescaling algebraic RHS blocks via
+  `-v / c` overflows to `±Inf`/`NaN` when `v ~ floatmax(T) / 100` and `dt = T(1e-3)` (`c = 5e-4`),
+  producing non-finite `z` in both `Float64` and `Float32`.
+- **kind:** found late
+- **found:** 2026-12-02 (`ChaconPreconditioner` exactness and guards clause)

@@ -257,6 +257,26 @@ end
                         model = m, u_prev = zeros(otherT, n), dt = T(0.1))
                 )
 
+                # Workspace aliasing guards in refresh! do not mutate u_mid or cached state
+                u_mid_before = copy(pc.work.u_mid)
+                @test_throws r"^ArgumentError: refresh!: x must not alias preconditioner workspace$" GeometricSolvers.refresh!(
+                    pc, nothing, pc.work.u_mid, u0, p_good
+                )
+                @test_throws r"^ArgumentError: refresh!: x must not alias preconditioner workspace$" GeometricSolvers.refresh!(
+                    pc, nothing, view(pc.work.u_mid, 1:n), u0, p_good
+                )
+                @test pc.work.u_mid == u_mid_before
+                @test_throws r"^ArgumentError: refresh!: u_prev must not alias preconditioner workspace$" GeometricSolvers.refresh!(
+                    pc, nothing, u0, u0, (;
+                        model = m, u_prev = pc.work.u_mid, dt = T(0.1))
+                )
+                @test_throws r"^ArgumentError: refresh!: u_prev must not alias preconditioner workspace$" GeometricSolvers.refresh!(
+                    pc, nothing, u0, u0,
+                    (;
+                        model = m, u_prev = view(pc.work.u_mid, 1:n), dt = T(0.1))
+                )
+                @test pc.work.u_mid == u_mid_before
+
                 # Cached state still matches z_ref after failed refresh! calls
                 z_after = similar(v)
                 GeometricSolvers.apply_preconditioner!(z_after, pc, v)
@@ -427,6 +447,136 @@ end
             @test all(iszero, z)
             @test all(isfinite, z)
         end
+    end
+end
+
+@testset "Coupled nontrivial-background Jacobian residual and periodic mean deflation" begin
+    for T in (Float64, Float32)
+        B_per = BSplineBasis(UniformMesh(6, zero(T) .. T(2π)), 2, Periodic()) ⊗
+                BSplineBasis(UniformMesh(6, zero(T) .. T(2π)), 2, Periodic())
+        B_dir = BSplineBasis(UniformMesh(6, zero(T) .. T(2π)), 2, Dirichlet()) ⊗
+                BSplineBasis(UniformMesh(6, zero(T) .. T(2π)), 2, Dirichlet())
+        kx = T(2π) .* T[0.0, 0.18, 0.45, 0.74, 1.0]
+        ky = T(2π) .* T[0.0, 0.22, 0.55, 0.82, 1.0]
+        B_grd = BSplineBasis(GeneralMesh(kx), 2, Periodic()) ⊗
+                BSplineBasis(GeneralMesh(ky), 2, Periodic())
+
+        # Nontrivial-background coupled Jacobian-residual checks
+        for B in (B_per, B_dir)
+            fs = FieldSpace(B)
+            nx, ny = size(fs)
+            g = [sin(T(2π) * T(i - 1) / T(nx)) * cos(T(2π) * T(j - 1) / T(ny)) +
+                 T(0.4) * cos(T(2π) * T(2 * (i - 1)) / T(nx) - T(2π) * T(j - 1) / T(ny)) +
+                 T(0.25) * sin(T(π) * T(i) / T(nx + 1)) * sin(T(π) * T(j) / T(ny + 1))
+                 for i in 1:nx, j in 1:ny]
+            bg = [cos(T(2π) * T(i - 1) / T(nx)) + T(0.7) * sin(T(2π) * T(j - 1) / T(ny)) +
+                  T(0.3) * sin(T(2π) * T(i - 1) / T(nx) + T(2π) * T(j - 1) / T(ny)) +
+                  T(0.5) * sin(T(π) * T(i) / T(nx + 1)) * sin(T(π) * T(j) / T(ny + 1))
+                  for i in 1:nx, j in 1:ny]
+
+            m0 = ReducedMHD(fs; de = zero(T), formulation = :coupled)
+            lay = layout(m0)
+            n = state_length(m0)
+            pc0 = ChaconPreconditioner(m0; jacobi_iters = 3, cg_maxiter = 10, cg_rtol = T(1e-6))
+            c_small = T(1e-3)
+            dt_small = T(2) * c_small
+            mz = Vector{T}(undef, n)
+            jz = Vector{T}(undef, n)
+
+            # 1. Nontrivial phi_mid with v_omega = -g, v_phi = -c * g isolates c * R(phi_mid, M^-1 * vphi_tilde)
+            u_phi = zeros(T, n)
+            field_view(view(u_phi, 1:length(lay)), lay, :phi) .= bg
+            v_phi_case = zeros(T, n)
+            field_view(view(v_phi_case, 1:length(lay)), lay, :omega) .= .-g
+            field_view(view(v_phi_case, 1:length(lay)), lay, :phi) .= .-c_small .* g
+            GeometricSolvers.refresh!(
+                pc0, nothing, u_phi, u_phi, (; model = m0, u_prev = u_phi, dt = dt_small)
+            )
+            z_phi_case = similar(v_phi_case)
+            GeometricSolvers.apply_preconditioner!(z_phi_case, pc0, v_phi_case)
+            @test eltype(z_phi_case) === T
+            mass_apply!(mz, m0, z_phi_case)
+            jvp!(jz, m0, u_phi, z_phi_case)
+            phi_tol = T === Float64 ? 1e-5 : 1.0f-4
+            @test norm(mz .- c_small .* jz .- v_phi_case) / norm(v_phi_case) <= phi_tol
+
+            # 2. Nontrivial psi_mid with v = (0, 0, 0, c * g) isolates c * R(psi_mid, M^-1 * vj_tilde)
+            u_psi = zeros(T, n)
+            field_view(view(u_psi, 1:length(lay)), lay, :psi) .= bg
+            v_psi_case = zeros(T, n)
+            field_view(view(v_psi_case, 1:length(lay)), lay, :j) .= c_small .* g
+            GeometricSolvers.refresh!(
+                pc0, nothing, u_psi, u_psi, (; model = m0, u_prev = u_psi, dt = dt_small)
+            )
+            z_psi_case = similar(v_psi_case)
+            GeometricSolvers.apply_preconditioner!(z_psi_case, pc0, v_psi_case)
+            @test eltype(z_psi_case) === T
+            mass_apply!(mz, m0, z_psi_case)
+            jvp!(jz, m0, u_psi, z_psi_case)
+            @test norm(mz .- c_small .* jz .- v_psi_case) / norm(v_psi_case) < T(0.4)
+
+            # 3. Inertial coupled (de = 0.5, jacobi_iters = 3) with nontrivial phi_mid and v_j = c * g
+            #    isolates +vj_tilde inside the Jacobi dpsi_bar update
+            m_de = ReducedMHD(fs; de = T(0.5), formulation = :coupled)
+            pc_de = ChaconPreconditioner(
+                m_de; jacobi_iters = 3, cg_maxiter = 10, cg_rtol = T(1e-6)
+            )
+            c_de = T(0.05)
+            dt_de = T(2) * c_de
+            v_de_case = zeros(T, n)
+            field_view(view(v_de_case, 1:length(lay)), lay, :j) .= c_de .* g
+            GeometricSolvers.refresh!(
+                pc_de, nothing, u_phi, u_phi, (; model = m_de, u_prev = u_phi, dt = dt_de)
+            )
+            z_de_case = similar(v_de_case)
+            GeometricSolvers.apply_preconditioner!(z_de_case, pc_de, v_de_case)
+            @test eltype(z_de_case) === T
+            mass_apply!(mz, m_de, z_de_case)
+            jvp!(jz, m_de, u_phi, z_de_case)
+            r_de = mz .- c_de .* jz .- v_de_case
+            r_de_psi = field_view(view(r_de, 1:length(lay)), lay, :psi)
+            @test norm(r_de_psi) / norm(v_de_case) <= T(256) * eps(T)
+        end
+
+        # Direct periodic mean deflation check in _apply_stiffness_defl!
+        for B in (B_per, B_grd)
+            fs = FieldSpace(B)
+            m = ReducedMHD(fs; de = T(0.2), formulation = :reduced)
+            nx, ny = size(fs)
+            u_osc = [cos(T(2π) * T(i - 1) / T(nx)) for i in 1:nx, j in 1:ny]
+            offset = T === Float64 ? T(1e10) : T(1.0f4)
+            u_shift = u_osc .+ offset
+            u_rem = u_shift .- offset
+            out_ref = similar(u_osc)
+            out_defl = similar(u_osc)
+            tmp = similar(u_osc)
+            defl = similar(u_osc)
+            Magnetohydrodynamics._apply_stiffness!(
+                out_ref, tmp, m.M1, m.K1, m.M2T, m.K2T, u_rem
+            )
+            Magnetohydrodynamics._apply_stiffness_defl!(out_defl, tmp, defl, m, u_shift)
+            @test eltype(out_defl) === T
+            @test norm(out_defl - out_ref) / norm(out_ref) <= T(64) * eps(T)
+        end
+
+        # Dirichlet _apply_stiffness_defl! must not subtract the mean
+        fs_dir = FieldSpace(B_dir)
+        m_dir = ReducedMHD(fs_dir; de = T(0.2), formulation = :reduced)
+        nx_d, ny_d = size(fs_dir)
+        u_dir = [one(T) +
+                 T(0.3) * sin(T(π) * T(i) / T(nx_d + 1)) * sin(T(π) * T(j) / T(ny_d + 1))
+                 for i in 1:nx_d, j in 1:ny_d]
+        out_dir_ref = similar(u_dir)
+        out_dir_defl = similar(u_dir)
+        tmp_d = similar(u_dir)
+        defl_d = similar(u_dir)
+        Magnetohydrodynamics._apply_stiffness!(
+            out_dir_ref, tmp_d, m_dir.M1, m_dir.K1, m_dir.M2T, m_dir.K2T, u_dir
+        )
+        Magnetohydrodynamics._apply_stiffness_defl!(
+            out_dir_defl, tmp_d, defl_d, m_dir, u_dir)
+        @test eltype(out_dir_defl) === T
+        @test norm(out_dir_defl - out_dir_ref) / norm(out_dir_ref) <= T(8) * eps(T)
     end
 end
 

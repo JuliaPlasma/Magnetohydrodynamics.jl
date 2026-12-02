@@ -169,6 +169,11 @@ end
     throw(ArgumentError("apply_preconditioner!: z must not alias v"))
 end
 
+@noinline function _throw_pc_refresh_alias(arg::String)
+    throw(ArgumentError(
+        "refresh!: $arg must not alias preconditioner workspace"))
+end
+
 @inline function _check_pc_vec(
         fn::String, arg::String, v::AbstractVector, n::Int, ::Type{T}
 ) where {T}
@@ -471,10 +476,10 @@ function GeometricSolvers.refresh!(
     n = state_length(pc.model)
     _check_pc_vec("refresh!", "x", x, n, T)
     _check_pc_vec("refresh!", "u_prev", u_prev, n, T)
+    _arrays_alias(x, pc.work.u_mid) && _throw_pc_refresh_alias("x")
+    _arrays_alias(u_prev, pc.work.u_mid) && _throw_pc_refresh_alias("u_prev")
 
-    if eltype(x) === T && eltype(u_prev) === T
-        _refresh_core!(pc, x, u_prev, c)
-    end
+    _refresh_core!(pc, x, u_prev, c)
     return nothing
 end
 
@@ -611,25 +616,22 @@ function GeometricSolvers.apply_preconditioner!(
     _check_pc_vec("apply_preconditioner!", "v", v, n, T)
     _arrays_alias(z, v) && _throw_pc_alias()
 
-    if eltype(z) === T && eltype(v) === T
-        all_zero = true
-        @inbounds for i in eachindex(v)
-            vi = v[i]
-            if !isfinite(vi)
-                fill!(z, T(NaN))
-                pc.last_cg_iters = 0
-                return z
-            end
-            if !iszero(vi)
-                all_zero = false
-            end
-        end
-        if all_zero
-            fill!(z, zero(T))
+    all_zero = true
+    @inbounds for i in eachindex(v)
+        vi = v[i]
+        if !isfinite(vi)
+            fill!(z, T(NaN))
             pc.last_cg_iters = 0
             return z
         end
-        return _apply_chacon!(z, pc, pc.model, v)
+        if !iszero(vi)
+            all_zero = false
+        end
     end
-    return z
+    if all_zero
+        fill!(z, zero(T))
+        pc.last_cg_iters = 0
+        return z
+    end
+    return _apply_chacon!(z, pc, pc.model, v)
 end
