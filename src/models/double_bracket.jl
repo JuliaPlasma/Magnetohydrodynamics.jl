@@ -34,9 +34,16 @@ evaluation and matches the ideal model bit-for-bit.
 struct DoubleBracketDissipation{T <: AbstractFloat} <: AbstractDissipation
     nu::T
     function DoubleBracketDissipation{T}(nu) where {T <: AbstractFloat}
+        isconcretetype(T) || throw(ArgumentError(
+            "DoubleBracketDissipation: type parameter T must be a concrete AbstractFloat type, got $T"))
         if !(nu isa Real) || nu isa Bool || !isfinite(nu) || nu < 0
             throw(ArgumentError(
                 "DoubleBracketDissipation: nu must be a finite Real >= 0 (not Bool), got $(repr(nu))"))
+        end
+        nu_f = nu isa AbstractFloat ? nu : float(nu)
+        if !(nu_f isa AbstractFloat)
+            throw(ArgumentError(
+                "DoubleBracketDissipation: float(nu) must be an AbstractFloat, got $(typeof(nu_f)) for nu = $(repr(nu))"))
         end
         nu_T = convert(T, nu)
         isfinite(nu_T) || throw(ArgumentError(
@@ -56,6 +63,10 @@ function DoubleBracketDissipation(nu)
             "DoubleBracketDissipation: nu must be a finite Real >= 0 (not Bool), got $(repr(nu))"))
     end
     nu_f = nu isa AbstractFloat ? nu : float(nu)
+    if !(nu_f isa AbstractFloat)
+        throw(ArgumentError(
+            "DoubleBracketDissipation: float(nu) must be an AbstractFloat, got $(typeof(nu_f)) for nu = $(repr(nu))"))
+    end
     return DoubleBracketDissipation{typeof(nu_f)}(nu)
 end
 

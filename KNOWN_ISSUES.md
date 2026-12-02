@@ -74,3 +74,15 @@
   producing non-finite `z` in both `Float64` and `Float32`.
 - **kind:** found late
 - **found:** 2026-12-02 (`ChaconPreconditioner` exactness and guards clause)
+
+### K7 · `_check_precision_input` accepts `Int64` vectors on `Float32` `ReducedMHD`, silently narrowing large integers
+
+- **location:** `src/models/rmhd.jl:241-249`
+- **evidence:** `_check_precision_input` guards precision via `promote_type(T, V) !== T`, which
+  evaluates to `promote_type(Float32, Int64) === Float32` in Julia. Calling
+  `residual!(zeros(Float32, n), m32, fill(Int64(10^9), n))` on a 5x5 periodic `Float32`
+  `ReducedMHD` therefore succeeds without throwing on both ideal `:reduced`
+  (`norm(r32) = 116076.92`) and dissipative `:coupled` (`nu = 0.02f0`, `norm(r32) = 4.026024e10`),
+  silently rounding `Int64` values beyond `2^24` to `Float32`.
+- **kind:** found late
+- **found:** 2026-12-02 (`DoubleBracketDissipation` precision guard clause)
