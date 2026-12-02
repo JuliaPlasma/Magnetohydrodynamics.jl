@@ -38,10 +38,12 @@ end
     ReducedMHD(space::FieldSpace{T};
                de = zero(T),
                formulation = :reduced,
-               bracket = CyclicBracket(space))
+               bracket = CyclicBracket(space),
+               dissipation = nothing)
 
 Galerkin weak-form Ideal (``d_e = 0``) and Inertial (``d_e > 0``) 2D Reduced
-Magnetohydrodynamics model on a scalar [`FieldSpace`](@ref) `space`.
+Magnetohydrodynamics model on a scalar [`FieldSpace`](@ref) `space`, with optional composable
+dissipation `dissipation` (`nothing` or [`DoubleBracketDissipation`](@ref)).
 
 Two formulations are supported:
 - `formulation = :reduced`: 2-field system with dynamical fields `(:omega, :psi_bar)` and no
@@ -55,13 +57,16 @@ Two formulations are supported:
   `state_length == 4 * nbasis(space)`).
 
 The preallocated workspace makes [`mass_apply!`](@ref), [`residual!`](@ref), [`jvp!`](@ref),
-and [`project_constraints!`](@ref) allocation-free on matching `Vector{T}` buffers. Because the
-internal `PoissonSolvers` factorizations operate at precision `T`, `:reduced` [`residual!`](@ref)
-and [`jvp!`](@ref) as well as [`invariants`](@ref) require real inputs representable in `T`
-without narrowing, and [`project_constraints!`](@ref) requires `eltype(u) === T`; `:coupled`
-[`mass_apply!`](@ref), [`residual!`](@ref), and [`jvp!`](@ref) (and `:reduced`
-[`mass_apply!`](@ref)) accept wider element types such as `ForwardDiff.Dual`. One model instance
-belongs to one task.
+and [`project_constraints!`](@ref) allocation-free on matching `Vector{T}` buffers. When
+`dissipation === nothing` (the default), no dissipation workspace is allocated and no runtime
+overhead is incurred. Because the internal `PoissonSolvers` factorizations operate at
+precision `T`, `:reduced` [`residual!`](@ref) and [`jvp!`](@ref), `:coupled`
+[`residual!`](@ref) and [`jvp!`](@ref) with active dissipation (``\nu > 0``), and
+[`invariants`](@ref) require real inputs representable in `T` without narrowing, and
+[`project_constraints!`](@ref) requires `eltype(u) === T`; ideal (`dissipation === nothing`
+or ``\nu = 0``) `:coupled` [`mass_apply!`](@ref), [`residual!`](@ref), and [`jvp!`](@ref)
+(and `:reduced` [`mass_apply!`](@ref)) accept wider element types such as `ForwardDiff.Dual`.
+One model instance belongs to one task.
 """
 struct ReducedMHD{
     T,
@@ -70,7 +75,8 @@ struct ReducedMHD{
     LAY <: FieldLayout,
     BR <: AbstractBracket{T},
     PS,
-    MS
+    MS,
+    D <: Union{Nothing, AbstractDissipation}
 } <: AbstractFieldModel
     space::MFS
     layout::LAY
@@ -89,13 +95,16 @@ struct ReducedMHD{
     helmholtz_solver::Union{Nothing, MS}
     mass_solver::MS
     work::_RMHDWorkspace{T}
+    dissipation::D
+    db_work::Union{Nothing, _DoubleBracketWorkspace{T}}
 end
 
 function ReducedMHD(
         space::FieldSpace{T};
         de = zero(T),
         formulation = :reduced,
-        bracket = CyclicBracket(space)
+        bracket = CyclicBracket(space),
+        dissipation = nothing
 ) where {T}
     if !(de isa Real) || de isa Bool || !isfinite(de) || de < 0
         throw(ArgumentError(
@@ -124,6 +133,8 @@ function ReducedMHD(
     end
     bracket.space === space || throw(ArgumentError(
         "ReducedMHD: bracket space does not match model FieldSpace"))
+
+    diss = _validate_rmhd_dissipation(dissipation, T)
 
     b = SimpleSplines.basis(space)
     # Build PoissonSolverSpline first to reject singular non-periodic bases (Free/Neumann).
@@ -159,6 +170,7 @@ function ReducedMHD(
     lay = FieldLayout(mfs)
     nx, ny = size(space)
     work = _RMHDWorkspace(T, nx, ny)
+    db_work = _has_active_dissipation(diss) ? _DoubleBracketWorkspace(T, nx, ny) : nothing
 
     return ReducedMHD{
         T,
@@ -167,15 +179,18 @@ function ReducedMHD(
         typeof(lay),
         typeof(bracket),
         typeof(poisson_solver),
-        typeof(mass_solver)
+        typeof(mass_solver),
+        typeof(diss)
     }(
         mfs, lay, bracket, de_T, formulation, periodic, gauge,
         M1, K1, M2T, K2T, iota, area,
-        poisson_solver, helmholtz_solver, mass_solver, work
+        poisson_solver, helmholtz_solver, mass_solver, work,
+        diss, db_work
     )
 end
 
 @inline _scalar_space(model::ReducedMHD) = model.bracket.space
+@inline _is_cubic_residual(model::ReducedMHD) = _has_active_dissipation(model.dissipation)
 
 Base.eltype(::ReducedMHD{T}) where {T} = T
 Base.eltype(::Type{<:ReducedMHD{T}}) where {T} = T
@@ -235,19 +250,22 @@ end
 
 @inline function _check_unary_op(
         fn::String, out_name::String, out::AbstractVector,
-        model::ReducedMHD{T}, u::AbstractVector
+        model::ReducedMHD{T}, u::AbstractVector;
+        check_precision::Bool = false
 ) where {T}
     n = state_length(model)
     _check_vec(fn, out_name, out, n)
     _check_vec(fn, "u", u, n)
     _arrays_alias(out, u) && _throw_rmhd_alias(fn, "u")
+    check_precision && _check_precision_input(fn, "u", u, T)
     R = promote_type(T, eltype(u))
     promote_type(eltype(out), R) === eltype(out) || _throw_rmhd_narrow(fn, eltype(out), R)
     return R
 end
 
 @inline function _check_jvp_op(
-        Jv::AbstractVector, model::ReducedMHD{T}, u::AbstractVector, v::AbstractVector
+        Jv::AbstractVector, model::ReducedMHD{T}, u::AbstractVector, v::AbstractVector;
+        check_precision::Bool = false
 ) where {T}
     n = state_length(model)
     _check_vec("jvp!", "Jv", Jv, n)
@@ -255,6 +273,10 @@ end
     _check_vec("jvp!", "v", v, n)
     _arrays_alias(Jv, u) && _throw_rmhd_alias("jvp!", "u")
     _arrays_alias(Jv, v) && _throw_rmhd_alias("jvp!", "v")
+    if check_precision
+        _check_precision_input("jvp!", "u", u, T)
+        _check_precision_input("jvp!", "v", v, T)
+    end
     R = promote_type(T, eltype(u), eltype(v))
     promote_type(eltype(Jv), R) === eltype(Jv) || _throw_rmhd_narrow("jvp!", eltype(Jv), R)
     return R
@@ -435,13 +457,17 @@ function residual!(
     end
     r_ω .+= w.br_tmp
     bracket!(r_ψ̄, model.bracket, ψ̄, w.phi)
+    _add_double_bracket_residual!(
+        model.dissipation, model.db_work, model.bracket, model.mass_solver,
+        r_ω, r_ψ̄, ω, ψ̄)
     return r
 end
 
 function residual!(
         r::AbstractVector, model::ReducedMHD{T, :coupled}, u::AbstractVector
 ) where {T}
-    R = _check_unary_op("residual!", "r", r, model, u)
+    R = _check_unary_op("residual!", "r", r, model, u;
+        check_precision = _has_active_dissipation(model.dissipation))
     n = state_length(model)
 
     lay = model.layout
@@ -466,14 +492,24 @@ function residual!(
     bracket!(br_tmp, model.bracket, ψ, j)
     r_ω .+= br_tmp
 
-    # Ohm's law residual: R(ψ + d_e^2 * j, φ)
+    # Ohm's law residual: R(ψ + d_e^2 * j, φ) plus optional double-bracket dissipation
     if iszero(model.de)
         bracket!(r_ψ, model.bracket, ψ, φ)
+        if _has_active_dissipation(model.dissipation)
+            _add_double_bracket_residual!(
+                model.dissipation, model.db_work, model.bracket, model.mass_solver,
+                r_ω, r_ψ, ω, ψ)
+        end
     else
         de2 = model.de * model.de
         psi_bar = R === T ? model.work.psi_bar : Matrix{R}(undef, sz...)
         @. psi_bar = ψ + de2 * j
         bracket!(r_ψ, model.bracket, psi_bar, φ)
+        if _has_active_dissipation(model.dissipation)
+            _add_double_bracket_residual!(
+                model.dissipation, model.db_work, model.bracket, model.mass_solver,
+                r_ω, r_ψ, ω, psi_bar)
+        end
     end
 
     # Poisson constraint: K * φ + λ * ι - M * ω (omitting λ * ι when !has_gauge)
@@ -534,6 +570,11 @@ function jvp!(
         _solve_reduced_phi_j_ideal!(w.dphi, w.dj, w.rhs, w.tmp, model, δω, δψ̄)
         bracket_jvp!(Jv_ω, model.bracket, ω, w.phi, δω, w.dphi)
         bracket_jvp!(w.br_tmp, model.bracket, ψ̄, w.j, δψ̄, w.dj)
+        Jv_ω .+= w.br_tmp
+        bracket_jvp!(Jv_ψ̄, model.bracket, ψ̄, w.phi, δψ̄, w.dphi)
+        _add_double_bracket_jvp!(
+            model.dissipation, model.db_work, model.bracket, model.mass_solver,
+            Jv_ω, Jv_ψ̄, ω, ψ̄, ψ̄, w.phi, w.j, δω, δψ̄)
     else
         _solve_reduced_phi_psi_j_inertial!(
             w.phi, w.psi, w.j, w.rhs, w.tmp, model, hs, ω, ψ̄, true)
@@ -541,9 +582,12 @@ function jvp!(
             w.dphi, w.dpsi, w.dj, w.rhs, w.tmp, model, hs, δω, δψ̄, true)
         bracket_jvp!(Jv_ω, model.bracket, ω, w.phi, δω, w.dphi)
         bracket_jvp!(w.br_tmp, model.bracket, w.psi, w.j, w.dpsi, w.dj)
+        Jv_ω .+= w.br_tmp
+        bracket_jvp!(Jv_ψ̄, model.bracket, ψ̄, w.phi, δψ̄, w.dphi)
+        _add_double_bracket_jvp!(
+            model.dissipation, model.db_work, model.bracket, model.mass_solver,
+            Jv_ω, Jv_ψ̄, ω, w.psi, ψ̄, w.phi, w.j, δω, δψ̄)
     end
-    Jv_ω .+= w.br_tmp
-    bracket_jvp!(Jv_ψ̄, model.bracket, ψ̄, w.phi, δψ̄, w.dphi)
     return Jv
 end
 
@@ -553,7 +597,8 @@ function jvp!(
         u::AbstractVector,
         v::AbstractVector
 ) where {T}
-    R = _check_jvp_op(Jv, model, u, v)
+    R = _check_jvp_op(Jv, model, u, v;
+        check_precision = _has_active_dissipation(model.dissipation))
     n = state_length(model)
 
     lay = model.layout
@@ -586,9 +631,14 @@ function jvp!(
     bracket_jvp!(br_tmp, model.bracket, ψ, j, δψ, δj)
     Jv_ω .+= br_tmp
 
-    # Ohm's law JVP
+    # Ohm's law JVP plus optional double-bracket dissipation JVP
     if iszero(model.de)
         bracket_jvp!(Jv_ψ, model.bracket, ψ, φ, δψ, δφ)
+        if _has_active_dissipation(model.dissipation)
+            _add_double_bracket_jvp!(
+                model.dissipation, model.db_work, model.bracket, model.mass_solver,
+                Jv_ω, Jv_ψ, ω, ψ, ψ, φ, j, δω, δψ)
+        end
     else
         de2 = model.de * model.de
         psi_bar = R === T ? model.work.psi_bar : Matrix{R}(undef, sz...)
@@ -596,6 +646,11 @@ function jvp!(
         @. psi_bar = ψ + de2 * j
         @. dpsi_bar = δψ + de2 * δj
         bracket_jvp!(Jv_ψ, model.bracket, psi_bar, φ, dpsi_bar, δφ)
+        if _has_active_dissipation(model.dissipation)
+            _add_double_bracket_jvp!(
+                model.dissipation, model.db_work, model.bracket, model.mass_solver,
+                Jv_ω, Jv_ψ, ω, ψ, psi_bar, φ, j, δω, dpsi_bar)
+        end
     end
 
     # Linearized Poisson constraint
@@ -1023,6 +1078,45 @@ function _verify_elliptic(
     return all_ok, convert(T, max_rel)
 end
 
+function _dissipation_jvp_scale_floor(
+        model::ReducedMHD{T},
+        ω::AbstractMatrix,
+        ψ::AbstractMatrix,
+        ψ̄::AbstractMatrix,
+        φ::AbstractMatrix,
+        j::AbstractMatrix,
+        δω::AbstractMatrix,
+        δψ::AbstractMatrix,
+        δψ̄::AbstractMatrix,
+        δφ::AbstractMatrix,
+        δj::AbstractMatrix
+) where {T}
+    diss = model.dissipation
+    _has_active_dissipation(diss) || return zero(T), zero(T)
+    nu = diss.nu
+    br = model.bracket
+    sz = size(_scalar_space(model))
+
+    r_ω_ideal = bracket(br, ω, φ) .+ bracket(br, ψ, j)
+    r_ψ_ideal = bracket(br, ψ̄, φ)
+    Z1 = Matrix{T}(undef, sz...)
+    Z2 = Matrix{T}(undef, sz...)
+    PoissonSolvers.solve!(Z1, model.mass_solver, r_ω_ideal)
+    PoissonSolvers.solve!(Z2, model.mass_solver, r_ψ_ideal)
+
+    jv_ω_ideal = bracket_jvp(br, ω, φ, δω, δφ) .+ bracket_jvp(br, ψ, j, δψ, δj)
+    jv_ψ_ideal = bracket_jvp(br, ψ̄, φ, δψ̄, δφ)
+    dZ1 = Matrix{T}(undef, sz...)
+    dZ2 = Matrix{T}(undef, sz...)
+    PoissonSolvers.solve!(dZ1, model.mass_solver, jv_ω_ideal)
+    PoissonSolvers.solve!(dZ2, model.mass_solver, jv_ψ_ideal)
+
+    df_ω = nu * (_bracket_abs_bound(br, δω, Z1) + _bracket_abs_bound(br, ω, dZ1) +
+            _bracket_abs_bound(br, δψ̄, Z2) + _bracket_abs_bound(br, ψ̄, dZ2))
+    df_ψ = nu * (_bracket_abs_bound(br, δψ̄, Z1) + _bracket_abs_bound(br, ψ̄, dZ1))
+    return convert(T, df_ω), convert(T, df_ψ)
+end
+
 function _verify_jvp_scale_floor(
         model::ReducedMHD{T, :reduced}, u::AbstractVector, v::AbstractVector
 ) where {T}
@@ -1040,6 +1134,8 @@ function _verify_jvp_scale_floor(
         _solve_reduced_phi_j_ideal!(w.dphi, w.dj, w.rhs, w.tmp, model, δω, δψ̄)
         f_ω = _bracket_abs_bound(br, δω, w.phi) + _bracket_abs_bound(br, ω, w.dphi) +
               _bracket_abs_bound(br, δψ̄, w.j) + _bracket_abs_bound(br, ψ̄, w.dj)
+        df_ω, df_ψ = _dissipation_jvp_scale_floor(
+            model, ω, ψ̄, ψ̄, w.phi, w.j, δω, δψ̄, δψ̄, w.dphi, w.dj)
     else
         _solve_reduced_phi_psi_j_inertial!(
             w.phi, w.psi, w.j, w.rhs, w.tmp, model, hs, ω, ψ̄, true)
@@ -1047,9 +1143,11 @@ function _verify_jvp_scale_floor(
             w.dphi, w.dpsi, w.dj, w.rhs, w.tmp, model, hs, δω, δψ̄, true)
         f_ω = _bracket_abs_bound(br, δω, w.phi) + _bracket_abs_bound(br, ω, w.dphi) +
               _bracket_abs_bound(br, w.dpsi, w.j) + _bracket_abs_bound(br, w.psi, w.dj)
+        df_ω, df_ψ = _dissipation_jvp_scale_floor(
+            model, ω, w.psi, ψ̄, w.phi, w.j, δω, w.dpsi, δψ̄, w.dphi, w.dj)
     end
     f_ψ = _bracket_abs_bound(br, δψ̄, w.phi) + _bracket_abs_bound(br, ψ̄, w.dphi)
-    return convert(T, hypot(f_ω, f_ψ))
+    return convert(T, hypot(f_ω + df_ω, f_ψ + df_ψ))
 end
 
 function _verify_jvp_scale_floor(
@@ -1073,13 +1171,17 @@ function _verify_jvp_scale_floor(
           _bracket_abs_bound(br, δψ, j) + _bracket_abs_bound(br, ψ, δj)
     if iszero(model.de)
         f_ψ = _bracket_abs_bound(br, δψ, φ) + _bracket_abs_bound(br, ψ, δφ)
+        df_ω, df_ψ = _dissipation_jvp_scale_floor(
+            model, ω, ψ, ψ, φ, j, δω, δψ, δψ, δφ, δj)
     else
         de2 = model.de * model.de
         ψ̄ = ψ .+ de2 .* j
         δψ̄ = δψ .+ de2 .* δj
         f_ψ = _bracket_abs_bound(br, δψ̄, φ) + _bracket_abs_bound(br, ψ̄, δφ)
+        df_ω, df_ψ = _dissipation_jvp_scale_floor(
+            model, ω, ψ, ψ̄, φ, j, δω, δψ, δψ̄, δφ, δj)
     end
-    return convert(T, hypot(f_ω, f_ψ))
+    return convert(T, hypot(f_ω + df_ω, f_ψ + df_ψ))
 end
 
 function _rmhd_rate_fields(
@@ -1120,11 +1222,48 @@ function _rmhd_rate_fields(
     return (; ω̇, φ̇, ψ̄̇, ψ̇_osc, j̇)
 end
 
-function _rmhd_verify_fields(model::ReducedMHD{T, :reduced}, û::Vector{T}) where {T}
+function _dissipation_verify_terms(
+        model::ReducedMHD{T},
+        ω::AbstractMatrix,
+        ψ::AbstractMatrix,
+        ψ̄::AbstractMatrix,
+        φ::AbstractMatrix,
+        j::AbstractMatrix
+) where {T}
+    diss = model.dissipation
+    _has_active_dissipation(diss) || return zero(T), zero(T), zero(T)
+    nu = diss.nu
+    br = model.bracket
+    sz = size(_scalar_space(model))
+    tmp = Matrix{T}(undef, sz...)
+
+    r_ω_ideal = bracket(br, ω, φ) .+ bracket(br, ψ, j)
+    r_ψ_ideal = bracket(br, ψ̄, φ)
+    Z1 = Matrix{T}(undef, sz...)
+    Z2 = Matrix{T}(undef, sz...)
+    PoissonSolvers.solve!(Z1, model.mass_solver, r_ω_ideal)
+    PoissonSolvers.solve!(Z2, model.mass_solver, r_ψ_ideal)
+
+    MZ1 = _apply_mass!(Matrix{T}(undef, sz...), tmp, model.M1, model.M2T, Z1)
+    MZ2 = _apply_mass!(Matrix{T}(undef, sz...), tmp, model.M1, model.M2T, Z2)
+    dE_expected = convert(T, -nu *
+                             (LinearAlgebra.dot(Z1, MZ1) + LinearAlgebra.dot(Z2, MZ2)))
+
+    dr_ω_floor = convert(T, nu *
+                            (_bracket_abs_bound(br, ω, Z1) + _bracket_abs_bound(br, ψ̄, Z2)))
+    dr_ψ_floor = convert(T, nu * _bracket_abs_bound(br, ψ̄, Z1))
+    return dE_expected, dr_ω_floor, dr_ψ_floor
+end
+
+function _rmhd_verify_fields(
+        model::ReducedMHD{T, :reduced},
+        û::Vector{T};
+        eval_model::AbstractFieldModel = model
+) where {T}
     sz = size(_scalar_space(model))
     lay = model.layout
     r = Vector{T}(undef, state_length(model))
-    residual!(r, model, û)
+    residual!(r, eval_model, û)
     r_ω = field_view(r, lay, :omega)
     r_ψ = field_view(r, lay, :psi_bar)
 
@@ -1158,12 +1297,18 @@ function _rmhd_verify_fields(model::ReducedMHD{T, :reduced}, û::Vector{T}) wher
 
     rates = _rmhd_rate_fields(model, r_ω, r_ψ)
     br = model.bracket
-    r_ω_floor = _bracket_abs_bound(br, ω, φ) + _bracket_abs_bound(br, ψ_used, j)
-    r_ψ_floor = _bracket_abs_bound(br, ψ̄, φ)
+    dE_expected, dr_ω_floor, dr_ψ_floor = _dissipation_verify_terms(
+        model, ω, ψ_used, ψ̄, φ, j)
+    r_ω_floor = _bracket_abs_bound(br, ω, φ) + _bracket_abs_bound(br, ψ_used, j) +
+                dr_ω_floor
+    r_ψ_floor = _bracket_abs_bound(br, ψ̄, φ) + dr_ψ_floor
     r_ω_eff = max(convert(T, LinearAlgebra.norm(r_ω)), r_ω_floor)
     r_ψ_eff = max(convert(T, LinearAlgebra.norm(r_ψ)), r_ψ_floor)
 
-    e_scale = convert(T, LinearAlgebra.norm(φ) * r_ω_eff + LinearAlgebra.norm(j) * r_ψ_eff)
+    e_scale = max(
+        convert(T, LinearAlgebra.norm(φ) * r_ω_eff + LinearAlgebra.norm(j) * r_ψ_eff),
+        abs(dE_expected)
+    )
     l2_scale = convert(T, convert(T, 2) * LinearAlgebra.norm(ψ̄) * r_ψ_eff)
     ch_scale = convert(T, LinearAlgebra.norm(ψ̄) * r_ω_eff + LinearAlgebra.norm(ω) * r_ψ_eff)
     iota_norm = convert(T, LinearAlgebra.norm(model.iota))
@@ -1174,16 +1319,20 @@ function _rmhd_verify_fields(model::ReducedMHD{T, :reduced}, û::Vector{T}) wher
     return (;
         ω, ψ̄, φ, ψ_osc, j,
         rates.ω̇, rates.φ̇, rates.ψ̄̇, rates.ψ̇_osc, rates.j̇,
-        e_scale, l2_scale, ch_scale, mh_scale, c_scale, iota_norm
+        e_scale, l2_scale, ch_scale, mh_scale, c_scale, iota_norm, dE_expected
     )
 end
 
-function _rmhd_verify_fields(model::ReducedMHD{T, :coupled}, û::Vector{T}) where {T}
+function _rmhd_verify_fields(
+        model::ReducedMHD{T, :coupled},
+        û::Vector{T};
+        eval_model::AbstractFieldModel = model
+) where {T}
     n = state_length(model)
     lay = model.layout
     nf = length(lay)
     r = Vector{T}(undef, n)
-    residual!(r, model, û)
+    residual!(r, eval_model, û)
     uf = view(û, 1:nf)
     rf = view(r, 1:nf)
     r_ω = field_view(rf, lay, :omega)
@@ -1204,12 +1353,17 @@ function _rmhd_verify_fields(model::ReducedMHD{T, :coupled}, û::Vector{T}) wher
 
     rates = _rmhd_rate_fields(model, r_ω, r_ψ)
     br = model.bracket
-    r_ω_floor = _bracket_abs_bound(br, ω, φ) + _bracket_abs_bound(br, ψ, j)
-    r_ψ_floor = _bracket_abs_bound(br, ψ̄, φ)
+    dE_expected, dr_ω_floor, dr_ψ_floor = _dissipation_verify_terms(
+        model, ω, ψ, ψ̄, φ, j)
+    r_ω_floor = _bracket_abs_bound(br, ω, φ) + _bracket_abs_bound(br, ψ, j) + dr_ω_floor
+    r_ψ_floor = _bracket_abs_bound(br, ψ̄, φ) + dr_ψ_floor
     r_ω_eff = max(convert(T, LinearAlgebra.norm(r_ω)), r_ω_floor)
     r_ψ_eff = max(convert(T, LinearAlgebra.norm(r_ψ)), r_ψ_floor)
 
-    e_scale = convert(T, LinearAlgebra.norm(φ) * r_ω_eff + LinearAlgebra.norm(j) * r_ψ_eff)
+    e_scale = max(
+        convert(T, LinearAlgebra.norm(φ) * r_ω_eff + LinearAlgebra.norm(j) * r_ψ_eff),
+        abs(dE_expected)
+    )
     l2_scale = convert(T, convert(T, 2) * LinearAlgebra.norm(ψ̄) * r_ψ_eff)
     ch_scale = convert(T, LinearAlgebra.norm(ψ̄) * r_ω_eff + LinearAlgebra.norm(ω) * r_ψ_eff)
     iota_norm = convert(T, LinearAlgebra.norm(model.iota))
@@ -1220,7 +1374,7 @@ function _rmhd_verify_fields(model::ReducedMHD{T, :coupled}, û::Vector{T}) wher
     return (;
         ω, ψ̄, φ, ψ_osc, j,
         rates.ω̇, rates.φ̇, rates.ψ̄̇, rates.ψ̇_osc, rates.j̇,
-        e_scale, l2_scale, ch_scale, mh_scale, c_scale, iota_norm
+        e_scale, l2_scale, ch_scale, mh_scale, c_scale, iota_norm, dE_expected
     )
 end
 
@@ -1237,16 +1391,29 @@ end
 function _verify_invariants(
         model::ReducedMHD{T}, u::Vector{T}, atol::T, rtol::T
 ) where {T}
+    return _rmhd_verify_invariants(model, u, atol, rtol)
+end
+
+function _rmhd_verify_invariants(
+        model::ReducedMHD{T},
+        u::Vector{T},
+        atol::T,
+        rtol::T;
+        eval_model::AbstractFieldModel = model
+) where {T}
     û, mult = _normalize_state(u)
     iszero(mult) && return true, _zero_invariant_errors(model)
 
+    active_db = _has_active_dissipation(model.dissipation)
     mult_u1 = mult
     mult_u2 = mult * mult
     mult_quad = mult_u2 * mult
     mult_lin = mult_u2
+    mult_rate_quad = active_db ? max(mult_quad, mult_quad * mult) : mult_quad
+    mult_rate_lin = active_db ? max(mult_lin, mult_lin * mult) : mult_lin
 
     iu = invariants(model, û)
-    f = _rmhd_verify_fields(model, û)
+    f = _rmhd_verify_fields(model, û; eval_model = eval_model)
 
     sz = size(_scalar_space(model))
     tmp = Matrix{T}(undef, sz...)
@@ -1318,8 +1485,18 @@ function _verify_invariants(
         M_dej̇ = _apply_mass!(Matrix{T}(undef, sz...), tmp, model.M1, model.M2T, de_j̇)
         convert(T, LinearAlgebra.dot(de_j, M_dej̇))
     end
-    e_rate = convert(T,
-        abs(LinearAlgebra.dot(f.φ, Kφ̇) + LinearAlgebra.dot(f.ψ_osc, Kψ̇_osc) + dE_ie))
+    e_rate_signed = convert(T,
+        LinearAlgebra.dot(f.φ, Kφ̇) + LinearAlgebra.dot(f.ψ_osc, Kψ̇_osc) + dE_ie)
+    if active_db
+        e_id_err = convert(T, abs(e_rate_signed - f.dE_expected))
+        e_pos_err = convert(T, max(zero(T), e_rate_signed))
+        e_rate = max(e_id_err, e_pos_err)
+        e_rate_ok = _check_scaled_tol(e_id_err, f.e_scale, mult_rate_quad, atol, rtol) &&
+                    _check_scaled_tol(e_pos_err, f.e_scale, mult_rate_quad, atol, rtol)
+    else
+        e_rate = convert(T, abs(e_rate_signed))
+        e_rate_ok = _check_scaled_tol(e_rate, f.e_scale, mult_rate_quad, atol, rtol)
+    end
 
     Mψ̄̇ = _apply_mass!(Matrix{T}(undef, sz...), tmp, model.M1, model.M2T, f.ψ̄̇)
     l2_rate = convert(T, two * abs(LinearAlgebra.dot(f.ψ̄, Mψ̄̇)))
@@ -1347,9 +1524,9 @@ function _verify_invariants(
              _check_scaled_tol(ch_cons_abs, ch_cons_scale, mult_u2, atol, rtol) &&
              _check_scaled_tol(mh_cons_abs, mh_cons_scale, mult_u1, atol, rtol) &&
              _check_scaled_tol(c_cons_abs, c_cons_scale, mult_u1, atol, rtol) &&
-             _check_scaled_tol(e_rate, f.e_scale, mult_quad, atol, rtol) &&
-             _check_scaled_tol(l2_rate, f.l2_scale, mult_quad, atol, rtol) &&
-             _check_scaled_tol(ch_rate, f.ch_scale, mult_quad, atol, rtol)
+             e_rate_ok &&
+             _check_scaled_tol(l2_rate, f.l2_scale, mult_rate_quad, atol, rtol) &&
+             _check_scaled_tol(ch_rate, f.ch_scale, mult_rate_quad, atol, rtol)
 
     if model.periodic
         mh_rate = convert(T, abs(LinearAlgebra.dot(model.iota, f.ψ̄̇)))
@@ -1358,8 +1535,8 @@ function _verify_invariants(
         c_rate_rel = convert(T, iszero(f.c_scale) ? c_rate : c_rate / f.c_scale)
         magnetic_helicity = max(mh_cons_rel, mh_rate_rel)
         circulation = max(c_cons_rel, c_rate_rel)
-        all_ok &= _check_scaled_tol(mh_rate, f.mh_scale, mult_lin, atol, rtol) &&
-                  _check_scaled_tol(c_rate, f.c_scale, mult_lin, atol, rtol)
+        all_ok &= _check_scaled_tol(mh_rate, f.mh_scale, mult_rate_lin, atol, rtol) &&
+                  _check_scaled_tol(c_rate, f.c_scale, mult_rate_lin, atol, rtol)
         return all_ok, (; energy, magnetic_helicity, psi_l2, cross_helicity, circulation)
     else
         return all_ok, (; energy, psi_l2, cross_helicity)

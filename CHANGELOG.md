@@ -11,6 +11,15 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### New Features
 
+- **Composable double-bracket dissipation (`AbstractDissipation`, `DoubleBracketDissipation`).**
+  Added `AbstractDissipation` and `DoubleBracketDissipation(nu)` and an optional
+  `dissipation = nothing` keyword on `ReducedMHD` for both `:reduced` and `:coupled`
+  formulations and all $d_e \ge 0$ in `Float64` and `Float32`. Evaluates the weak-form
+  nested-bracket dissipation tendencies and exact analytic `jvp!` with zero allocations on
+  `Vector{T}`, zero overhead when `dissipation === nothing` or `nu == 0`, strict monotonic
+  energy decay under `ImplicitMidpoint` while conserving all discrete Casimirs to solver
+  tolerance, and cubic Richardson JVP plus energy-dissipation verification in
+  `verify_structure`.
 - **Chacón physics-based right preconditioner (`ChaconPreconditioner`).** Added
   `ChaconPreconditioner` extending `GeometricSolvers.refresh!` and
   `GeometricSolvers.apply_preconditioner!` for 2-field (`:reduced`) and 4-field (`:coupled`)

@@ -125,6 +125,7 @@ function _normalize_state(u::Vector{T}) where {T}
 end
 
 # Internal verification hooks extended by concrete models such as ReducedMHD.
+_is_cubic_residual(::AbstractFieldModel) = false
 _verify_bracket_error(model::AbstractFieldModel) = zero(eltype(model))
 _verify_elliptic_error(model::AbstractFieldModel, ::AbstractVector) = zero(eltype(model))
 _verify_invariant_errors(::AbstractFieldModel, ::AbstractVector) = NamedTuple()
@@ -163,6 +164,8 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
     r_minus = Vector{T}(undef, n)
     jv = Vector{T}(undef, n)
     jv_fd = Vector{T}(undef, n)
+    cubic = _is_cubic_residual(model)
+    d_half = cubic ? Vector{T}(undef, n) : Vector{T}(undef, 0)
 
     u_max = isempty(u) ? zero(T) : maximum(abs, u)
     u_norm = iszero(u_max) ? zero(T) : convert(T, u_max * LinearAlgebra.norm(u ./ u_max))
@@ -181,12 +184,31 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
         residual!(r_plus, model, u_plus)
         residual!(r_minus, model, u_minus)
         @. jv_fd = (r_plus - r_minus) / (T(2) * h)
+        fd_scale = convert(T,
+            (LinearAlgebra.norm(r_plus) + LinearAlgebra.norm(r_minus)) / (T(2) * h))
+
+        if cubic
+            h_half = h / T(2)
+            @. u_plus = u + h_half * v
+            @. u_minus = u - h_half * v
+            residual!(r_plus, model, u_plus)
+            residual!(r_minus, model, u_minus)
+            @. d_half = (r_plus - r_minus) / (T(2) * h_half)
+            @. jv_fd = (T(4) * d_half - jv_fd) / T(3)
+            fd_scale_half = convert(T,
+                (LinearAlgebra.norm(r_plus) + LinearAlgebra.norm(r_minus)) /
+                (T(2) * h_half))
+            fd_scale = max(
+                fd_scale,
+                fd_scale_half,
+                convert(T, (T(4) * fd_scale_half + fd_scale) / T(3))
+            )
+        end
+
         jvp!(jv, model, u, v)
 
         abs_err = convert(T, LinearAlgebra.norm(jv .- jv_fd))
         floor_scale = convert(T, _verify_jvp_scale_floor(model, u, v))
-        fd_scale = convert(T,
-            (LinearAlgebra.norm(r_plus) + LinearAlgebra.norm(r_minus)) / (T(2) * h))
         scale = max(
             convert(T, LinearAlgebra.norm(jv)),
             convert(T, LinearAlgebra.norm(jv_fd)),
@@ -217,8 +239,11 @@ end
 Run pre-flight structural verification checks on `model` at `state`:
 1. bracket total antisymmetry on deterministic pseudo-random fields (when applicable);
 2. elliptic operator symmetry, gauge condition, and elliptic constraint residuals;
-3. analytic [`jvp!`](@ref) accuracy against exact quadratic central differences;
-4. semi-discrete conservation of all model invariants at `state`.
+3. analytic [`jvp!`](@ref) accuracy against exact polynomial central differences (one-step
+   central differences for quadratic residuals, two-step Richardson extrapolation for cubic
+   residuals);
+4. semi-discrete conservation (and energy dissipation law when dissipation is active) of all
+   model invariants at `state`.
 
 Each check passes when `abs_err <= max(atol, rtol * scale)` (equivalently `abs_err <= atol`
 or `rel_err <= rtol`). When both `atol` and `rtol` are `nothing`, `atol = zero(T)` and

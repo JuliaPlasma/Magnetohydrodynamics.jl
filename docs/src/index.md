@@ -32,6 +32,8 @@ trilinear_form
 
 ```@docs
 AbstractFieldModel
+AbstractDissipation
+DoubleBracketDissipation
 ReducedMHD
 field_space
 layout

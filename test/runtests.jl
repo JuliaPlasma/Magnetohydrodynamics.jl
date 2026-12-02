@@ -9,6 +9,7 @@ if "core" in GROUPS
     @safetestset "FieldSpace and MultiFieldSpace" include("fields/field_space.jl")
     @safetestset "CyclicBracket and RawBracket" include("fields/bracket.jl")
     @safetestset "ReducedMHD" include("models/rmhd.jl")
+    @safetestset "DoubleBracketDissipation" include("models/double_bracket.jl")
     @safetestset "RMHD Conservation" include("integrators/rmhd_conservation.jl")
     @safetestset "Integrator Convergence" include("integrators/convergence.jl")
     @safetestset "ChaconPreconditioner" include("solvers/chacon_preconditioner.jl")

@@ -104,6 +104,20 @@ end
                     project_constraints!, (typeof(u), typeof(m));
                     target_modules = (Magnetohydrodynamics,))
                 @test isempty(JET.get_reports(r_proj))
+
+                for nu in (zero(T), T(0.01))
+                    m_db = ReducedMHD(fs; de = de, formulation = form,
+                        dissipation = DoubleBracketDissipation(nu))
+                    r_res_db = JET.report_opt(
+                        residual!, (typeof(out), typeof(m_db), typeof(u));
+                        target_modules = (Magnetohydrodynamics,))
+                    @test isempty(JET.get_reports(r_res_db))
+
+                    r_jvp_db = JET.report_opt(
+                        jvp!, (typeof(out), typeof(m_db), typeof(u), typeof(v));
+                        target_modules = (Magnetohydrodynamics,))
+                    @test isempty(JET.get_reports(r_jvp_db))
+                end
             end
         end
     end

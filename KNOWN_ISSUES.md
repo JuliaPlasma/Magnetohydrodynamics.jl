@@ -22,7 +22,7 @@
 
 ### K3 · Quadratic `residual!` underflows to subnormal/zero below `sqrt(floatmin(T))` in `verify_structure`
 
-- **location:** `src/models/abstract_model.jl:179-184`
+- **location:** `src/models/abstract_model.jl:182-186`
 - **evidence:** Because `ReducedMHD` has a quadratic residual `r(u) ~ u^2`, calling
   `verify_structure(m, u)` on a state with magnitude below `sqrt(floatmin(T))` (for example
   `u = 1e-160 .* randn(MersenneTwister(1), Float64, state_length(m))` on a 6x7 periodic
@@ -35,10 +35,10 @@
 
 ### K4 · `_verify_jvp` overflows `T(2) * h` to `Inf` when `h > floatmax(T) / 2` on linear custom models
 
-- **location:** `src/models/abstract_model.jl:183`
+- **location:** `src/models/abstract_model.jl:186`
 - **evidence:** In `_verify_jvp`, `h = iszero(u_norm) ? one(T) : (isfinite(u_norm) ? u_norm : u_max)`
   sets `h > floatmax(T) / 2` when `norm(u) > floatmax(T) / 2`, so `T(2) * h` in
-  `@. jv_fd = (r_plus - r_minus) / (T(2) * h)` (line 183) and `fd_scale` (line 189) overflows to
+  `@. jv_fd = (r_plus - r_minus) / (T(2) * h)` (line 186) and `fd_scale` (line 188) overflows to
   `Inf` and yields `jv_fd == 0`. Unreachable for quadratic `ReducedMHD` (whose residual overflows
   well below `sqrt(floatmax(T))`), but reachable for a custom linear `AbstractFieldModel` whose
   `residual!` stays finite near `floatmax(T)`.

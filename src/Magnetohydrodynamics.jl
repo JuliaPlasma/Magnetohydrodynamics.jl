@@ -16,6 +16,7 @@ export dynamical_fields, algebraic_fields, field_view
 export CyclicBracket, RawBracket
 export bracket!, bracket, bracket_jvp!, bracket_jvp, trilinear_form
 export AbstractFieldModel, ReducedMHD
+export AbstractDissipation, DoubleBracketDissipation
 export field_space, layout, state_length, has_gauge
 export mass_apply!, residual!, jvp!, project_constraints!
 export invariants, verify_structure
@@ -28,6 +29,7 @@ include("fields/field_space.jl")
 include("fields/multi_field.jl")
 include("fields/bracket.jl")
 include("models/abstract_model.jl")
+include("models/double_bracket.jl")
 include("models/rmhd.jl")
 include("integrators/predictors.jl")
 include("integrators/midpoint.jl")
