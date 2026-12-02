@@ -133,7 +133,12 @@ end
     end
     @inbounds for i in eachindex(dst, u, u1)
         ui = u[i]
-        dst[i] = ui + w1 * (u1[i] - ui)
+        val = ui + w1 * (u1[i] - ui)
+        if !isfinite(val)
+            copyto!(dst, u)
+            return dst
+        end
+        dst[i] = val
     end
     return dst
 end
@@ -160,7 +165,11 @@ end
     end
     @inbounds for i in eachindex(dst, u, u1, u2)
         ui = u[i]
-        dst[i] = ui + l1 * (u1[i] - ui) + l2 * (u2[i] - ui)
+        val = ui + l1 * (u1[i] - ui) + l2 * (u2[i] - ui)
+        if !isfinite(val)
+            return _predict_linear!(dst, u, u1, h1, tau)
+        end
+        dst[i] = val
     end
     return dst
 end
@@ -197,7 +206,11 @@ end
     end
     @inbounds for i in eachindex(dst, u, u1, u2, u3)
         ui = u[i]
-        dst[i] = ui + l1 * (u1[i] - ui) + l2 * (u2[i] - ui) + l3 * (u3[i] - ui)
+        val = ui + l1 * (u1[i] - ui) + l2 * (u2[i] - ui) + l3 * (u3[i] - ui)
+        if !isfinite(val)
+            return _predict_quadratic!(dst, u, u1, u2, h1, h2, tau)
+        end
+        dst[i] = val
     end
     return dst
 end

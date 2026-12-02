@@ -22,7 +22,7 @@ struct GaussLegendreRK{S} <: AbstractTimeIntegrator
 end
 
 function GaussLegendreRK(s::Integer)
-    if s isa Bool
+    if s isa Bool || s < 1 || s > 3
         throw(ArgumentError(
             "GaussLegendreRK: number of stages must be 1, 2, or 3 (not Bool), got $(repr(s))"))
     end
@@ -104,6 +104,20 @@ mutable struct _GaussRKParams{S, T, M <: AbstractFieldModel}
     e_k::Vector{T}
     col_m::Vector{T}
     col_jr::Vector{T}
+end
+
+@inline function _check_params_no_alias(
+        fn::String, u::AbstractVector, p::_GaussRKParams{S}
+) where {S}
+    _arrays_alias(u, p.u_prev) && _throw_int_alias(fn, "params.u_prev")
+    _arrays_alias(u, p.diff) && _throw_int_alias(fn, "params.diff")
+    for i in 1:S
+        _arrays_alias(u, p.stage_res[i]) && _throw_int_alias(fn, "params.stage_res")
+    end
+    _arrays_alias(u, p.e_k) && _throw_int_alias(fn, "params.e_k")
+    _arrays_alias(u, p.col_m) && _throw_int_alias(fn, "params.col_m")
+    _arrays_alias(u, p.col_jr) && _throw_int_alias(fn, "params.col_jr")
+    return nothing
 end
 
 # ---------------------------------------------------------------------------
@@ -299,36 +313,22 @@ function _build_solver(
         col_jr
     )
     x_init = zeros(T, N)
-    if is_mf
-        prob = GeometricSolvers.NonlinearProblem(_gauss_rk_residual!)
-        nl_method = GeometricSolvers.Newton(;
-            linsolve = linsolve,
-            jacobian = GeometricSolvers.JVPFunction(_gauss_rk_jvp!)
-        )
-    elseif linsolve isa GeometricSolvers.UMFPACKFactorization
-        if !(T === Float64 || T === ComplexF64)
-            throw(ArgumentError(
-                "init_integrator: UMFPACKFactorization requires Float64 model precision, got $T"))
-        end
-        J_proto = _build_sparse_jacobian_prototype(model, S)
-        prob = GeometricSolvers.NonlinearProblem(
-            _gauss_rk_residual!, _gauss_rk_sparse_jac!; jacobian_prototype = J_proto)
-        nl_method = GeometricSolvers.Newton(; linsolve = linsolve)
-    else
-        prob = GeometricSolvers.NonlinearProblem(_gauss_rk_residual!, _gauss_rk_dense_jac!)
-        nl_method = GeometricSolvers.Newton(; linsolve = linsolve)
-    end
-    solver = GeometricSolvers.init(
-        prob,
+    solver = _init_step_solver(
+        model,
+        S,
+        params,
         x_init,
-        nl_method,
-        params;
-        f_abstol = f_abstol_T,
-        f_reltol = f_reltol_T,
-        x_abstol = x_abstol_T,
-        x_reltol = x_reltol_T,
-        rate_test = rate_test,
-        max_iterations = max_iterations
+        _gauss_rk_residual!,
+        _gauss_rk_jvp!,
+        _gauss_rk_sparse_jac!,
+        _gauss_rk_dense_jac!,
+        linsolve,
+        f_abstol_T,
+        f_reltol_T,
+        x_abstol_T,
+        x_reltol_T,
+        rate_test,
+        max_iterations
     )
     return params, solver, N
 end
@@ -343,6 +343,18 @@ end
     for i in 1:S
         off = (i - 1) * n
         _predict_at!(view(trial, (off + 1):(off + n)), u, hist, dt_T, c[i])
+    end
+    return trial
+end
+
+@inline function _fill_previous_trial!(
+        cache::IntegratorCache{T, GaussLegendreRK{S}}, u::AbstractVector{T}
+) where {S, T}
+    n = cache.n
+    trial = cache.trial
+    for i in 1:S
+        off = (i - 1) * n
+        copyto!(view(trial, (off + 1):(off + n)), u)
     end
     return trial
 end

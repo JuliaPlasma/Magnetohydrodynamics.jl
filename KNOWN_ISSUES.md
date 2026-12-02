@@ -44,3 +44,17 @@
   `residual!` stays finite near `floatmax(T)`.
 - **kind:** found late
 - **found:** 2026-12-01 (Pre-flight `verify_structure` clause)
+
+### K5 · Unpreconditioned `GMRES` on `:coupled` `Float32` `ReducedMHD` with `GaussLegendreRK(2, 3)` needs preconditioning or tighter tolerances for 100-step Q5 conservation
+
+- **location:** `src/integrators/midpoint.jl:156-163`
+- **evidence:** With the default unpreconditioned `GMRES(maxiter = 100, restart = 50)` and
+  `f_abstol = 1f-5`, 100 steps of `GaussLegendreRK(2)` at `dt = 0.08f0` on 5x5 `p = 2` periodic
+  `:coupled` `ReducedMHD` (`de = 0.2f0`) give relative energy drift `1.42e-4` and
+  cross-helicity drift `1.98e-4` (exceeding `1e-4`), whereas `LUFactorization()` at
+  `f_abstol = 1f-6` gives `5.10e-7` and `9.24e-6`. On 6x6 `p = 2` periodic `:coupled`
+  `ReducedMHD` (`de = 0.0f0`), `GaussLegendreRK(3)` with default unpreconditioned `GMRES`
+  hits `MAXITERS` at step 6; physics-based preconditioning or a larger `maxiter` is required for
+  the unpreconditioned saddle-point system.
+- **kind:** found late
+- **found:** 2026-12-02 (100-step RMHD invariant conservation clause)

@@ -108,23 +108,46 @@ end
     end
 end
 
-@testset "JET report_opt on integrator warm step!" begin
+@testset "JET report_opt on integrator warm step!, integrate!, and reset!" begin
     for T in (Float64, Float32)
         B = BSplineBasis(UniformMesh(6, zero(T) .. T(2π)), 2, Periodic()) ⊗
             BSplineBasis(UniformMesh(6, zero(T) .. T(2π)), 2, Periodic())
         fs = FieldSpace(B)
-        m = ReducedMHD(fs; de = T(0.2), formulation = :reduced)
-        u0 = zeros(T, state_length(m))
         dt = T(0.05)
 
-        for method in (ImplicitMidpoint(), GaussLegendreRK(1),
-            GaussLegendreRK(2), GaussLegendreRK(3))
-            for pred in (PreviousState(), LinearExtrapolation(), HermiteExtrapolation())
-                cache = init_integrator(m, method, u0, dt; predictor = pred)
-                r_step = JET.report_opt(
-                    step!, (typeof(u0), typeof(cache));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_step))
+        for form in (:reduced, :coupled)
+            m = ReducedMHD(fs; de = T(0.2), formulation = form)
+            u0 = zeros(T, state_length(m))
+
+            for method in (ImplicitMidpoint(), GaussLegendreRK(1),
+                GaussLegendreRK(2), GaussLegendreRK(3))
+                for pred in (PreviousState(), LinearExtrapolation(), HermiteExtrapolation())
+                    cache = init_integrator(m, method, u0, dt; predictor = pred)
+                    r_step2 = JET.report_opt(
+                        step!, (typeof(u0), typeof(cache));
+                        target_modules = (Magnetohydrodynamics,))
+                    @test isempty(JET.get_reports(r_step2))
+
+                    r_step1 = JET.report_opt(
+                        step!, (typeof(cache),);
+                        target_modules = (Magnetohydrodynamics,))
+                    @test isempty(JET.get_reports(r_step1))
+
+                    r_int3 = JET.report_opt(
+                        integrate!, (typeof(u0), typeof(cache), Int);
+                        target_modules = (Magnetohydrodynamics,))
+                    @test isempty(JET.get_reports(r_int3))
+
+                    r_int2 = JET.report_opt(
+                        integrate!, (typeof(cache), Int);
+                        target_modules = (Magnetohydrodynamics,))
+                    @test isempty(JET.get_reports(r_int2))
+
+                    r_reset = JET.report_opt(
+                        reset!, (typeof(cache), typeof(u0));
+                        target_modules = (Magnetohydrodynamics,))
+                    @test isempty(JET.get_reports(r_reset))
+                end
             end
         end
     end

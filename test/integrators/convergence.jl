@@ -135,13 +135,13 @@ end
     integrate!(c_g1, 12)
     @test norm(c_mp.u .- c_g1.u) <= 1e-12
 
-    # Float32 temporal convergence (order 2 for ImplicitMidpoint and order 4 for GaussLegendreRK(2))
+    # Float32 temporal convergence (order 2 for ImplicitMidpoint/GaussLegendreRK(1) and order 4 for GaussLegendreRK(2))
     B32 = BSplineBasis(UniformMesh(6, 0.0f0 .. Float32(2π)), 2, Periodic()) ⊗
           BSplineBasis(UniformMesh(6, 0.0f0 .. Float32(2π)), 2, Periodic())
     fs32 = FieldSpace(B32)
     m32 = ReducedMHD(fs32; de = 0.0f0, formulation = :reduced)
     u0_32 = _smooth_rmhd_ic(m32)
-    Tf32 = 0.8f0
+    Tf32 = 1.0f0
     c_ref32 = init_integrator(
         m32, GaussLegendreRK(3), u0_32, Tf32 / 30;
         f_abstol = 1.0f-6, predictor = HermiteExtrapolation())
@@ -150,7 +150,8 @@ end
 
     for (method, expected_order, step_counts) in (
         (ImplicitMidpoint(), 2.0, (4, 8, 16)),
-        (GaussLegendreRK(2), 4.0, (2, 3, 4))
+        (GaussLegendreRK(1), 2.0, (4, 8, 16)),
+        (GaussLegendreRK(2), 4.0, (3, 4, 5))
     )
         dts32 = [Tf32 / ns for ns in step_counts]
         errs32 = Float32[]
@@ -164,7 +165,7 @@ end
             push!(errs32, norm(c.u .- u_ref32) / norm(u_ref32))
         end
         slope32 = _slope(dts32, errs32)
-        @test abs(slope32 - expected_order) <= 0.2
+        @test abs(slope32 - expected_order) <= 0.15
     end
 end
 
@@ -207,12 +208,12 @@ end
         @test slope >= (p + 1) - 0.15
     end
 
-    # Float32 spatial convergence for p in (1, 2)
+    # Float32 spatial convergence for p in (1, 2, 3)
     Tf32 = 0.2f0
     dt32 = Tf32 / 6
     Ns32 = (6, 8, 12)
     N_ref32 = 24
-    for p in (1, 2)
+    for p in (1, 2, 3)
         B_ref = BSplineBasis(UniformMesh(N_ref32, 0.0f0 .. Float32(2π)), p, Periodic()) ⊗
                 BSplineBasis(UniformMesh(N_ref32, 0.0f0 .. Float32(2π)), p, Periodic())
         fs_ref = FieldSpace(B_ref)

@@ -75,6 +75,78 @@ function _rigid_energy(m::_RigidBodyModel{T}, u::AbstractVector{T}) where {T}
     return half * (m.m1 * u[1]^2 + m.m2 * u[2]^2 + m.m3 * u[3]^2)
 end
 
+# Non-symmetric 2D linear model for 1-iteration exact-Jacobian and predictor-overflow checks.
+struct _LinearNonSymModel{T} <: AbstractFieldModel
+    m1::T
+    m2::T
+    a11::T
+    a12::T
+    a21::T
+    a22::T
+end
+Base.eltype(::_LinearNonSymModel{T}) where {T} = T
+Magnetohydrodynamics.state_length(::_LinearNonSymModel) = 2
+function Magnetohydrodynamics.mass_apply!(
+        out::AbstractVector, m::_LinearNonSymModel, u::AbstractVector)
+    @inbounds (out[1] = m.m1 * u[1]; out[2] = m.m2 * u[2])
+    return out
+end
+function Magnetohydrodynamics.residual!(
+        r::AbstractVector, m::_LinearNonSymModel, u::AbstractVector)
+    @inbounds begin
+        r[1] = m.a11 * u[1] + m.a12 * u[2]
+        r[2] = m.a21 * u[1] + m.a22 * u[2]
+    end
+    return r
+end
+function Magnetohydrodynamics.jvp!(
+        Jv::AbstractVector, m::_LinearNonSymModel, ::AbstractVector, v::AbstractVector)
+    @inbounds begin
+        Jv[1] = m.a11 * v[1] + m.a12 * v[2]
+        Jv[2] = m.a21 * v[1] + m.a22 * v[2]
+    end
+    return Jv
+end
+Magnetohydrodynamics.project_constraints!(u::AbstractVector, ::_LinearNonSymModel) = u
+
+# 1D linear decay model for extreme-magnitude midpoint-average overflow checks.
+struct _ScaleLinearModel{T} <: AbstractFieldModel
+    λ::T
+end
+Base.eltype(::_ScaleLinearModel{T}) where {T} = T
+Magnetohydrodynamics.state_length(::_ScaleLinearModel) = 1
+function Magnetohydrodynamics.mass_apply!(out::AbstractVector, ::_ScaleLinearModel, u::AbstractVector)
+    (out[1] = u[1]; out)
+end
+function Magnetohydrodynamics.residual!(r::AbstractVector, m::_ScaleLinearModel, u::AbstractVector)
+    (r[1] = m.λ * u[1]; r)
+end
+function Magnetohydrodynamics.jvp!(
+        Jv::AbstractVector, m::_ScaleLinearModel, ::AbstractVector, v::AbstractVector)
+    (Jv[1] = m.λ * v[1]; Jv)
+end
+Magnetohydrodynamics.project_constraints!(u::AbstractVector, ::_ScaleLinearModel) = u
+
+# Model whose project_constraints! injects NaN to verify step!'s post-projection nonfinite guard.
+struct _NaNProjectModel{T} <: AbstractFieldModel end
+Base.eltype(::_NaNProjectModel{T}) where {T} = T
+Magnetohydrodynamics.state_length(::_NaNProjectModel) = 2
+function Magnetohydrodynamics.mass_apply!(out::AbstractVector, ::_NaNProjectModel, u::AbstractVector)
+    (copyto!(out, u); out)
+end
+function Magnetohydrodynamics.residual!(r::AbstractVector, ::_NaNProjectModel, u::AbstractVector)
+    @inbounds (r[1] = -u[2]; r[2] = u[1])
+    return r
+end
+function Magnetohydrodynamics.jvp!(Jv::AbstractVector, ::_NaNProjectModel, ::AbstractVector, v::AbstractVector)
+    @inbounds (Jv[1] = -v[2]; Jv[2] = v[1])
+    return Jv
+end
+function Magnetohydrodynamics.project_constraints!(u::AbstractVector{T}, ::_NaNProjectModel{T}) where {T}
+    u[1] = T(NaN)
+    return u
+end
+
 # Recording preconditioner verifying the M4 hook: refresh!(pc, prob, x, Fx, p) sees (model, u_prev, dt).
 mutable struct _RecordingPreconditioner{T}
     refreshed::Int
@@ -224,8 +296,8 @@ end
     @test LinearExtrapolation() isa AbstractPredictor
     @test HermiteExtrapolation() isa AbstractPredictor
 
-    # Invalid stage counts
-    for bad_s in (0, 4, -1, true, false)
+    # Invalid stage counts (including out-of-Int-range integers)
+    for bad_s in (0, 4, -1, true, false, big(10)^30, typemax(Int128))
         @test_throws r"^ArgumentError: GaussLegendreRK: number of stages" GaussLegendreRK(bad_s)
     end
     @test_throws r"^ArgumentError: GaussLegendreRK: number of stages" GaussLegendreRK{0}()
@@ -263,17 +335,54 @@ end
             for bad_tol in (-one(T), T(NaN), T(Inf), true)
                 @test_throws r"^ArgumentError: init_integrator: f_abstol" init_integrator(
                     model, method, u0, T(0.05); f_abstol = bad_tol)
+                @test_throws r"^ArgumentError: init_integrator: f_reltol" init_integrator(
+                    model, method, u0, T(0.05); f_reltol = bad_tol)
+                @test_throws r"^ArgumentError: init_integrator: x_abstol" init_integrator(
+                    model, method, u0, T(0.05); x_abstol = bad_tol)
+                @test_throws r"^ArgumentError: init_integrator: x_reltol" init_integrator(
+                    model, method, u0, T(0.05); x_reltol = bad_tol)
             end
-            for bad_mi in (0, -1, true)
+            for bad_mi in (0, -1, true, Int(typemax(Int32)) + 1,
+                typemax(Int), big(10)^30, typemax(Int128))
                 @test_throws r"^ArgumentError: init_integrator: max_iterations" init_integrator(
                     model, method, u0, T(0.05); max_iterations = bad_mi)
             end
+            @test init_integrator(
+                model, method, u0, T(0.05);
+                max_iterations = typemax(Int32)).solver.options.max_iterations ==
+                  typemax(Int32)
 
             if T === Float32
                 @test_throws r"^ArgumentError: init_integrator: UMFPACKFactorization" init_integrator(
                     model, method, u0, T(0.05);
                     linsolve = GeometricSolvers.UMFPACKFactorization())
             end
+
+            # Default solver options and non-default option forwarding
+            c_opts_def = init_integrator(model, method, u0, T(0.05))
+            @test c_opts_def.solver.options.rate_test === false
+            @test c_opts_def.solver.options.f_abstol == (T === Float64 ? 1e-13 : 1.0f-5)
+            @test c_opts_def.solver.options.f_reltol == zero(T)
+            @test c_opts_def.solver.options.x_abstol == zero(T)
+            @test c_opts_def.solver.options.x_reltol == zero(T)
+            @test c_opts_def.solver.options.max_iterations == 50
+            @test c_opts_def.steps == 0
+
+            c_opts_custom = init_integrator(
+                model, method, u0, T(0.05);
+                f_abstol = T(1e-3),
+                f_reltol = T(1e-2),
+                x_abstol = T(1e-2),
+                x_reltol = T(1e-2),
+                rate_test = true,
+                max_iterations = 7
+            )
+            @test c_opts_custom.solver.options.f_abstol == T(1e-3)
+            @test c_opts_custom.solver.options.f_reltol == T(1e-2)
+            @test c_opts_custom.solver.options.x_abstol == T(1e-2)
+            @test c_opts_custom.solver.options.x_reltol == T(1e-2)
+            @test c_opts_custom.solver.options.rate_test === true
+            @test c_opts_custom.solver.options.max_iterations == 7
 
             # Non-finite u0 is allowed by init_integrator; step! returns NONFINITE without mutating u
             u_nan = copy(u0)
@@ -285,8 +394,10 @@ end
             @test st_nf.code == GeometricSolvers.NONFINITE
             @test st_nf.f_calls == 0
             @test st_nf.iterations == 0
+            @test cache_nf.steps == 0
             @test isequal(cache_nf.u, u_snap)
-            @test_throws ErrorException step!(cache_nf; throw_on_failure = true)
+            @test_throws r"^step!: input state u contains non-finite entries \(status = NONFINITE\)$" step!(
+                cache_nf; throw_on_failure = true)
             @test isequal(cache_nf.u, u_snap)
 
             # Valid cache for step!, reset!, integrate! guard tests
@@ -310,23 +421,86 @@ end
             @test_throws r"^ArgumentError: step!: u element type" step!(
                 zeros(other_T, n), cache)
 
-            # Inf in u returns NONFINITE without mutating u
+            # Aliasing u with internal cache buffers is refused before mutation
+            cache.params.u_prev .= u0
+            @test_throws r"^ArgumentError: step!: u must not alias internal cache buffer" step!(
+                cache.params.u_prev, cache)
+            @test cache.params.u_prev == u0
+            trial_slice = method isa ImplicitMidpoint ? cache.trial : view(cache.trial, 1:n)
+            trial_slice .= u0
+            @test_throws r"^ArgumentError: step!: u must not alias internal cache buffer" step!(
+                trial_slice, cache)
+            @test trial_slice == u0
+            cache.next_buf .= u0
+            @test_throws r"^ArgumentError: step!: u must not alias internal cache buffer" step!(
+                cache.next_buf, cache)
+            cache.history.u1 .= u0
+            @test_throws r"^ArgumentError: step!: u must not alias internal cache buffer" step!(
+                cache.history.u1, cache)
+            @test_throws r"^ArgumentError: step!: u must not alias internal cache buffer" step!(
+                cache.history.u2, cache)
+            @test_throws r"^ArgumentError: step!: u must not alias internal cache buffer" step!(
+                cache.history.u3, cache)
+            @test_throws r"^ArgumentError: step!: u must not alias internal cache buffer" step!(
+                cache.params.diff, cache)
+            if method isa ImplicitMidpoint
+                @test_throws r"^ArgumentError: step!: u must not alias internal cache buffer" step!(
+                    cache.params.u_mid, cache)
+                @test_throws r"^ArgumentError: step!: u must not alias internal cache buffer" step!(
+                    cache.params.res_buf, cache)
+            else
+                @test_throws r"^ArgumentError: step!: u must not alias internal cache buffer" step!(
+                    cache.params.stage_res[1], cache)
+            end
+            @test_throws r"^ArgumentError: integrate!: u must not alias internal cache buffer" integrate!(
+                cache.params.u_prev, cache, 0)
+
+            # Inf in u returns NONFINITE without mutating u or incrementing steps
             u_inf = copy(u0)
             u_inf[2] = T(Inf)
             st_inf = step!(u_inf, cache)
             @test st_inf.code == GeometricSolvers.NONFINITE
             @test st_inf.f_calls == 0
             @test st_inf.iterations == 0
+            @test cache.steps == 0
             @test u_inf[2] == T(Inf)
 
-            # Valid step moves iterate
+            # Valid step moves iterate and increments cache.steps
             st_ok = step!(u, cache)
             @test st_ok isa GeometricSolvers.SolverStatus{T}
             @test st_ok.code == GeometricSolvers.SUCCESS
             @test eltype(u) === T
             @test u != u0
+            @test cache.steps == 1
 
-            # reset! guards
+            # Non-default dt kwarg in step!(u, cache), step!(cache), and 2-arg integrate!(cache, n)
+            dt_alt = T(0.13)
+            c_ref_alt = init_integrator(model, method, u0, dt_alt)
+            @test step!(c_ref_alt).code == GeometricSolvers.SUCCESS
+            c_ref_def = init_integrator(model, method, u0, T(0.05))
+            @test step!(c_ref_def).code == GeometricSolvers.SUCCESS
+
+            c_alt_u = init_integrator(model, method, u0, T(0.05))
+            u_alt = copy(u0)
+            @test step!(u_alt, c_alt_u; dt = dt_alt).code == GeometricSolvers.SUCCESS
+            @test norm(u_alt .- c_ref_alt.u) <= T(100) * eps(T)
+            @test norm(u_alt .- c_ref_def.u) > T(1e-3)
+
+            c_alt_1 = init_integrator(model, method, u0, T(0.05))
+            @test step!(c_alt_1; dt = dt_alt).code == GeometricSolvers.SUCCESS
+            @test norm(c_alt_1.u .- c_ref_alt.u) <= T(100) * eps(T)
+            @test norm(c_alt_1.u .- c_ref_def.u) > T(1e-3)
+
+            c_ref_alt2 = init_integrator(model, method, u0, dt_alt)
+            @test integrate!(c_ref_alt2, 2).converged === true
+            c_alt_2 = init_integrator(model, method, u0, T(0.05))
+            r_alt_2 = integrate!(c_alt_2, 2; dt = dt_alt)
+            @test r_alt_2.converged === true
+            @test c_alt_2.steps == 2
+            @test norm(c_alt_2.u .- c_ref_alt2.u) <= T(100) * eps(T)
+            @test norm(c_alt_2.u .- c_ref_def.u) > T(1e-3)
+
+            # reset! guards and step-counter reset
             @test_throws r"^DimensionMismatch: reset!: u0 has length" reset!(
                 cache, zeros(T, n + 2))
             @test_throws r"^ArgumentError: reset!: u0 must use 1-based indexing" reset!(
@@ -334,9 +508,10 @@ end
             @test_throws r"^ArgumentError: reset!: u0 element type" reset!(
                 cache, zeros(other_T, n))
             @test reset!(cache, u0) === cache
+            @test cache.steps == 0
 
-            # integrate! guards and nsteps == 0
-            for bad_n in (-1, true, false)
+            # integrate! guards (including out-of-Int-range integers) and nsteps == 0
+            for bad_n in (-1, true, false, big(10)^30, typemax(Int128))
                 @test_throws r"^ArgumentError: integrate!: nsteps" integrate!(
                     u, cache, bad_n)
             end
@@ -359,7 +534,7 @@ end
             @test res0.converged === true
             @test u_zero == u0
 
-            # Forced non-convergence leaves u and predictor history untouched
+            # Forced non-convergence leaves u, cache.steps, and predictor history untouched
             cache_fail = init_integrator(
                 model, method, u0, T(50.0);
                 max_iterations = 1,
@@ -369,19 +544,125 @@ end
             u_fail = copy(u0)
             st_fail = step!(u_fail, cache_fail)
             @test st_fail.code != GeometricSolvers.SUCCESS
+            @test cache_fail.steps == 0
             @test u_fail == u0
-            @test_throws ErrorException step!(u_fail, cache_fail; throw_on_failure = true)
+            @test_throws r"^step!: nonlinear solver failed to converge \(code = " step!(
+                u_fail, cache_fail; throw_on_failure = true)
             @test u_fail == u0
 
             res_fail = integrate!(u_fail, cache_fail, 3)
             @test res_fail.converged === false
             @test res_fail.steps == 0
+            @test cache_fail.steps == 0
             @test u_fail == u0
-            @test_throws ErrorException integrate!(
+            @test_throws r"^step!: nonlinear solver failed to converge \(code = " integrate!(
                 u_fail, cache_fail, 3; throw_on_failure = true)
+            @test_throws r"^step!: nonlinear solver failed to converge \(code = " integrate!(
+                cache_fail, 3; throw_on_failure = true)
             @test u_fail == u0
+
+            # Post-projection non-finite guard leaves u, steps, and history untouched
+            m_nanp = _NaNProjectModel{T}()
+            u0_np = T[one(T), T(-0.5)]
+            c_np = init_integrator(
+                m_nanp, method, u0_np, T(0.05); predictor = HermiteExtrapolation())
+            u_np = copy(u0_np)
+            st_np = step!(u_np, c_np)
+            @test st_np.code == GeometricSolvers.NONFINITE
+            @test u_np == u0_np
+            @test c_np.steps == 0
+            @test c_np.history.count == 0
+            @test_throws r"^step!: reconstructed state contains non-finite entries \(status = NONFINITE\)$" step!(
+                u_np, c_np; throw_on_failure = true)
+            @test u_np == u0_np
+        end
+
+        # ImplicitMidpoint average does not overflow at |u| > floatmax(T) / 2
+        λ_scale = T(-1e-3)
+        m_scale = _ScaleLinearModel(λ_scale)
+        u0_big = T[T(0.75) * floatmax(T)]
+        fab_big = T(10) * eps(u0_big[1])
+        c_big_g = init_integrator(
+            m_scale, ImplicitMidpoint(), u0_big, one(T); f_abstol = fab_big)
+        st_bg = step!(c_big_g)
+        @test st_bg.code == GeometricSolvers.SUCCESS
+        @test all(isfinite, c_big_g.u)
+        @test c_big_g.u != u0_big
+
+        c_big_lu = init_integrator(
+            m_scale, ImplicitMidpoint(), u0_big, one(T);
+            linsolve = GeometricSolvers.LUFactorization(), f_abstol = fab_big)
+        st_blu = step!(c_big_lu)
+        @test st_blu.code == GeometricSolvers.SUCCESS
+        @test all(isfinite, c_big_lu.u)
+        @test c_big_lu.u != u0_big
+
+        if T === Float64
+            c_big_umf = init_integrator(
+                m_scale, ImplicitMidpoint(), u0_big, one(T);
+                linsolve = GeometricSolvers.UMFPACKFactorization(), f_abstol = fab_big)
+            st_bumf = step!(c_big_umf)
+            @test st_bumf.code == GeometricSolvers.SUCCESS
+            @test all(isfinite, c_big_umf.u)
+            @test c_big_umf.u != u0_big
         end
     end
+
+    # Predictor overflow fallback on extreme Float32 states and dt jumps
+    m_rot = _LinearNonSymModel{Float32}(1.0f0, 1.0f0, 0.0f0, 1.0f0, -1.0f0, 0.0f0)
+    u0_h = Float32[1.0f29, 0.0f0]
+    tol_h = 1.0f23
+    dt_s = 1.0f-5
+    for method in (ImplicitMidpoint(), GaussLegendreRK(2))
+        cp = init_integrator(
+            m_rot, method, u0_h, dt_s; predictor = PreviousState(), f_abstol = tol_h)
+        ch = init_integrator(
+            m_rot, method, u0_h, dt_s; predictor = HermiteExtrapolation(), f_abstol = tol_h)
+        up = copy(u0_h)
+        uh = copy(u0_h)
+        for _ in 1:3
+            @test step!(up, cp; dt = dt_s).code == GeometricSolvers.SUCCESS
+            @test step!(uh, ch; dt = dt_s).code == GeometricSolvers.SUCCESS
+        end
+        @test step!(up, cp; dt = 1.0f0).code == GeometricSolvers.SUCCESS
+        @test step!(uh, ch; dt = 1.0f0).code == GeometricSolvers.SUCCESS
+        @test all(isfinite, uh)
+    end
+
+    u0_l = Float32[floatmax(Float32) / 3.0f0, 0.0f0]
+    tol_l = floatmax(Float32) * 1.0f-3
+    clp = init_integrator(
+        m_rot, ImplicitMidpoint(), u0_l, 2.5f0; predictor = PreviousState(), f_abstol = tol_l)
+    cll = init_integrator(
+        m_rot, ImplicitMidpoint(), u0_l, 2.5f0;
+        predictor = LinearExtrapolation(), f_abstol = tol_l)
+    @test integrate!(copy(u0_l), clp, 4).converged === true
+    @test integrate!(copy(u0_l), cll, 4).converged === true
+
+    # Behavioral check of rate_test = false vs rate_test = true on nonlinear step
+    m_rb_rt = _RigidBodyModel(Float64)
+    u0_rt = [0.8, -0.6, 1.1]
+    c_rt_off = init_integrator(
+        m_rb_rt, ImplicitMidpoint(), u0_rt, 1.0;
+        linsolve = GeometricSolvers.LUFactorization(),
+        f_abstol = 1e-14,
+        x_abstol = 1e-4,
+        rate_test = false
+    )
+    c_rt_on = init_integrator(
+        m_rb_rt, ImplicitMidpoint(), u0_rt, 1.0;
+        linsolve = GeometricSolvers.LUFactorization(),
+        f_abstol = 1e-14,
+        x_abstol = 1e-4,
+        rate_test = true
+    )
+    @test c_rt_off.solver.options.rate_test === false
+    @test c_rt_on.solver.options.rate_test === true
+    st_rt_off = step!(copy(u0_rt), c_rt_off)
+    st_rt_on = step!(copy(u0_rt), c_rt_on)
+    @test st_rt_off.code == GeometricSolvers.STALLED
+    @test st_rt_on.code == GeometricSolvers.SUCCESS
+    @test st_rt_on.fnorm > 1e-14
 end
 
 @testset "M3 Decoupled non-MHD model, M4 preconditioner hook, and analytic JVP" begin
@@ -469,6 +750,47 @@ end
             Jv_ad = T[ForwardDiff.partials(F_dual[k], 1) for k in eachindex(F_dual)]
             scale = max(norm(Jv_ana), norm(Jv_ad), one(T))
             @test norm(Jv_ana .- Jv_ad) / scale <= 8 * eps(T)
+
+            # Direct dense and sparse Jacobian verification against ForwardDiff.jacobian
+            J_ad = ForwardDiff.jacobian(step_F_ad, x)
+            J_scale = max(norm(J_ad), one(T))
+
+            copyto!(cache_lu.params.u_prev, u0)
+            cache_lu.params.dt = dt
+            J_dense = zeros(T, s * n, s * n)
+            cache_lu.solver.prob.J(J_dense, x, cache_lu.params)
+            @test norm(J_dense .- J_ad) / J_scale <= 8 * eps(T)
+
+            if T === Float64
+                cache_umf_jac = init_integrator(
+                    m, method, u0, dt; linsolve = GeometricSolvers.UMFPACKFactorization())
+                copyto!(cache_umf_jac.params.u_prev, u0)
+                cache_umf_jac.params.dt = dt
+                J_sparse = copy(cache_umf_jac.solver.prob.jacobian_prototype)
+                cache_umf_jac.solver.prob.J(J_sparse, x, cache_umf_jac.params)
+                @test norm(Matrix(J_sparse) .- J_ad) / J_scale <= 8 * eps(T)
+            end
+
+            # 1-iteration Newton convergence on a non-symmetric linear model at large dt
+            m_lin = _LinearNonSymModel{T}(
+                T(1.3), T(0.7), T(0.4), T(-1.1), T(0.9), T(-0.3))
+            u0_lin = T[T(1.2), T(-0.8)]
+            dt_lin = T(5.0)
+            c_lin_lu = init_integrator(
+                m_lin, method, u0_lin, dt_lin;
+                linsolve = GeometricSolvers.LUFactorization())
+            st_lin_lu = step!(c_lin_lu)
+            @test st_lin_lu.code == GeometricSolvers.SUCCESS
+            @test st_lin_lu.iterations == 1
+            if T === Float64
+                c_lin_umf = init_integrator(
+                    m_lin, method, u0_lin, dt_lin;
+                    linsolve = GeometricSolvers.UMFPACKFactorization())
+                st_lin_umf = step!(c_lin_umf)
+                @test st_lin_umf.code == GeometricSolvers.SUCCESS
+                @test st_lin_umf.iterations == 1
+                @test norm(c_lin_umf.u .- c_lin_lu.u) <= 1e-12
+            end
         end
 
         # M4 preconditioner seam: ImplicitMidpoint exposes p with (model, u_prev, dt)
@@ -613,10 +935,23 @@ end
         Magnetohydrodynamics._push_history!(h_cub, f_quad(t1), dts[2])
         Magnetohydrodynamics._predict_at!(pred_cub, f_quad(t2), h_cub, dts[3], one(T))
         @test norm(pred_cub .- f_quad(t3)) <= tol_poly
-        # Extreme dt jump (overflow guard falls back cleanly to finite prediction)
+        # Extreme dt jump and value overflow fall back cleanly to finite prediction
         h_ext = Magnetohydrodynamics._PredictorHistory(HermiteExtrapolation(), T, 3)
         Magnetohydrodynamics._push_history!(h_ext, f_cub(t0), floatmin(T))
         Magnetohydrodynamics._predict_at!(pred_cub, f_cub(t1), h_ext, floatmax(T), one(T))
+        @test all(isfinite, pred_cub)
+        big_u = T[floatmax(T) / T(2), -floatmax(T) / T(2), zero(T)]
+        big_u1 = T[-floatmax(T) / T(2), floatmax(T) / T(2), zero(T)]
+        h_ovf = Magnetohydrodynamics._PredictorHistory(HermiteExtrapolation(), T, 3)
+        Magnetohydrodynamics._push_history!(h_ovf, big_u1, T(1e-3))
+        Magnetohydrodynamics._predict_at!(pred_cub, big_u, h_ovf, one(T), one(T))
+        @test all(isfinite, pred_cub)
+        @test pred_cub == big_u
+        Magnetohydrodynamics._push_history!(h_ovf, big_u, T(1e-3))
+        Magnetohydrodynamics._predict_at!(pred_cub, big_u1, h_ovf, one(T), one(T))
+        @test all(isfinite, pred_cub)
+        Magnetohydrodynamics._push_history!(h_ovf, big_u1, T(1e-3))
+        Magnetohydrodynamics._predict_at!(pred_cub, big_u, h_ovf, one(T), one(T))
         @test all(isfinite, pred_cub)
         # Step 4 (degree 3): exact for cubic polynomial with variable dt at c = 1 and interior stage
         Magnetohydrodynamics._reset_history!(h_cub)
@@ -651,6 +986,9 @@ end
             @test norm(c_lin.u .- c_prev.u) <= traj_tol
             @test norm(c_herm.u .- c_prev.u) <= traj_tol
             @test r_herm.total_iterations < r_prev.total_iterations
+            if method isa ImplicitMidpoint
+                @test r_lin.total_iterations < r_prev.total_iterations
+            end
         end
     end
 end
