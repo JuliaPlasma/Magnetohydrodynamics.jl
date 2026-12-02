@@ -3,7 +3,7 @@ Structure-preserving magnetohydrodynamics models and solvers.
 """
 module Magnetohydrodynamics
 
-import GeometricBase: invariants
+import GeometricBase: invariants, integrate!, reset!
 import GeometricSolvers
 import HDF5
 import LinearAlgebra
@@ -19,11 +19,17 @@ export AbstractFieldModel, ReducedMHD
 export field_space, layout, state_length, has_gauge
 export mass_apply!, residual!, jvp!, project_constraints!
 export invariants, verify_structure
+export AbstractTimeIntegrator, ImplicitMidpoint, GaussLegendreRK, stages
+export AbstractPredictor, PreviousState, LinearExtrapolation, HermiteExtrapolation
+export IntegratorCache, init_integrator, step!, reset!, integrate!
 
 include("fields/field_space.jl")
 include("fields/multi_field.jl")
 include("fields/bracket.jl")
 include("models/abstract_model.jl")
 include("models/rmhd.jl")
+include("integrators/predictors.jl")
+include("integrators/midpoint.jl")
+include("integrators/gauss_rk.jl")
 
 end

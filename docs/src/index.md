@@ -45,5 +45,23 @@ invariants
 verify_structure
 ```
 
+## Time Integrators and Predictors
+
+```@docs
+AbstractTimeIntegrator
+ImplicitMidpoint
+GaussLegendreRK
+stages
+AbstractPredictor
+PreviousState
+LinearExtrapolation
+HermiteExtrapolation
+IntegratorCache
+init_integrator
+step!
+reset!
+integrate!
+```
+
 ```@index
 ```

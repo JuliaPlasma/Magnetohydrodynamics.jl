@@ -1,0 +1,658 @@
+"""
+    AbstractTimeIntegrator
+
+Abstract supertype for implicit structure-preserving time integrators advancing any
+[`AbstractFieldModel`](@ref) representing ``\\mathbb{M}\\,\\dot{u} = r(u)``.
+
+Concrete subtypes are [`ImplicitMidpoint`](@ref) and [`GaussLegendreRK`](@ref).
+"""
+abstract type AbstractTimeIntegrator end
+
+"""
+    ImplicitMidpoint()
+
+One-stage, second-order, symplectic implicit midpoint time integrator solving
+``\\mathbb{M}(u^{n+1} - u^n) - \\Delta t\\,r\\bigl(\\tfrac{1}{2}(u^n + u^{n+1})\\bigr) = 0``
+followed by [`project_constraints!`](@ref).
+"""
+struct ImplicitMidpoint <: AbstractTimeIntegrator end
+
+"""
+    stages(method::AbstractTimeIntegrator) -> Int
+
+Return the number of implicit nonlinear stages of `method`.
+"""
+stages(::ImplicitMidpoint) = 1
+
+# Step-parameter container passed to GeometricSolvers callbacks. Exposes (model, u_prev, dt)
+# for physics-based preconditioner refresh! hooks.
+mutable struct _MidpointParams{T, M <: AbstractFieldModel}
+    model::M
+    u_prev::Vector{T}
+    dt::T
+    u_mid::Vector{T}
+    diff::Vector{T}
+    res_buf::Vector{T}
+    e_k::Vector{T}
+    col_buf::Vector{T}
+end
+
+"""
+    IntegratorCache
+
+Persistent workspace and nonlinear solver cache returned by [`init_integrator`](@ref) for
+allocation-free stepping via [`step!`](@ref), multi-step integration via [`integrate!`](@ref),
+and deterministic state reset via [`reset!`](@ref).
+"""
+mutable struct IntegratorCache{
+    T,
+    MT <: AbstractTimeIntegrator,
+    M <: AbstractFieldModel,
+    P <: AbstractPredictor,
+    PR,
+    SLV
+}
+    model::M
+    method::MT
+    dt::T
+    n::Int
+    u::Vector{T}
+    trial::Vector{T}
+    next_buf::Vector{T}
+    params::PR
+    solver::SLV
+    history::_PredictorHistory{T, P}
+    steps::Int
+end
+
+Base.eltype(::IntegratorCache{T}) where {T} = T
+Base.eltype(::Type{<:IntegratorCache{T}}) where {T} = T
+
+# ---------------------------------------------------------------------------
+# Argument validation helpers
+# ---------------------------------------------------------------------------
+
+@noinline function _throw_int_offset(fn::String, arg::String)
+    throw(ArgumentError("$fn: $arg must use 1-based indexing"))
+end
+
+@noinline function _throw_int_length(fn::String, arg::String, got::Int, expected::Int)
+    throw(DimensionMismatch("$fn: $arg has length $got, expected $expected"))
+end
+
+@noinline function _throw_int_eltype(fn::String, arg::String, gotT::Type, expectedT::Type)
+    throw(ArgumentError(
+        "$fn: $arg element type $gotT must match integrator element type $expectedT"))
+end
+
+@noinline function _throw_int_dt(fn::String, dt, ::Type{T}) where {T}
+    throw(ArgumentError(
+        "$fn: dt must be a finite positive Real representable in $T (not Bool), got $(repr(dt))"))
+end
+
+@noinline function _throw_int_tol(fn::String, name::String, val, ::Type{T}) where {T}
+    throw(ArgumentError(
+        "$fn: $name must be a finite non-negative Real representable in $T (not Bool), got $(repr(val))"))
+end
+
+@inline function _check_state_vec(
+        fn::String, arg::String, v::AbstractVector, n::Int, ::Type{T}
+) where {T}
+    Base.has_offset_axes(v) && _throw_int_offset(fn, arg)
+    length(v) == n || _throw_int_length(fn, arg, length(v), n)
+    eltype(v) === T || _throw_int_eltype(fn, arg, eltype(v), T)
+    return nothing
+end
+
+@inline function _validate_dt(fn::String, dt, ::Type{T}) where {T}
+    if !(dt isa Real) || dt isa Bool || !isfinite(dt) || dt <= 0
+        _throw_int_dt(fn, dt, T)
+    end
+    dt_T = convert(T, dt)
+    if !isfinite(dt_T) || dt_T <= zero(T)
+        _throw_int_dt(fn, dt, T)
+    end
+    return dt_T
+end
+
+@inline function _validate_nonneg_tol(fn::String, name::String, val, ::Type{T}) where {T}
+    if !(val isa Real) || val isa Bool || !isfinite(val) || val < 0
+        _throw_int_tol(fn, name, val, T)
+    end
+    v = convert(T, val)
+    isfinite(v) || _throw_int_tol(fn, name, val, T)
+    return v
+end
+
+function _default_linsolve()
+    return GeometricSolvers.GMRES(;
+        maxiter = 100,
+        restart = 50,
+        flexible = true,
+        forcing = GeometricSolvers.EisenstatWalkerChoice2()
+    )
+end
+
+# ---------------------------------------------------------------------------
+# Model-agnostic sparse Jacobian pattern probe (UMFPACKFactorization path)
+# ---------------------------------------------------------------------------
+
+function _build_sparse_jacobian_prototype(model::AbstractFieldModel, s::Int)
+    T = eltype(model)
+    n = state_length(model)
+
+    u_p1 = Vector{T}(undef, n)
+    u_p2 = Vector{T}(undef, n)
+    _det_fill!(u_p1, UInt64(0x6d68645f73706172))
+    _det_fill!(u_p2, UInt64(0x73655f6a61633032))
+
+    e_k = zeros(T, n)
+    col_m = Vector{T}(undef, n)
+    col_j1 = Vector{T}(undef, n)
+    col_j2 = Vector{T}(undef, n)
+
+    col_rows = Vector{Vector{Int}}(undef, n)
+    for k in 1:n
+        e_k[k] = one(T)
+        mass_apply!(col_m, model, e_k)
+        jvp!(col_j1, model, u_p1, e_k)
+        jvp!(col_j2, model, u_p2, e_k)
+        e_k[k] = zero(T)
+        rows = Int[]
+        @inbounds for i in 1:n
+            if !iszero(col_m[i]) || !iszero(col_j1[i]) || !iszero(col_j2[i])
+                push!(rows, i)
+            end
+        end
+        col_rows[k] = rows
+    end
+
+    N = s * n
+    colptr = Vector{Int}(undef, N + 1)
+    rowval = Int[]
+    colptr[1] = 1
+    for q in 1:s
+        for k in 1:n
+            gcol = (q - 1) * n + k
+            rows = col_rows[k]
+            for p_stage in 1:s
+                row_offset = (p_stage - 1) * n
+                for i in rows
+                    push!(rowval, row_offset + i)
+                end
+            end
+            colptr[gcol + 1] = length(rowval) + 1
+        end
+    end
+    nzval = ones(T, length(rowval))
+    return SparseArrays.SparseMatrixCSC{T, Int}(N, N, colptr, rowval, nzval)
+end
+
+# ---------------------------------------------------------------------------
+# ImplicitMidpoint residual, JVP, and dense/sparse Jacobian callbacks
+# ---------------------------------------------------------------------------
+
+function _midpoint_residual!(
+        F::AbstractVector{T}, x::AbstractVector{T}, p::_MidpointParams{T}
+) where {T}
+    half = inv(convert(T, 2))
+    u_prev = p.u_prev
+    u_mid = p.u_mid
+    diff = p.diff
+    @inbounds for i in eachindex(u_mid, diff, u_prev, x)
+        ui = u_prev[i]
+        xi = x[i]
+        u_mid[i] = half * (ui + xi)
+        diff[i] = xi - ui
+    end
+    mass_apply!(F, p.model, diff)
+    residual!(p.res_buf, p.model, u_mid)
+    dt = p.dt
+    res_buf = p.res_buf
+    @inbounds for i in eachindex(F, res_buf)
+        F[i] -= dt * res_buf[i]
+    end
+    return F
+end
+
+function _midpoint_jvp!(
+        Jv::AbstractVector{T},
+        x::AbstractVector{T},
+        v::AbstractVector{T},
+        p::_MidpointParams{T}
+) where {T}
+    half = inv(convert(T, 2))
+    u_prev = p.u_prev
+    u_mid = p.u_mid
+    @inbounds for i in eachindex(u_mid, u_prev, x)
+        u_mid[i] = half * (u_prev[i] + x[i])
+    end
+    mass_apply!(Jv, p.model, v)
+    jvp!(p.res_buf, p.model, u_mid, v)
+    c = half * p.dt
+    res_buf = p.res_buf
+    @inbounds for i in eachindex(Jv, res_buf)
+        Jv[i] -= c * res_buf[i]
+    end
+    return Jv
+end
+
+function _midpoint_sparse_jac!(
+        J::SparseArrays.SparseMatrixCSC{T, Int},
+        x::AbstractVector{T},
+        p::_MidpointParams{T}
+) where {T}
+    half = inv(convert(T, 2))
+    u_prev = p.u_prev
+    u_mid = p.u_mid
+    @inbounds for i in eachindex(u_mid, u_prev, x)
+        u_mid[i] = half * (u_prev[i] + x[i])
+    end
+    n = length(u_prev)
+    e_k = p.e_k
+    col_buf = p.col_buf
+    res_buf = p.res_buf
+    c = half * p.dt
+    colptr = J.colptr
+    rowval = J.rowval
+    nzval = J.nzval
+    fill!(e_k, zero(T))
+    for k in 1:n
+        @inbounds e_k[k] = one(T)
+        mass_apply!(col_buf, p.model, e_k)
+        jvp!(res_buf, p.model, u_mid, e_k)
+        @inbounds e_k[k] = zero(T)
+        @inbounds for idx in colptr[k]:(colptr[k + 1] - 1)
+            r = rowval[idx]
+            nzval[idx] = col_buf[r] - c * res_buf[r]
+        end
+    end
+    return J
+end
+
+function _midpoint_dense_jac!(
+        J::AbstractMatrix{T}, x::AbstractVector{T}, p::_MidpointParams{T}
+) where {T}
+    half = inv(convert(T, 2))
+    u_prev = p.u_prev
+    u_mid = p.u_mid
+    @inbounds for i in eachindex(u_mid, u_prev, x)
+        u_mid[i] = half * (u_prev[i] + x[i])
+    end
+    n = length(u_prev)
+    e_k = p.e_k
+    col_buf = p.col_buf
+    res_buf = p.res_buf
+    c = half * p.dt
+    fill!(e_k, zero(T))
+    for k in 1:n
+        @inbounds e_k[k] = one(T)
+        mass_apply!(col_buf, p.model, e_k)
+        jvp!(res_buf, p.model, u_mid, e_k)
+        @inbounds e_k[k] = zero(T)
+        @inbounds for i in 1:n
+            J[i, k] = col_buf[i] - c * res_buf[i]
+        end
+    end
+    return J
+end
+
+# ---------------------------------------------------------------------------
+# init_integrator
+# ---------------------------------------------------------------------------
+
+function _build_solver(
+        model::AbstractFieldModel,
+        ::ImplicitMidpoint,
+        dt_T::T,
+        linsolve,
+        f_abstol_T::T,
+        f_reltol_T::T,
+        x_abstol_T::T,
+        x_reltol_T::T,
+        rate_test::Bool,
+        max_iterations::Int
+) where {T}
+    n = state_length(model)
+    is_mf = GeometricSolvers.matrix_free(linsolve)
+    e_k = is_mf ? Vector{T}() : zeros(T, n)
+    col_buf = is_mf ? Vector{T}() : Vector{T}(undef, n)
+    params = _MidpointParams{T, typeof(model)}(
+        model,
+        zeros(T, n),
+        dt_T,
+        Vector{T}(undef, n),
+        Vector{T}(undef, n),
+        Vector{T}(undef, n),
+        e_k,
+        col_buf
+    )
+    x_init = zeros(T, n)
+    if is_mf
+        prob = GeometricSolvers.NonlinearProblem(_midpoint_residual!)
+        nl_method = GeometricSolvers.Newton(;
+            linsolve = linsolve,
+            jacobian = GeometricSolvers.JVPFunction(_midpoint_jvp!)
+        )
+    elseif linsolve isa GeometricSolvers.UMFPACKFactorization
+        if !(T === Float64 || T === ComplexF64)
+            throw(ArgumentError(
+                "init_integrator: UMFPACKFactorization requires Float64 model precision, got $T"))
+        end
+        J_proto = _build_sparse_jacobian_prototype(model, 1)
+        prob = GeometricSolvers.NonlinearProblem(
+            _midpoint_residual!, _midpoint_sparse_jac!; jacobian_prototype = J_proto)
+        nl_method = GeometricSolvers.Newton(; linsolve = linsolve)
+    else
+        prob = GeometricSolvers.NonlinearProblem(_midpoint_residual!, _midpoint_dense_jac!)
+        nl_method = GeometricSolvers.Newton(; linsolve = linsolve)
+    end
+    solver = GeometricSolvers.init(
+        prob,
+        x_init,
+        nl_method,
+        params;
+        f_abstol = f_abstol_T,
+        f_reltol = f_reltol_T,
+        x_abstol = x_abstol_T,
+        x_reltol = x_reltol_T,
+        rate_test = rate_test,
+        max_iterations = max_iterations
+    )
+    return params, solver, n
+end
+
+"""
+    init_integrator(model::AbstractFieldModel,
+                    method::AbstractTimeIntegrator,
+                    u0::AbstractVector,
+                    dt::Real;
+                    linsolve = GeometricSolvers.GMRES(; maxiter = 100, restart = 50,
+                                                      flexible = true,
+                                                      forcing = GeometricSolvers.EisenstatWalkerChoice2()),
+                    predictor::AbstractPredictor = PreviousState(),
+                    f_abstol = eltype(model) === Float64 ? 1e-13 : 1f-5,
+                    f_reltol = zero(eltype(model)),
+                    x_abstol = zero(eltype(model)),
+                    x_reltol = zero(eltype(model)),
+                    rate_test::Bool = false,
+                    max_iterations::Integer = 50) -> IntegratorCache
+
+Initialize a persistent [`IntegratorCache`](@ref) for advancing `model` with `method` from
+initial state `u0` and default time step `dt`.
+
+Creates one persistent `GeometricSolvers.NonlinearSolver` via `GeometricSolvers.init` and
+preallocates all trial, stage, residual, Jacobian, and predictor buffers. Supports matrix-free
+Krylov solvers (using the model's analytic [`jvp!`](@ref)), sparse
+`GeometricSolvers.UMFPACKFactorization` (`Float64` models), and dense direct solvers such as
+`GeometricSolvers.LUFactorization` (`Float64` and `Float32`).
+"""
+function init_integrator(
+        model::AbstractFieldModel,
+        method::AbstractTimeIntegrator,
+        u0::AbstractVector,
+        dt::Real;
+        linsolve = _default_linsolve(),
+        predictor::AbstractPredictor = PreviousState(),
+        f_abstol = eltype(model) === Float64 ? convert(eltype(model), 1e-13) :
+                   convert(eltype(model), 1.0f-5),
+        f_reltol = zero(eltype(model)),
+        x_abstol = zero(eltype(model)),
+        x_reltol = zero(eltype(model)),
+        rate_test::Bool = false,
+        max_iterations::Integer = 50
+)
+    T = eltype(model)
+    n = state_length(model)
+    _check_state_vec("init_integrator", "u0", u0, n, T)
+    dt_T = _validate_dt("init_integrator", dt, T)
+    f_abstol_T = _validate_nonneg_tol("init_integrator", "f_abstol", f_abstol, T)
+    f_reltol_T = _validate_nonneg_tol("init_integrator", "f_reltol", f_reltol, T)
+    x_abstol_T = _validate_nonneg_tol("init_integrator", "x_abstol", x_abstol, T)
+    x_reltol_T = _validate_nonneg_tol("init_integrator", "x_reltol", x_reltol, T)
+    if max_iterations isa Bool || max_iterations < 1
+        throw(ArgumentError(
+            "init_integrator: max_iterations must be an Integer >= 1 (not Bool), got $(repr(max_iterations))"))
+    end
+
+    params, solver, n_trial = _build_solver(
+        model,
+        method,
+        dt_T,
+        linsolve,
+        f_abstol_T,
+        f_reltol_T,
+        x_abstol_T,
+        x_reltol_T,
+        rate_test,
+        Int(max_iterations)
+    )
+    u_copy = Vector{T}(u0)
+    trial = zeros(T, n_trial)
+    next_buf = zeros(T, n)
+    history = _PredictorHistory(predictor, T, n)
+
+    return IntegratorCache{
+        T,
+        typeof(method),
+        typeof(model),
+        typeof(predictor),
+        typeof(params),
+        typeof(solver)
+    }(
+        model,
+        method,
+        dt_T,
+        n,
+        u_copy,
+        trial,
+        next_buf,
+        params,
+        solver,
+        history,
+        0
+    )
+end
+
+# ---------------------------------------------------------------------------
+# Method-specific trial prediction and state reconstruction hooks
+# ---------------------------------------------------------------------------
+
+@inline function _predict_trial!(
+        cache::IntegratorCache{T, ImplicitMidpoint}, u::AbstractVector{T}, dt_T::T
+) where {T}
+    _predict_at!(cache.trial, u, cache.history, dt_T, one(T))
+    return cache.trial
+end
+
+@inline function _reconstruct_next!(
+        cache::IntegratorCache{T, ImplicitMidpoint}
+) where {T}
+    copyto!(cache.next_buf, cache.trial)
+    return cache.next_buf
+end
+
+# ---------------------------------------------------------------------------
+# step!, reset!, integrate!
+# ---------------------------------------------------------------------------
+
+"""
+    step!(u::AbstractVector, cache::IntegratorCache;
+          dt = cache.dt, throw_on_failure::Bool = false) -> GeometricSolvers.SolverStatus
+    step!(cache::IntegratorCache;
+          dt = cache.dt, throw_on_failure::Bool = false) -> GeometricSolvers.SolverStatus
+
+Advance flat state vector `u` (or `cache.u` in the one-argument form) by one implicit time
+step of size `dt` using the persistent nonlinear solver and predictor in `cache`.
+
+Computes the initial guess into `cache.trial`, solves into `cache.trial` without mutating `u`
+during nonlinear iterations, and updates `u` (applying [`project_constraints!`](@ref)) and
+predictor history only when `status.code == GeometricSolvers.SUCCESS`. If `u` contains a
+non-finite entry, returns `SolverStatus{T}(NONFINITE, ...)` without mutating `u` (or throws
+`ErrorException` when `throw_on_failure = true`).
+"""
+function step!(
+        u::AbstractVector,
+        cache::IntegratorCache{T};
+        dt = cache.dt,
+        throw_on_failure::Bool = false
+) where {T}
+    dt_T = _validate_dt("step!", dt, T)
+    _check_state_vec("step!", "u", u, cache.n, T)
+
+    if !all(isfinite, u)
+        st = GeometricSolvers.SolverStatus{T}(
+            GeometricSolvers.NONFINITE, Int32(0), T(NaN), zero(T), Int32(0), false)
+        if throw_on_failure
+            throw(ErrorException(
+                "step!: input state u contains non-finite entries (status = NONFINITE)"))
+        end
+        return st
+    end
+
+    copyto!(cache.params.u_prev, u)
+    cache.params.dt = dt_T
+    _predict_trial!(cache, u, dt_T)
+
+    _, status = GeometricSolvers.solve!(cache.solver, cache.trial, cache.params)
+
+    if status.code == GeometricSolvers.SUCCESS
+        _reconstruct_next!(cache)
+        project_constraints!(cache.next_buf, cache.model)
+        if !all(isfinite, cache.next_buf)
+            st = GeometricSolvers.SolverStatus{T}(
+                GeometricSolvers.NONFINITE,
+                status.iterations,
+                T(NaN),
+                status.stepnorm,
+                status.step_failures,
+                status.promoted
+            )
+            if throw_on_failure
+                throw(ErrorException(
+                    "step!: reconstructed state contains non-finite entries (status = NONFINITE)"))
+            end
+            return st
+        end
+        copyto!(u, cache.next_buf)
+        _push_history!(cache.history, cache.params.u_prev, dt_T)
+        cache.steps += 1
+        return status
+    end
+
+    if throw_on_failure
+        throw(ErrorException(
+            "step!: nonlinear solver failed to converge " *
+            "(code = $(status.code), iterations = $(status.iterations), fnorm = $(status.fnorm))"))
+    end
+    return status
+end
+
+function step!(
+        cache::IntegratorCache; dt = cache.dt, throw_on_failure::Bool = false
+)
+    return step!(cache.u, cache; dt = dt, throw_on_failure = throw_on_failure)
+end
+
+"""
+    reset!(cache::IntegratorCache, u0::AbstractVector) -> IntegratorCache
+
+Extends `GeometricBase.reset!` for [`IntegratorCache`](@ref). Validates `u0`, clears all
+predictor history, internal scratch buffers, and step counters, and sets `cache.u .= u0` so
+repeated runs on `cache` produce bit-for-bit identical trajectories.
+"""
+function reset!(cache::IntegratorCache{T}, u0::AbstractVector) where {T}
+    _check_state_vec("reset!", "u0", u0, cache.n, T)
+    copyto!(cache.u, u0)
+    fill!(cache.trial, zero(T))
+    fill!(cache.next_buf, zero(T))
+    fill!(cache.params.u_prev, zero(T))
+    cache.params.dt = cache.dt
+    _reset_history!(cache.history)
+    cache.steps = 0
+    return cache
+end
+
+"""
+    integrate!(u::AbstractVector, cache::IntegratorCache, nsteps::Integer;
+               dt = cache.dt, throw_on_failure::Bool = false)
+    integrate!(cache::IntegratorCache, nsteps::Integer;
+               dt = cache.dt, throw_on_failure::Bool = false)
+
+Extends `GeometricBase.integrate!` for [`IntegratorCache`](@ref). Advances `u` (or `cache.u`)
+by `nsteps` implicit time steps of size `dt`, stopping early on solver failure when
+`throw_on_failure == false`.
+
+Returns a `NamedTuple` `(; status, steps, total_iterations, total_jvp_calls, converged)` where
+`total_jvp_calls` accumulates `GeometricSolvers.jvp_calls(cache.solver)` for matrix-free
+solvers and `0` for direct solvers.
+"""
+function integrate!(
+        u::AbstractVector,
+        cache::IntegratorCache{T},
+        nsteps::Integer;
+        dt = cache.dt,
+        throw_on_failure::Bool = false
+) where {T}
+    if nsteps isa Bool || nsteps < 0
+        throw(ArgumentError(
+            "integrate!: nsteps must be a non-negative Integer (not Bool), got $(repr(nsteps))"))
+    end
+    dt_T = _validate_dt("integrate!", dt, T)
+    _check_state_vec("integrate!", "u", u, cache.n, T)
+
+    n_int = Int(nsteps)
+    status = GeometricSolvers.SolverStatus{T}(
+        GeometricSolvers.SUCCESS, Int32(0), zero(T), zero(T), Int32(0), false)
+    if n_int == 0
+        return (;
+            status = status,
+            steps = 0,
+            total_iterations = 0,
+            total_jvp_calls = 0,
+            converged = true
+        )
+    end
+
+    is_mf = GeometricSolvers.matrix_free(cache.solver.method.linsolve)
+    steps = 0
+    total_iterations = 0
+    total_jvp_calls = 0
+
+    for _ in 1:n_int
+        status = step!(u, cache; dt = dt_T, throw_on_failure = throw_on_failure)
+        total_iterations += Int(status.iterations)
+        if is_mf && (status.iterations > 0 || status.f_calls > 0)
+            total_jvp_calls += Int(GeometricSolvers.jvp_calls(cache.solver))
+        end
+        if status.code == GeometricSolvers.SUCCESS
+            steps += 1
+        else
+            return (;
+                status = status,
+                steps = steps,
+                total_iterations = total_iterations,
+                total_jvp_calls = total_jvp_calls,
+                converged = false
+            )
+        end
+    end
+
+    return (;
+        status = status,
+        steps = steps,
+        total_iterations = total_iterations,
+        total_jvp_calls = total_jvp_calls,
+        converged = true
+    )
+end
+
+function integrate!(
+        cache::IntegratorCache,
+        nsteps::Integer;
+        dt = cache.dt,
+        throw_on_failure::Bool = false
+)
+    return integrate!(
+        cache.u, cache, nsteps; dt = dt, throw_on_failure = throw_on_failure)
+end

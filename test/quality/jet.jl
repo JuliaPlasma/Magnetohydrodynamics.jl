@@ -107,3 +107,25 @@ end
         end
     end
 end
+
+@testset "JET report_opt on integrator warm step!" begin
+    for T in (Float64, Float32)
+        B = BSplineBasis(UniformMesh(6, zero(T) .. T(2π)), 2, Periodic()) ⊗
+            BSplineBasis(UniformMesh(6, zero(T) .. T(2π)), 2, Periodic())
+        fs = FieldSpace(B)
+        m = ReducedMHD(fs; de = T(0.2), formulation = :reduced)
+        u0 = zeros(T, state_length(m))
+        dt = T(0.05)
+
+        for method in (ImplicitMidpoint(), GaussLegendreRK(1),
+            GaussLegendreRK(2), GaussLegendreRK(3))
+            for pred in (PreviousState(), LinearExtrapolation(), HermiteExtrapolation())
+                cache = init_integrator(m, method, u0, dt; predictor = pred)
+                r_step = JET.report_opt(
+                    step!, (typeof(u0), typeof(cache));
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_step))
+            end
+        end
+    end
+end

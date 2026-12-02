@@ -11,6 +11,17 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### New Features
 
+- **Structure-preserving time integrators and warm-start predictors.** Added
+  `AbstractTimeIntegrator`, `ImplicitMidpoint`, `GaussLegendreRK` (1-, 2-, and 3-stage
+  symplectic Gauss–Legendre Runge–Kutta methods of orders 2, 4, and 6), `stages`,
+  `AbstractPredictor`, `PreviousState`, `LinearExtrapolation`, `HermiteExtrapolation`,
+  `IntegratorCache`, `init_integrator`, `step!`, and extensions of `GeometricBase.reset!` and
+  `GeometricBase.integrate!` (re-exported as `reset!` and `integrate!`). Integrators depend
+  only on the `AbstractFieldModel` contract, advance via persistent `GeometricSolvers.Newton`
+  caches with matrix-free `GMRES` (`JVPFunction`), sparse `UMFPACKFactorization`, or dense
+  `LUFactorization`, allocate zero bytes per warm step with matrix-free `GMRES` on
+  `Vector{Float64}` and `Vector{Float32}`, and conserve all five discrete `ReducedMHD`
+  invariants to solver tolerance.
 - **Model interface and Ideal/Inertial Reduced MHD (`ReducedMHD`).** Added
   `AbstractFieldModel`, `ReducedMHD`, `field_space`, `layout`, `state_length`, `has_gauge`,
   `mass_apply!`, `residual!`, `jvp!`, `project_constraints!`, `verify_structure`, and an
