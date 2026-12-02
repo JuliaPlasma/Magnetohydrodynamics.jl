@@ -127,6 +127,43 @@ function Magnetohydrodynamics.jvp!(
 end
 Magnetohydrodynamics.project_constraints!(u::AbstractVector, ::_ScaleLinearModel) = u
 
+# 2D nonlinear decay model whose jvp! depends on u, for extreme-magnitude midpoint-average checks.
+struct _NonlinearScaleModel{T} <: AbstractFieldModel
+    λ::T
+    scale::T
+end
+Base.eltype(::_NonlinearScaleModel{T}) where {T} = T
+Magnetohydrodynamics.state_length(::_NonlinearScaleModel) = 2
+function Magnetohydrodynamics.mass_apply!(
+        out::AbstractVector, ::_NonlinearScaleModel, u::AbstractVector)
+    @inbounds (out[1] = u[1]; out[2] = u[2])
+    return out
+end
+function Magnetohydrodynamics.residual!(
+        r::AbstractVector, m::_NonlinearScaleModel{T}, u::AbstractVector) where {T}
+    @inbounds begin
+        u1 = u[1]
+        u2 = u[2]
+        r[1] = m.λ * (u1 + T(0.25) * (u1 / m.scale) * u2)
+        r[2] = m.λ * (u2 - T(0.5) * (u2 / m.scale) * u1)
+    end
+    return r
+end
+function Magnetohydrodynamics.jvp!(
+        Jv::AbstractVector,
+        m::_NonlinearScaleModel{T},
+        u::AbstractVector,
+        v::AbstractVector) where {T}
+    @inbounds begin
+        u1s = u[1] / m.scale
+        u2s = u[2] / m.scale
+        Jv[1] = m.λ * (v[1] * (one(T) + T(0.25) * u2s) + T(0.25) * u1s * v[2])
+        Jv[2] = m.λ * (-T(0.5) * u2s * v[1] + v[2] * (one(T) - T(0.5) * u1s))
+    end
+    return Jv
+end
+Magnetohydrodynamics.project_constraints!(u::AbstractVector, ::_NonlinearScaleModel) = u
+
 # Model whose project_constraints! injects NaN to verify step!'s post-projection nonfinite guard.
 struct _NaNProjectModel{T} <: AbstractFieldModel end
 Base.eltype(::_NaNProjectModel{T}) where {T} = T
@@ -449,11 +486,60 @@ end
                 @test_throws r"^ArgumentError: step!: u must not alias internal cache buffer" step!(
                     cache.params.res_buf, cache)
             else
+                trial_s2 = view(cache.trial, (n + 1):(2n))
+                trial_s2 .= u0
+                @test_throws r"^ArgumentError: step!: u must not alias internal cache buffer trial$" step!(
+                    trial_s2, cache)
+                @test trial_s2 == u0
+                trial_cross = view(cache.trial, 2:(n + 1))
+                trial_cross .= u0
+                @test_throws r"^ArgumentError: step!: u must not alias internal cache buffer trial$" step!(
+                    trial_cross, cache)
+                @test trial_cross == u0
                 @test_throws r"^ArgumentError: step!: u must not alias internal cache buffer" step!(
                     cache.params.stage_res[1], cache)
+                cache.params.stage_res[end] .= u0
+                @test_throws r"^ArgumentError: step!: u must not alias internal cache buffer params\.stage_res$" step!(
+                    cache.params.stage_res[end], cache)
+                @test cache.params.stage_res[end] == u0
             end
             @test_throws r"^ArgumentError: integrate!: u must not alias internal cache buffer" integrate!(
                 cache.params.u_prev, cache, 0)
+
+            # Direct-solver cache buffer aliasing is refused before mutation
+            cache_lu = init_integrator(
+                model, method, u0, T(0.05); linsolve = GeometricSolvers.LUFactorization())
+            cache_lu.params.e_k .= u0
+            @test_throws r"^ArgumentError: step!: u must not alias internal cache buffer params\.e_k$" step!(
+                cache_lu.params.e_k, cache_lu)
+            @test cache_lu.params.e_k == u0
+            @test_throws r"^ArgumentError: integrate!: u must not alias internal cache buffer params\.e_k$" integrate!(
+                cache_lu.params.e_k, cache_lu, 0)
+            @test cache_lu.params.e_k == u0
+            if method isa ImplicitMidpoint
+                cache_lu.params.col_buf .= u0
+                @test_throws r"^ArgumentError: step!: u must not alias internal cache buffer params\.col_buf$" step!(
+                    cache_lu.params.col_buf, cache_lu)
+                @test cache_lu.params.col_buf == u0
+                @test_throws r"^ArgumentError: integrate!: u must not alias internal cache buffer params\.col_buf$" integrate!(
+                    cache_lu.params.col_buf, cache_lu, 0)
+                @test cache_lu.params.col_buf == u0
+            else
+                cache_lu.params.col_m .= u0
+                @test_throws r"^ArgumentError: step!: u must not alias internal cache buffer params\.col_m$" step!(
+                    cache_lu.params.col_m, cache_lu)
+                @test cache_lu.params.col_m == u0
+                @test_throws r"^ArgumentError: integrate!: u must not alias internal cache buffer params\.col_m$" integrate!(
+                    cache_lu.params.col_m, cache_lu, 0)
+                @test cache_lu.params.col_m == u0
+                cache_lu.params.col_jr .= u0
+                @test_throws r"^ArgumentError: step!: u must not alias internal cache buffer params\.col_jr$" step!(
+                    cache_lu.params.col_jr, cache_lu)
+                @test cache_lu.params.col_jr == u0
+                @test_throws r"^ArgumentError: integrate!: u must not alias internal cache buffer params\.col_jr$" integrate!(
+                    cache_lu.params.col_jr, cache_lu, 0)
+                @test cache_lu.params.col_jr == u0
+            end
 
             # Inf in u returns NONFINITE without mutating u or incrementing steps
             u_inf = copy(u0)
@@ -605,6 +691,72 @@ end
             @test st_bumf.code == GeometricSolvers.SUCCESS
             @test all(isfinite, c_big_umf.u)
             @test c_big_umf.u != u0_big
+        end
+
+        # Nonlinear ImplicitMidpoint average does not overflow in residual, JVP, or direct Jacobians
+        scale_nl = T(0.75) * floatmax(T)
+        u0_nl = T[scale_nl, -scale_nl]
+        m_nl = _NonlinearScaleModel(T(-0.05), scale_nl)
+        fab_nl = max(T(10) * eps(scale_nl), T === Float64 ? T(1e-13) : T(1.0f-5))
+
+        c_nl_g = init_integrator(
+            m_nl, ImplicitMidpoint(), u0_nl, one(T); f_abstol = fab_nl)
+        st_nl_g = step!(c_nl_g)
+        @test st_nl_g.code == GeometricSolvers.SUCCESS
+        @test all(isfinite, c_nl_g.u)
+        @test all(isfinite, c_nl_g.params.u_mid)
+        @test c_nl_g.u != u0_nl
+
+        c_nl_lu = init_integrator(
+            m_nl, ImplicitMidpoint(), u0_nl, one(T);
+            linsolve = GeometricSolvers.LUFactorization(), f_abstol = fab_nl)
+        st_nl_lu = step!(c_nl_lu)
+        @test st_nl_lu.code == GeometricSolvers.SUCCESS
+        @test all(isfinite, c_nl_lu.u)
+        @test all(isfinite, c_nl_lu.params.u_mid)
+        @test c_nl_lu.u != u0_nl
+
+        # Direct callback evaluation at x = u0_nl verifies overflow-free u_mid on each path
+        copyto!(c_nl_g.params.u_prev, u0_nl)
+        c_nl_g.params.dt = one(T)
+        fill!(c_nl_g.params.u_mid, zero(T))
+        F_nl = zeros(T, 2)
+        c_nl_g.solver.prob.F(F_nl, u0_nl, c_nl_g.params)
+        @test all(isfinite, F_nl)
+        @test c_nl_g.params.u_mid == u0_nl
+
+        fill!(c_nl_g.params.u_mid, zero(T))
+        Jv_nl = zeros(T, 2)
+        c_nl_g.solver.method.jacobian.jvp!(
+            Jv_nl, u0_nl, T[one(T), T(-1)], c_nl_g.params)
+        @test all(isfinite, Jv_nl)
+        @test c_nl_g.params.u_mid == u0_nl
+
+        copyto!(c_nl_lu.params.u_prev, u0_nl)
+        c_nl_lu.params.dt = one(T)
+        fill!(c_nl_lu.params.u_mid, zero(T))
+        J_dense_nl = zeros(T, 2, 2)
+        c_nl_lu.solver.prob.J(J_dense_nl, u0_nl, c_nl_lu.params)
+        @test all(isfinite, J_dense_nl)
+        @test c_nl_lu.params.u_mid == u0_nl
+
+        if T === Float64
+            c_nl_umf = init_integrator(
+                m_nl, ImplicitMidpoint(), u0_nl, one(T);
+                linsolve = GeometricSolvers.UMFPACKFactorization(), f_abstol = fab_nl)
+            st_nl_umf = step!(c_nl_umf)
+            @test st_nl_umf.code == GeometricSolvers.SUCCESS
+            @test all(isfinite, c_nl_umf.u)
+            @test all(isfinite, c_nl_umf.params.u_mid)
+            @test c_nl_umf.u != u0_nl
+
+            copyto!(c_nl_umf.params.u_prev, u0_nl)
+            c_nl_umf.params.dt = one(T)
+            fill!(c_nl_umf.params.u_mid, zero(T))
+            J_sparse_nl = copy(c_nl_umf.solver.prob.jacobian_prototype)
+            c_nl_umf.solver.prob.J(J_sparse_nl, u0_nl, c_nl_umf.params)
+            @test all(isfinite, J_sparse_nl.nzval)
+            @test c_nl_umf.params.u_mid == u0_nl
         end
     end
 
