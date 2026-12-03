@@ -89,7 +89,7 @@ function project_l2(space::FieldSpace{T}, f) where {T}
     F = if f isa AbstractMatrix
         Base.has_offset_axes(f) && throw(ArgumentError(
             "project_l2: sample matrix must use 1-based indexing"))
-        (eltype(f) <: Real && !(eltype(f) === Bool)) || throw(ArgumentError(
+        (eltype(f) <: Real && eltype(f) !== Bool) || throw(ArgumentError(
             "project_l2: sample matrix must have Real eltype (not Bool), got $(eltype(f))"))
         size(f) == qsz || throw(DimensionMismatch(
             "project_l2: sample matrix has size $(size(f)), expected $qsz"))

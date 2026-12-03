@@ -22,8 +22,6 @@ function _extract_rmhd_fields(model::ReducedMHD{T}, u::AbstractVector) where {T}
     _check_precision_input("plot_fields", "u", u, T)
 
     lay = model.layout
-    space = _scalar_space(model)
-    nx, ny = size(space)
     if model.formulation === :reduced
         ω = Matrix{T}(field_view(u, lay, :omega))
         ψ̄ = Matrix{T}(field_view(u, lay, :psi_bar))
