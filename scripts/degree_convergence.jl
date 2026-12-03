@@ -16,29 +16,44 @@ function parse_convergence_args(args::AbstractVector{<:AbstractString})
     nref = 32
     de = 0.0
 
+    known_flags = ("--runs-dir", "--results-dir", "--tf", "--nsteps", "--nref", "--de")
+
     i = 1
     while i <= length(args)
-        flag = args[i]
-        if flag in ("--runs-dir", "--results-dir", "--tf", "--nsteps", "--nref", "--de")
+        raw = args[i]
+        if occursin('=', raw)
+            flag_sub, val_sub = split(raw, '='; limit = 2)
+            flag = String(flag_sub)
+            val = String(val_sub)
+            flag in known_flags ||
+                throw(ArgumentError("degree_convergence: unknown argument $(repr(raw))"))
+            isempty(val) &&
+                throw(ArgumentError("degree_convergence: empty value for $flag"))
+            i += 1
+        elseif raw in known_flags
+            flag = String(raw)
             i < length(args) ||
                 throw(ArgumentError("degree_convergence: missing value for $flag"))
-            val = args[i + 1]
-            if flag == "--runs-dir"
-                runs_dir = val
-            elseif flag == "--results-dir"
-                results_dir = val
-            elseif flag == "--tf"
-                tf = parse(Float64, val)
-            elseif flag == "--nsteps"
-                nsteps = parse(Int, val)
-            elseif flag == "--nref"
-                nref = parse(Int, val)
-            elseif flag == "--de"
-                de = parse(Float64, val)
-            end
+            val = String(args[i + 1])
+            isempty(val) &&
+                throw(ArgumentError("degree_convergence: empty value for $flag"))
             i += 2
         else
-            throw(ArgumentError("degree_convergence: unknown argument $(repr(flag))"))
+            throw(ArgumentError("degree_convergence: unknown argument $(repr(raw))"))
+        end
+
+        if flag == "--runs-dir"
+            runs_dir = val
+        elseif flag == "--results-dir"
+            results_dir = val
+        elseif flag == "--tf"
+            tf = parse(Float64, val)
+        elseif flag == "--nsteps"
+            nsteps = parse(Int, val)
+        elseif flag == "--nref"
+            nref = parse(Int, val)
+        elseif flag == "--de"
+            de = parse(Float64, val)
         end
     end
 
@@ -178,8 +193,8 @@ function run_degree_convergence(opts)
 
         slope = _log_slope(hs, errs)
         expected = Float64(p + 1)
-        slope >= expected - 0.15 ||
-            error("Spatial convergence order for p=$p was $slope, below $(expected - 0.15)")
+        slope >= expected ||
+            error("Spatial convergence order for p=$p was $slope, below $expected")
         push!(slopes, (; p = p, expected = expected, observed = slope, errs = errs))
     end
 
@@ -249,10 +264,10 @@ function main(args::AbstractVector{<:AbstractString} = ARGS)
     res = run_degree_convergence(opts)
     println("Spatial degree convergence verification PASSED:")
     for s in res.slopes
-        @printf("  p=%d  observed_slope=%.3f  (target >= %.2f)  E(6)=%.3e  E(16)=%.3e\n",
+        @printf("  p=%d  observed_slope=%.3f  (target >= %d)  E(6)=%.3e  E(16)=%.3e\n",
             s.p,
             s.observed,
-            s.expected - 0.15,
+            Int(s.expected),
             s.errs[1],
             s.errs[end])
     end

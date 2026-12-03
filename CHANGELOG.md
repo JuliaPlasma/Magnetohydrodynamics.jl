@@ -13,21 +13,25 @@ so that a compat-only bump can be told apart from an interface change.
 
 - **Quantitative physics verification scripts and complete Documenter manual.** Added
   `scripts/Project.toml` and four reproducible verification and benchmark drivers under
-  `scripts/` accepting `--runs-dir` and `--results-dir` (writing numerical `.csv`/`.h5`
-  artifacts under `--runs-dir` and rendered `CairoMakie` figures and markdown summaries under
-  `--results-dir`): `verify_alfven_dispersion.jl` (verifying linear Alfvén-wave phase speed
-  convergence across B-spline degrees $p \in \{1, 2, 3, 4\}$ improving on the $0.9901$
-  finite-difference reference, plus 2D periodic `ReducedMHD` conservation),
+  `scripts/` accepting `--runs-dir` and `--results-dir` in both `--flag value` and
+  `--flag=value` forms (writing numerical `.csv`/`.h5` artifacts under `--runs-dir` and
+  rendered `CairoMakie` figures and markdown summaries under `--results-dir`):
+  `verify_alfven_dispersion.jl` (verifying linear Alfvén-wave phase speed convergence across
+  B-spline degrees $p \in \{1, 2, 3, 4\}$ via semi-discrete eigenmodes, closed-form diagonal
+  Padé dispersion, and direct 1D implicit-midpoint stepping improving on the $0.9901$
+  finite-difference reference, plus dynamic 2D periodic `ReducedMHD` energy and
+  cross-helicity conservation on a sheared-background Alfvénic perturbation),
   `verify_reconnection_growth.jl` (verifying collisionless tearing-mode growth on the
   $d_e = 0.2$ current sheet with `ChaconPreconditioner` + flexible `GMRES`, `RMHDCheckpoint`
   HDF5 persistence, and invariant conservation), `degree_convergence.jl` (verifying spatial
   $L^2$ convergence order $\ge p + 1$ for $p \in \{1, 2, 3, 4\}$), and
   `benchmark_preconditioner.jl` (benchmarking `ChaconPreconditioner` + flexible `GMRES`
-  against unpreconditioned `GMRES` and `UMFPACKFactorization` across grid resolutions for
-  $d_e \in \{0, 0.2\}$). Expanded `docs/` into a multi-page `Documenter` manual
-  (`index.md`, `manual/rmhd.md`, `library/api.md`) with strict `:doctest`,
-  `:cross_references`, and `:missing_docs` enforcement in `docs/make.jl`, shared
-  `docs/doctestsetup.jl`, and `test/quality/doctests.jl` in the `"doctests"` test group.
+  against unpreconditioned `GMRES` and `UMFPACKFactorization` on `:reduced` and `:coupled`
+  formulations across grid resolutions for $d_e \in \{0, 0.2\}$). Expanded `docs/` into a
+  multi-page `Documenter` manual (`index.md`, `manual/rmhd.md`, `library/api.md`) with
+  strict `:doctest`, `:cross_references`, and `:missing_docs` enforcement in `docs/make.jl`,
+  shared `docs/doctestsetup.jl`, `test/quality/doctests.jl` in the `"doctests"` test group,
+  and updated `README.md`.
 - **Benchmark initial conditions, HDF5 checkpoint/restart I/O, and CairoMakie plotting
   extension.** Added `project_l2`, `project_initial_condition`, and seven named Reduced MHD
   benchmark initial-condition constructors (`orszag_tang`, `alfven_wave`,

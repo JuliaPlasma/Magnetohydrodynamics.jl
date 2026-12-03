@@ -242,17 +242,22 @@ Quantitative physics verification and solver benchmark scripts live in `scripts/
 their own `scripts/Project.toml`:
 
 - `scripts/verify_alfven_dispersion.jl`: verifies linear Alfvén-wave phase speed
-  convergence across spline degrees ``p \in \{1, 2, 3, 4\}`` (improving on the
-  finite-difference reference ``0.9901``) and 2D periodic RMHD conservation.
+  convergence across spline degrees ``p \in \{1, 2, 3, 4\}`` (comparing semi-discrete
+  eigenmodes, closed-form diagonal Padé dispersion, and direct 1D implicit-midpoint time
+  stepping against the finite-difference reference ``0.9901``), and checks 2D periodic
+  `ReducedMHD` energy and cross-helicity conservation on a dynamic Alfvénic perturbation
+  over a sheared periodic background.
 - `scripts/verify_reconnection_growth.jl`: runs the ``d_e = 0.2`` collisionless tearing
   mode, extracts ``\gamma(k, d_e)``, writes an [`RMHDCheckpoint`](@ref), and renders
   growth, invariant, and field diagnostics.
 - `scripts/degree_convergence.jl`: verifies spatial ``L^2`` convergence order
   ``\ge p + 1`` across ``p \in \{1, 2, 3, 4\}``.
 - `scripts/benchmark_preconditioner.jl`: benchmarks [`ChaconPreconditioner`](@ref) with
-  flexible `GMRES` against unpreconditioned `GMRES` and `UMFPACKFactorization` across grid
-  resolutions for ``d_e \in \{0, 0.2\}``.
+  flexible `GMRES` against unpreconditioned `GMRES` and `UMFPACKFactorization` (including
+  both `:reduced` and `:coupled` small-grid comparisons) across grid resolutions for
+  ``d_e \in \{0, 0.2\}``.
 
-Every script accepts `--runs-dir <path>` (default `runs/` in the current working directory)
-for numerical data (`.csv`, `.h5`) and `--results-dir <path>` (default `results/` in the
-current working directory) for rendered figures and markdown reports.
+Every script accepts `--runs-dir <path>` or `--runs-dir=<path>` (default `runs/` in the
+current working directory) for numerical data (`.csv`, `.h5`) and `--results-dir <path>`
+or `--results-dir=<path>` (default `results/` in the current working directory) for
+rendered figures and markdown reports.

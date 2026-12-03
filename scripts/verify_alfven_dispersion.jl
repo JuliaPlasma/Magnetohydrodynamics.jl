@@ -1,5 +1,6 @@
 # Quantitative verification of linear Alfven-wave phase speed convergence with B-spline
-# degree p in {1, 2, 3, 4} and end-to-end 2D ReducedMHD Alfvenic wave verification.
+# degree p in {1, 2, 3, 4} and end-to-end 2D periodic ReducedMHD conservation on a
+# dynamic Alfvenic perturbation over a sheared periodic magnetic background.
 #
 # Reference benchmark: finite-difference variational integrator phase speed c_FD = 0.9901
 # at N = 32, Lx = 2, k = pi, ht = 0.1 (vi_ideal_mhd2d.tex).
@@ -20,30 +21,44 @@ function parse_alfven_args(args::AbstractVector{<:AbstractString})
     lx = 2.0
     ht = 0.1
     periods = 10
+    known_flags = ("--runs-dir", "--results-dir", "--nx", "--lx", "--ht", "--periods")
 
     i = 1
     while i <= length(args)
-        flag = args[i]
-        if flag in ("--runs-dir", "--results-dir", "--nx", "--lx", "--ht", "--periods")
+        raw = args[i]
+        if occursin('=', raw)
+            flag_sub, val_sub = split(raw, '='; limit = 2)
+            flag = String(flag_sub)
+            val = String(val_sub)
+            flag in known_flags ||
+                throw(ArgumentError("verify_alfven_dispersion: unknown argument $(repr(raw))"))
+            isempty(val) &&
+                throw(ArgumentError("verify_alfven_dispersion: empty value for $flag"))
+            i += 1
+        elseif raw in known_flags
+            flag = String(raw)
             i < length(args) ||
                 throw(ArgumentError("verify_alfven_dispersion: missing value for $flag"))
-            val = args[i + 1]
-            if flag == "--runs-dir"
-                runs_dir = val
-            elseif flag == "--results-dir"
-                results_dir = val
-            elseif flag == "--nx"
-                nx = parse(Int, val)
-            elseif flag == "--lx"
-                lx = parse(Float64, val)
-            elseif flag == "--ht"
-                ht = parse(Float64, val)
-            elseif flag == "--periods"
-                periods = parse(Int, val)
-            end
+            val = String(args[i + 1])
+            isempty(val) &&
+                throw(ArgumentError("verify_alfven_dispersion: empty value for $flag"))
             i += 2
         else
-            throw(ArgumentError("verify_alfven_dispersion: unknown argument $(repr(flag))"))
+            throw(ArgumentError("verify_alfven_dispersion: unknown argument $(repr(raw))"))
+        end
+
+        if flag == "--runs-dir"
+            runs_dir = val
+        elseif flag == "--results-dir"
+            results_dir = val
+        elseif flag == "--nx"
+            nx = parse(Int, val)
+        elseif flag == "--lx"
+            lx = parse(Float64, val)
+        elseif flag == "--ht"
+            ht = parse(Float64, val)
+        elseif flag == "--periods"
+            periods = parse(Int, val)
         end
     end
 
@@ -150,31 +165,61 @@ function run_alfven_dispersion(opts)
         c_semi = omega_semi / (k * vA)
         err_semi = abs(1.0 - c_semi)
 
-        c_mid = (2.0 / ht) * atan(0.5 * ht * omega_semi) / (k * vA)
+        # Closed-form diagonal Pade dispersion relations evaluated on omega_semi
+        # (s = 1 midpoint, s = 2 and s = 3 Gauss-Legendre RK) vs direct 1D time stepping.
+        c_mid_pade = (2.0 / ht) * atan(0.5 * ht * omega_semi) / (k * vA)
         z = im * ht * omega_semi
         R2 = (1.0 + z / 2.0 + z^2 / 12.0) / (1.0 - z / 2.0 + z^2 / 12.0)
         R3 = (1.0 + z / 2.0 + z^2 / 10.0 + z^3 / 120.0) /
              (1.0 - z / 2.0 + z^2 / 10.0 - z^3 / 120.0)
-        c_gl2 = angle(R2) / (ht * k * vA)
-        c_gl3 = angle(R3) / (ht * k * vA)
-        c_sim = _simulate_1d_midpoint_phase_speed(M, D, nx, lx, ht, opts.periods)
+        c_gl2_pade = angle(R2) / (ht * k * vA)
+        c_gl3_pade = angle(R3) / (ht * k * vA)
+        c_mid_sim = _simulate_1d_midpoint_phase_speed(M, D, nx, lx, ht, opts.periods)
 
-        # End-to-end 2D periodic ReducedMHD + ImplicitMidpoint verification on alfven_wave.
+        # End-to-end 2D periodic ReducedMHD + ImplicitMidpoint conservation check on a
+        # dynamic Alfvenic perturbation over a sheared periodic magnetic background
+        # (psi = cos(k*y)/k + eps*cos(k*x)/k, phi = eps*cos(k*x)/k, |B0| = 1).
         n2d = min(16, nx)
         B2d = BSplineBasis(UniformMesh(n2d, 0.0 .. lx), p, Periodic()) ⊗
               BSplineBasis(UniformMesh(n2d, 0.0 .. lx), p, Periodic())
         m2d = ReducedMHD(FieldSpace(B2d); de = 0.0, formulation = :reduced)
-        u0 = alfven_wave(m2d; phi0 = 1.0, psi0 = 1.0, kx = k)
+        eps_wave = 0.2
+        u0 = project_initial_condition(
+            m2d,
+            (x, y) -> (eps_wave / k) * cos(k * x),
+            (x, y) -> (1.0 / k) * cos(k * y) + (eps_wave / k) * cos(k * x)
+        )
+        pc2d = ChaconPreconditioner(m2d)
+        ls2d = GMRES(;
+            maxiter = 100,
+            restart = 50,
+            flexible = true,
+            forcing = EisenstatWalkerChoice2(),
+            preconditioner = pc2d
+        )
         cache = init_integrator(
-            m2d, ImplicitMidpoint(), u0, ht; f_abstol = 1e-13, max_iterations = 15
+            m2d,
+            ImplicitMidpoint(),
+            u0,
+            ht;
+            linsolve = ls2d,
+            f_abstol = 1e-13,
+            max_iterations = 15
         )
         res2d = integrate!(cache, 10)
-        res2d.converged || error("2D ReducedMHD Alfven wave failed to converge for p=$p")
+        res2d.converged || error("2D ReducedMHD Alfvenic wave failed to converge for p=$p")
+        du_2d = norm(cache.u .- u0)
+        res2d.total_iterations > 0 ||
+            error("2D ReducedMHD Alfvenic wave executed 0 Newton iterations for p=$p")
+        res2d.total_jvp_calls > 0 ||
+            error("2D ReducedMHD Alfvenic wave executed 0 JVP calls for p=$p")
+        du_2d > 0 ||
+            error("2D ReducedMHD Alfvenic wave did not evolve (||u - u0|| = 0) for p=$p")
         inv0 = invariants(m2d, u0)
         inv1 = invariants(m2d, cache.u)
         dE_rel = abs(inv1.energy - inv0.energy) / abs(inv0.energy)
         dCH_rel = abs(inv1.cross_helicity - inv0.cross_helicity) /
-                  max(1.0, abs(inv0.cross_helicity))
+                  abs(inv0.cross_helicity)
 
         push!(
             rows,
@@ -182,10 +227,12 @@ function run_alfven_dispersion(opts)
                 p = p,
                 c_semi = c_semi,
                 err_semi = err_semi,
-                c_mid = c_mid,
-                c_sim_mid = c_sim,
-                c_gl2 = c_gl2,
-                c_gl3 = c_gl3,
+                c_mid_pade = c_mid_pade,
+                c_mid_sim = c_mid_sim,
+                c_gl2_pade = c_gl2_pade,
+                c_gl3_pade = c_gl3_pade,
+                iters_2d = Int(res2d.total_iterations),
+                du_2d = du_2d,
                 dE_rel_2d = dE_rel,
                 dCH_rel_2d = dCH_rel
             )
@@ -196,12 +243,16 @@ function run_alfven_dispersion(opts)
     for r in rows
         r.c_semi > FD_REFERENCE_PHASE_SPEED ||
             error("p=$(r.p): c_semi=$(r.c_semi) did not improve on FD $FD_REFERENCE_PHASE_SPEED")
-        r.c_mid > FD_REFERENCE_PHASE_SPEED ||
-            error("p=$(r.p): c_mid=$(r.c_mid) did not improve on FD $FD_REFERENCE_PHASE_SPEED")
-        r.c_gl3 > FD_REFERENCE_PHASE_SPEED ||
-            error("p=$(r.p): c_gl3=$(r.c_gl3) did not improve on FD $FD_REFERENCE_PHASE_SPEED")
-        abs(r.c_sim_mid - r.c_mid) < 1e-10 ||
-            error("p=$(r.p): simulated midpoint speed $(r.c_sim_mid) disagrees with analytical $(r.c_mid)")
+        r.c_mid_pade > FD_REFERENCE_PHASE_SPEED ||
+            error("p=$(r.p): c_mid_pade=$(r.c_mid_pade) did not improve on FD $FD_REFERENCE_PHASE_SPEED")
+        r.c_mid_sim > FD_REFERENCE_PHASE_SPEED ||
+            error("p=$(r.p): c_mid_sim=$(r.c_mid_sim) did not improve on FD $FD_REFERENCE_PHASE_SPEED")
+        r.c_gl3_pade > FD_REFERENCE_PHASE_SPEED ||
+            error("p=$(r.p): c_gl3_pade=$(r.c_gl3_pade) did not improve on FD $FD_REFERENCE_PHASE_SPEED")
+        abs(r.c_mid_sim - r.c_mid_pade) < 1e-10 ||
+            error("p=$(r.p): simulated midpoint speed $(r.c_mid_sim) disagrees with Pade $(r.c_mid_pade)")
+        r.iters_2d > 0 && r.du_2d > 0 ||
+            error("p=$(r.p): 2D RMHD state did not evolve (iters=$(r.iters_2d), du=$(r.du_2d))")
         r.dE_rel_2d < 1e-12 ||
             error("p=$(r.p): 2D RMHD relative energy drift $(r.dE_rel_2d) >= 1e-12")
         r.dCH_rel_2d < 1e-12 ||
@@ -219,18 +270,20 @@ function run_alfven_dispersion(opts)
     open(csv_path, "w") do io
         println(
             io,
-            "degree,c_semi,err_semi,c_mid,c_sim_mid,c_gl2,c_gl3,dE_rel_2d,dCH_rel_2d"
+            "degree,c_semi,err_semi,c_mid_pade,c_mid_sim,c_gl2_pade,c_gl3_pade,iters_2d,du_2d,dE_rel_2d,dCH_rel_2d"
         )
         for r in rows
             @printf(io,
-                "%d,%.15f,%.6e,%.12f,%.12f,%.12f,%.15f,%.6e,%.6e\n",
+                "%d,%.15f,%.6e,%.12f,%.12f,%.12f,%.15f,%d,%.6e,%.6e,%.6e\n",
                 r.p,
                 r.c_semi,
                 r.err_semi,
-                r.c_mid,
-                r.c_sim_mid,
-                r.c_gl2,
-                r.c_gl3,
+                r.c_mid_pade,
+                r.c_mid_sim,
+                r.c_gl2_pade,
+                r.c_gl3_pade,
+                r.iters_2d,
+                r.du_2d,
                 r.dE_rel_2d,
                 r.dCH_rel_2d)
         end
@@ -254,8 +307,8 @@ function run_alfven_dispersion(opts)
         label = "FD reference (0.9901)"
     )
     hlines!(ax1, [1.0]; color = :black, linestyle = :dot, label = "Exact (1.0)")
-    scatterlines!(ax1, ps, [r.c_mid for r in rows]; label = "Spline + ImplicitMidpoint")
-    scatterlines!(ax1, ps, [r.c_gl3 for r in rows]; label = "Spline + GaussLegendreRK(3)")
+    scatterlines!(ax1, ps, [r.c_mid_sim for r in rows]; label = "Spline + Midpoint (1D sim)")
+    scatterlines!(ax1, ps, [r.c_gl3_pade for r in rows]; label = "Spline + GLRK(3) (Pade)")
     scatterlines!(ax1, ps, [r.c_semi for r in rows]; label = "Spline semi-discrete")
     axislegend(ax1; position = :rb)
 
@@ -292,25 +345,36 @@ function run_alfven_dispersion(opts)
             ht,
             opts.periods)
         @printf(io,
-            "- Finite-difference reference phase speed: `%.4f` (error `%.4e`)\n\n",
+            "- Finite-difference reference phase speed: `%.4f` (error `%.4e`)\n",
             FD_REFERENCE_PHASE_SPEED,
             abs(1.0 - FD_REFERENCE_PHASE_SPEED))
         println(
             io,
-            "| degree p | c_semi | |1 - c_semi| | c_mid | c_sim_mid | c_gl2 | c_gl3 | 2D dE/E0 |"
+            "- Columns `c_mid_pade`, `c_gl2_pade`, and `c_gl3_pade` evaluate the closed-form diagonal Pade dispersion relations on `omega_semi`; `c_mid_sim` directly time-steps the 1D Galerkin advection system with implicit midpoint."
         )
-        println(io, "|:--|:--|:--|:--|:--|:--|:--|:--|")
+        println(
+            io,
+            "- 2D conservation columns evolve a dynamic Alfvenic perturbation on a periodic sheared magnetic background (`psi = cos(k*y)/k + 0.2*cos(k*x)/k`, `phi = 0.2*cos(k*x)/k`) for 10 `ImplicitMidpoint` steps.\n"
+        )
+        println(
+            io,
+            "| degree p | c_semi | err_semi | c_mid_pade | c_mid_sim | c_gl2_pade | c_gl3_pade | 2D iters | 2D du | 2D dE/E0 | 2D dCH/CH0 |"
+        )
+        println(io, "|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|")
         for r in rows
             @printf(io,
-                "| %d | %.12f | %.3e | %.8f | %.8f | %.10f | %.12f | %.2e |\n",
+                "| %d | %.12f | %.3e | %.8f | %.8f | %.10f | %.12f | %d | %.2e | %.2e | %.2e |\n",
                 r.p,
                 r.c_semi,
                 r.err_semi,
-                r.c_mid,
-                r.c_sim_mid,
-                r.c_gl2,
-                r.c_gl3,
-                r.dE_rel_2d)
+                r.c_mid_pade,
+                r.c_mid_sim,
+                r.c_gl2_pade,
+                r.c_gl3_pade,
+                r.iters_2d,
+                r.du_2d,
+                r.dE_rel_2d,
+                r.dCH_rel_2d)
         end
     end
 
@@ -322,12 +386,14 @@ function main(args::AbstractVector{<:AbstractString} = ARGS)
     res = run_alfven_dispersion(opts)
     println("Alfven dispersion verification PASSED:")
     for r in res.rows
-        @printf("  p=%d  c_semi=%.12f (err=%.3e)  c_mid=%.8f  c_gl3=%.12f  2D_dE=%.2e\n",
+        @printf("  p=%d  c_semi=%.12f (err=%.3e)  c_mid_sim=%.8f  c_gl3_pade=%.12f  2D_iters=%d  2D_du=%.2e  2D_dE=%.2e\n",
             r.p,
             r.c_semi,
             r.err_semi,
-            r.c_mid,
-            r.c_gl3,
+            r.c_mid_sim,
+            r.c_gl3_pade,
+            r.iters_2d,
+            r.du_2d,
             r.dE_rel_2d)
     end
     println("  data:   ", res.csv_path)

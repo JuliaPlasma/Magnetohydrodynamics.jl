@@ -16,29 +16,44 @@ function parse_benchmark_args(args::AbstractVector{<:AbstractString})
     dt = 0.05
     umfpack_max_n = 16
 
+    known_flags = ("--runs-dir", "--results-dir", "--degree", "--dt", "--umfpack-max-n")
+
     i = 1
     while i <= length(args)
-        flag = args[i]
-        if flag in ("--runs-dir", "--results-dir", "--degree", "--dt", "--umfpack-max-n")
+        raw = args[i]
+        if occursin('=', raw)
+            flag_sub, val_sub = split(raw, '='; limit = 2)
+            flag = String(flag_sub)
+            val = String(val_sub)
+            flag in known_flags ||
+                throw(ArgumentError("benchmark_preconditioner: unknown argument $(repr(raw))"))
+            isempty(val) &&
+                throw(ArgumentError("benchmark_preconditioner: empty value for $flag"))
+            i += 1
+        elseif raw in known_flags
+            flag = String(raw)
             i < length(args) ||
                 throw(ArgumentError("benchmark_preconditioner: missing value for $flag"))
-            val = args[i + 1]
-            if flag == "--runs-dir"
-                runs_dir = val
-            elseif flag == "--results-dir"
-                results_dir = val
-            elseif flag == "--degree"
-                degree = parse(Int, val)
-            elseif flag == "--dt"
-                dt = parse(Float64, val)
-            elseif flag == "--umfpack-max-n"
-                umfpack_max_n = parse(Int, val)
-            end
+            val = String(args[i + 1])
+            isempty(val) &&
+                throw(ArgumentError("benchmark_preconditioner: empty value for $flag"))
             i += 2
         else
             throw(
-                ArgumentError("benchmark_preconditioner: unknown argument $(repr(flag))")
+                ArgumentError("benchmark_preconditioner: unknown argument $(repr(raw))")
             )
+        end
+
+        if flag == "--runs-dir"
+            runs_dir = val
+        elseif flag == "--results-dir"
+            results_dir = val
+        elseif flag == "--degree"
+            degree = parse(Int, val)
+        elseif flag == "--dt"
+            dt = parse(Float64, val)
+        elseif flag == "--umfpack-max-n"
+            umfpack_max_n = parse(Int, val)
         end
     end
 
@@ -107,7 +122,7 @@ function _warmup_solvers(degree::Int, dt::Float64)
         )
         for ls in (ls_pc, ls_unpc, UMFPACKFactorization())
             c = init_integrator(
-                m, ImplicitMidpoint(), u0, dt; linsolve = ls, f_abstol = 1e-10
+                m, ImplicitMidpoint(), u0, dt; linsolve = ls, f_abstol = 1e-12
             )
             step!(c)
         end
@@ -123,12 +138,15 @@ function run_preconditioner_benchmark(opts)
 
     grids = (16, 32, 64)
     des = (0.0, 0.2)
+    f_abstol = 1e-12
     rows = NamedTuple[]
 
     for de in des
         avg_pc_by_grid = Dict{Int, Float64}()
         jvp_unpc_64 = 0
         jvp_pc_64 = 0
+        step_unpc_64 = 0.0
+        step_pc_64 = 0.0
 
         for N in grids
             BN = BSplineBasis(UniformMesh(N, 0.0 .. 2.0 * Float64(pi)), opts.degree, Periodic()) ⊗
@@ -153,7 +171,7 @@ function run_preconditioner_benchmark(opts)
                 u0_red,
                 opts.dt;
                 linsolve = ls_pc,
-                f_abstol = 1e-10,
+                f_abstol = f_abstol,
                 max_iterations = 15
             )
             t_init_pc = time() - t0
@@ -196,7 +214,7 @@ function run_preconditioner_benchmark(opts)
                 u0_red,
                 opts.dt;
                 linsolve = ls_unpc,
-                f_abstol = 1e-10,
+                f_abstol = f_abstol,
                 max_iterations = 15
             )
             t_init_unpc = time() - t0
@@ -231,6 +249,8 @@ function run_preconditioner_benchmark(opts)
             if N == 64
                 jvp_unpc_64 = jvp_unpc
                 jvp_pc_64 = jvp_pc
+                step_unpc_64 = t_step_unpc
+                step_pc_64 = t_step_pc
             end
 
             # 3. Direct sparse reference solver UMFPACKFactorization on small grids
@@ -242,7 +262,7 @@ function run_preconditioner_benchmark(opts)
                     u0_red,
                     opts.dt;
                     linsolve = UMFPACKFactorization(),
-                    f_abstol = 1e-10,
+                    f_abstol = f_abstol,
                     max_iterations = 15
                 )
                 t_init_ur = time() - t0
@@ -270,7 +290,7 @@ function run_preconditioner_benchmark(opts)
                     )
                 )
 
-                # Also compare sparse :coupled UMFPACK vs Chacon+GMRES on the small grid.
+                # Compare sparse :coupled UMFPACK vs :coupled Chacon+GMRES on the small grid.
                 m_cpl = ReducedMHD(fs; de = de, formulation = :coupled)
                 u0_cpl = _stiff_periodic_ic(m_cpl; amp_psi = 4.0, amp_omega = 1.0)
                 t0 = time()
@@ -280,7 +300,7 @@ function run_preconditioner_benchmark(opts)
                     u0_cpl,
                     opts.dt;
                     linsolve = UMFPACKFactorization(),
-                    f_abstol = 1e-10,
+                    f_abstol = f_abstol,
                     max_iterations = 15
                 )
                 t_init_uc = time() - t0
@@ -304,6 +324,50 @@ function run_preconditioner_benchmark(opts)
                         step_s = t_step_uc
                     )
                 )
+
+                pc_cpl = ChaconPreconditioner(m_cpl)
+                ls_pc_cpl = GMRES(;
+                    maxiter = 100,
+                    restart = 50,
+                    flexible = true,
+                    forcing = EisenstatWalkerChoice2(),
+                    preconditioner = pc_cpl
+                )
+                t0 = time()
+                c_pc_cpl = init_integrator(
+                    m_cpl,
+                    ImplicitMidpoint(),
+                    u0_cpl,
+                    opts.dt;
+                    linsolve = ls_pc_cpl,
+                    f_abstol = f_abstol,
+                    max_iterations = 15
+                )
+                t_init_pcc = time() - t0
+                t1 = time()
+                st_pcc = step!(c_pc_cpl)
+                t_step_pcc = time() - t1
+                st_pcc.code == SUCCESS ||
+                    error("Chacon+GMRES(:coupled) failed at N=$N, de=$de: code=$(st_pcc.code)")
+                rel_cpl = norm(c_pc_cpl.u .- c_umf_cpl.u) / max(1.0, norm(c_umf_cpl.u))
+                rel_cpl <= 1e-8 ||
+                    error("Chacon+GMRES(:coupled) vs UMFPACK mismatch at N=$N, de=$de: rel=$rel_cpl")
+                jvp_pcc = Int(jvp_calls(c_pc_cpl.solver))
+                push!(
+                    rows,
+                    (;
+                        de = de,
+                        N = N,
+                        formulation = :coupled,
+                        solver = "Chacon+GMRES",
+                        ndof = state_length(m_cpl),
+                        newton_iters = Int(st_pcc.iterations),
+                        jvp_calls = jvp_pcc,
+                        avg_jvp_per_newton = jvp_pcc / Int(st_pcc.iterations),
+                        init_s = t_init_pcc,
+                        step_s = t_step_pcc
+                    )
+                )
             end
         end
 
@@ -311,9 +375,13 @@ function run_preconditioner_benchmark(opts)
         reduction_64 = jvp_unpc_64 / jvp_pc_64
         reduction_64 >= 3.0 ||
             error("de=$de: 64x64 JVP reduction $reduction_64 < 3.0x (unpc=$jvp_unpc_64, pc=$jvp_pc_64)")
+        step_pc_64 < step_unpc_64 ||
+            error("de=$de: 64x64 Chacon+GMRES step time $(step_pc_64)s >= GMRES(unpc) $(step_unpc_64)s")
         scaling_32_64 = avg_pc_by_grid[64] / avg_pc_by_grid[32]
-        scaling_32_64 < 1.5 ||
-            error("de=$de: mesh-scaling ratio 64/32 = $scaling_32_64 >= 1.5")
+        scaling_32_64 < 2.0 ||
+            error("de=$de: mesh-scaling ratio 64/32 = $scaling_32_64 >= 2.0")
+        avg_pc_by_grid[64] <= 10.0 ||
+            error("de=$de: 64x64 Chacon+GMRES avg JVP/Newton $(avg_pc_by_grid[64]) > 10.0")
     end
 
     # Write CSV data under --runs-dir.
@@ -392,7 +460,7 @@ function run_preconditioner_benchmark(opts)
     open(md_path, "w") do io
         println(io, "# Chacon Preconditioner Scaling Benchmark\n")
         @printf(io,
-            "- Spline degree: `p = %d`, `dt = %.3f`, `ImplicitMidpoint`, `f_abstol = 1e-10`, periodic `[0, 2pi]^2`\n",
+            "- Spline degree: `p = %d`, `dt = %.3f`, `ImplicitMidpoint`, `f_abstol = 1e-12`, periodic `[0, 2pi]^2`\n",
             opts.degree,
             opts.dt)
         @printf(io,

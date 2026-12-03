@@ -25,59 +25,74 @@ function parse_reconnection_args(args::AbstractVector{<:AbstractString})
     fit_tmin = 12.0
     fit_tmax = 22.0
 
+    known_flags = (
+        "--runs-dir",
+        "--results-dir",
+        "--nx",
+        "--ny",
+        "--degree",
+        "--de",
+        "--psi0",
+        "--phi0",
+        "--nfourier",
+        "--dt",
+        "--nt",
+        "--fit-tmin",
+        "--fit-tmax"
+    )
+
     i = 1
     while i <= length(args)
-        flag = args[i]
-        if flag in (
-            "--runs-dir",
-            "--results-dir",
-            "--nx",
-            "--ny",
-            "--degree",
-            "--de",
-            "--psi0",
-            "--phi0",
-            "--nfourier",
-            "--dt",
-            "--nt",
-            "--fit-tmin",
-            "--fit-tmax"
-        )
+        raw = args[i]
+        if occursin('=', raw)
+            flag_sub, val_sub = split(raw, '='; limit = 2)
+            flag = String(flag_sub)
+            val = String(val_sub)
+            flag in known_flags ||
+                throw(ArgumentError("verify_reconnection_growth: unknown argument $(repr(raw))"))
+            isempty(val) &&
+                throw(ArgumentError("verify_reconnection_growth: empty value for $flag"))
+            i += 1
+        elseif raw in known_flags
+            flag = String(raw)
             i < length(args) ||
                 throw(ArgumentError("verify_reconnection_growth: missing value for $flag"))
-            val = args[i + 1]
-            if flag == "--runs-dir"
-                runs_dir = val
-            elseif flag == "--results-dir"
-                results_dir = val
-            elseif flag == "--nx"
-                nx = parse(Int, val)
-            elseif flag == "--ny"
-                ny = parse(Int, val)
-            elseif flag == "--degree"
-                degree = parse(Int, val)
-            elseif flag == "--de"
-                de = parse(Float64, val)
-            elseif flag == "--psi0"
-                psi0 = parse(Float64, val)
-            elseif flag == "--phi0"
-                phi0 = parse(Float64, val)
-            elseif flag == "--nfourier"
-                nfourier = parse(Int, val)
-            elseif flag == "--dt"
-                dt = parse(Float64, val)
-            elseif flag == "--nt"
-                nt = parse(Int, val)
-            elseif flag == "--fit-tmin"
-                fit_tmin = parse(Float64, val)
-            elseif flag == "--fit-tmax"
-                fit_tmax = parse(Float64, val)
-            end
+            val = String(args[i + 1])
+            isempty(val) &&
+                throw(ArgumentError("verify_reconnection_growth: empty value for $flag"))
             i += 2
         else
             throw(
-                ArgumentError("verify_reconnection_growth: unknown argument $(repr(flag))")
+                ArgumentError("verify_reconnection_growth: unknown argument $(repr(raw))")
             )
+        end
+
+        if flag == "--runs-dir"
+            runs_dir = val
+        elseif flag == "--results-dir"
+            results_dir = val
+        elseif flag == "--nx"
+            nx = parse(Int, val)
+        elseif flag == "--ny"
+            ny = parse(Int, val)
+        elseif flag == "--degree"
+            degree = parse(Int, val)
+        elseif flag == "--de"
+            de = parse(Float64, val)
+        elseif flag == "--psi0"
+            psi0 = parse(Float64, val)
+        elseif flag == "--phi0"
+            phi0 = parse(Float64, val)
+        elseif flag == "--nfourier"
+            nfourier = parse(Int, val)
+        elseif flag == "--dt"
+            dt = parse(Float64, val)
+        elseif flag == "--nt"
+            nt = parse(Int, val)
+        elseif flag == "--fit-tmin"
+            fit_tmin = parse(Float64, val)
+        elseif flag == "--fit-tmax"
+            fit_tmax = parse(Float64, val)
         end
     end
 
