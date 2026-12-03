@@ -17,3 +17,7 @@ if "core" in GROUPS
     @safetestset "HDF5 Checkpoint I/O" include("io.jl")
     @safetestset "Diagnostic Plotting and CairoMakie Extension" include("plots.jl")
 end
+
+if "doctests" in GROUPS
+    @safetestset "Doctests" include("quality/doctests.jl")
+end

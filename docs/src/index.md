@@ -2,104 +2,41 @@
 CurrentModule = Magnetohydrodynamics
 ```
 
-# Magnetohydrodynamics
+# Magnetohydrodynamics.jl
 
-Documentation for Magnetohydrodynamics.jl.
+`Magnetohydrodynamics.jl` implements structure-preserving B-spline Galerkin models,
+symplectic time integrators, physics-based preconditioners, benchmark initial conditions,
+HDF5 checkpoint/restart I/O, and diagnostic plotting for two-dimensional Ideal and Inertial
+Reduced Magnetohydrodynamics (RMHD).
 
-```@docs
-Magnetohydrodynamics
-```
+## Architecture
 
-## Field Spaces and Brackets
+The package is organized into four decoupled layers:
 
-```@docs
-FieldSpace
-MultiFieldSpace
-FieldLayout
-dynamical_fields
-algebraic_fields
-field_view
-CyclicBracket
-RawBracket
-bracket!
-bracket
-bracket_jvp!
-bracket_jvp
-trilinear_form
-```
+1. **Field spaces and brackets:** [`FieldSpace`](@ref), [`MultiFieldSpace`](@ref),
+   [`FieldLayout`](@ref), and the totally antisymmetric matrix-free [`CyclicBracket`](@ref)
+   (with non-conservative [`RawBracket`](@ref) as a must-fail control) built on
+   `SimpleSplines.TensorProductBasis`.
+2. **Models and dissipation:** [`AbstractFieldModel`](@ref), [`ReducedMHD`](@ref) in both
+   reduced 2-field ``(\omega, \bar{\psi})`` and coupled 4-field
+   ``(\omega, \psi, \phi, j)`` formulations for arbitrary electron skin depth ``d_e \ge 0``,
+   optional Casimir-preserving [`DoubleBracketDissipation`](@ref), discrete
+   [`invariants`](@ref), and pre-flight [`verify_structure`](@ref).
+3. **Time integrators and predictors:** [`ImplicitMidpoint`](@ref),
+   [`GaussLegendreRK`](@ref) (``s \in \{1, 2, 3\}``), and warm-start predictors
+   ([`PreviousState`](@ref), [`LinearExtrapolation`](@ref), [`HermiteExtrapolation`](@ref))
+   advancing through persistent `GeometricSolvers.Newton` caches via [`init_integrator`](@ref),
+   [`step!`](@ref), [`integrate!`](@ref), and [`reset!`](@ref).
+4. **Preconditioners, benchmarks, I/O, and plotting:** [`ChaconPreconditioner`](@ref) for
+   mesh-independent flexible `GMRES` convergence, seven canonical RMHD benchmarks
+   ([`orszag_tang`](@ref), [`alfven_wave`](@ref), [`island_coalescence`](@ref),
+   [`current_sheet`](@ref), [`collisionless_reconnection`](@ref), [`lamb_dipole`](@ref),
+   [`loop_advection`](@ref)), self-contained [`RMHDCheckpoint`](@ref) HDF5 serialization via
+   [`h5save`](@ref)/[`h5load`](@ref), and weak-dependency `CairoMakie` diagnostic plots
+   ([`plot_fields`](@ref), [`plot_invariants`](@ref), [`plot_reconnection_growth`](@ref)).
 
-## Reduced MHD Models
+## Documentation Guide
 
-```@docs
-AbstractFieldModel
-AbstractDissipation
-DoubleBracketDissipation
-ReducedMHD
-field_space
-layout
-state_length
-has_gauge
-mass_apply!
-residual!
-jvp!
-project_constraints!
-invariants
-verify_structure
-```
-
-## Time Integrators and Predictors
-
-```@docs
-AbstractTimeIntegrator
-ImplicitMidpoint
-GaussLegendreRK
-stages
-AbstractPredictor
-PreviousState
-LinearExtrapolation
-HermiteExtrapolation
-IntegratorCache
-init_integrator
-step!
-reset!
-integrate!
-```
-
-## Preconditioners
-
-```@docs
-ChaconPreconditioner
-```
-
-## Benchmark Problems
-
-```@docs
-project_l2
-project_initial_condition
-orszag_tang
-alfven_wave
-island_coalescence
-current_sheet
-collisionless_reconnection
-lamb_dipole
-loop_advection
-```
-
-## HDF5 Checkpoint I/O
-
-```@docs
-RMHDCheckpoint
-h5save
-h5load
-```
-
-## Diagnostic Plotting
-
-```@docs
-plot_fields
-plot_invariants
-plot_reconnection_growth
-```
-
-```@index
-```
+- Read the [Reduced MHD](@ref rmhd-manual) manual for equations, formulations, solver
+  configuration, benchmark problems, HDF5 checkpointing, plotting, and verification scripts.
+- Browse the [API Reference](@ref api-reference) for every exported type and function.

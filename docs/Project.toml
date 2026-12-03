@@ -1,10 +1,12 @@
 [deps]
 Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+GeometricSolvers = "3a2b8526-dde5-4630-ad43-3d2dcd69f118"
 Magnetohydrodynamics = "46872ee0-085b-4af5-b239-ea556baf5cff"
+SimpleSplines = "ac480f6c-9a94-4d53-a283-9db69f109154"
 
-# Relative, so that it resolves in a clone as well as here. `Pkg.develop` writes an absolute
-# machine-local path in its place — do not let it.
+# Relative package source and pinned unregistered GeometricSolvers matching root Project.toml.
 [sources]
+GeometricSolvers = {url = "https://github.com/JuliaGNI/GeometricSolvers.jl", rev = "c8317f85b088d945aed129b4c5b933516350d8b3"}
 Magnetohydrodynamics = {path = ".."}
 
 [compat]

@@ -1,14 +1,16 @@
 using Documenter
 using Magnetohydrodynamics
 
-DocMeta.setdocmeta!(
-    Magnetohydrodynamics, :DocTestSetup, :(using Magnetohydrodynamics); recursive = true)
+include(joinpath(@__DIR__, "doctestsetup.jl"))
 
 makedocs(;
     modules = [Magnetohydrodynamics],
     authors = "Michael Kraus",
     repo = Remotes.GitHub("JuliaPlasma", "Magnetohydrodynamics.jl"),
     sitename = "Magnetohydrodynamics.jl",
+    doctest = true,
+    checkdocs = :all,
+    warnonly = false,
     format = Documenter.HTML(;
         prettyurls = get(ENV, "CI", "false") == "true",
         canonical = "https://JuliaPlasma.github.io/Magnetohydrodynamics.jl",
@@ -16,7 +18,13 @@ makedocs(;
         assets = String[]
     ),
     pages = [
-        "Home" => "index.md"
+        "Home" => "index.md",
+        "Manual" => [
+            "Reduced MHD" => "manual/rmhd.md"
+        ],
+        "Library" => [
+            "API Reference" => "library/api.md"
+        ]
     ]
 )
 
