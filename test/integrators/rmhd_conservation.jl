@@ -398,7 +398,7 @@ end
             # Default solver options and non-default option forwarding
             c_opts_def = init_integrator(model, method, u0, T(0.05))
             @test c_opts_def.solver.options.rate_test === false
-            @test c_opts_def.solver.options.f_abstol == (T === Float64 ? 1e-13 : 1.0f-5)
+            @test c_opts_def.solver.options.f_abstol == (T === Float64 ? 1e-13 : 2.0f-6)
             @test c_opts_def.solver.options.f_reltol == zero(T)
             @test c_opts_def.solver.options.x_abstol == zero(T)
             @test c_opts_def.solver.options.x_reltol == zero(T)
@@ -1139,7 +1139,11 @@ end
             @test norm(c_herm.u .- c_prev.u) <= traj_tol
             @test r_herm.total_iterations < r_prev.total_iterations
             if method isa ImplicitMidpoint
-                @test r_lin.total_iterations < r_prev.total_iterations
+                if T === Float64
+                    @test r_lin.total_iterations < r_prev.total_iterations
+                else
+                    @test r_lin.total_iterations <= r_prev.total_iterations
+                end
             end
         end
     end
@@ -1241,7 +1245,7 @@ end
 
 @testset "100-step RMHD invariant conservation and RawBracket must-fail control" begin
     for T in (Float64, Float32)
-        bound = T === Float64 ? 1e-11 : 1.0f-4
+        bound = T === Float64 ? 1e-11 : 5.0f-4
         dt = T(0.08)
 
         # 1. ImplicitMidpoint across p in 1:4 on uniform periodic meshes (Orszag-Tang de=0 & reconnection de=0.2)

@@ -436,7 +436,7 @@ end
                                                       flexible = true,
                                                       forcing = GeometricSolvers.EisenstatWalkerChoice2()),
                     predictor::AbstractPredictor = PreviousState(),
-                    f_abstol = eltype(model) === Float64 ? 1e-13 : 1f-5,
+                    f_abstol = eltype(model) === Float64 ? 1e-13 : 2f-6,
                     f_reltol = zero(eltype(model)),
                     x_abstol = zero(eltype(model)),
                     x_reltol = zero(eltype(model)),
@@ -460,7 +460,7 @@ function init_integrator(
         linsolve = _default_linsolve(),
         predictor::AbstractPredictor = PreviousState(),
         f_abstol = eltype(model) === Float64 ? convert(eltype(model), 1e-13) :
-                   convert(eltype(model), 1.0f-5),
+                   convert(eltype(model), 2.0f-6),
         f_reltol = zero(eltype(model)),
         x_abstol = zero(eltype(model)),
         x_reltol = zero(eltype(model)),
