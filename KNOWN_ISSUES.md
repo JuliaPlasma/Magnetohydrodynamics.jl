@@ -87,17 +87,6 @@
 - **kind:** found late
 - **found:** 2026-12-02 (`DoubleBracketDissipation` precision guard clause)
 
-### K8 · `test/models/double_bracket.jl` exceeds the 60 s `core` per-file test runtime target
-
-- **location:** `test/models/double_bracket.jl:432-1085`
-- **evidence:** Registered in `core` at `test/runtests.jl:12`, `test/models/double_bracket.jl`
-  runs in `257.23 s` (`4m 17.1s`) after warmup (`3m 43.9s` during a full suite run), exceeding
-  the 60 s `core` per-file target alongside pre-existing `test/models/rmhd.jl` (`3m 16.8s`) and
-  `test/quality/jet.jl` (`1m 36.5s`). Sharing `ReducedMHD` fixtures across testsets or splitting
-  slow grids into a `"slow"` group with `test/ci-groups.toml` reduces the `core` runtime.
-- **kind:** found late
-- **found:** 2026-12-02 (`DoubleBracketDissipation` test-suite clause)
-
 ### K9 · `_verify_jvp` produces `NaN` on cubic models when `h / 2` underflows to zero at subnormal state magnitude
 
 - **location:** `src/models/abstract_model.jl:191-196`
@@ -109,14 +98,3 @@
   central difference avoids the `0 / 0`.
 - **kind:** found late
 - **found:** 2026-12-02 (`DoubleBracketDissipation` `verify_structure` clause)
-
-### K10 · `test/io.jl` exceeds the 60 s `core` per-file test runtime target
-
-- **location:** `test/io.jl:1-569`
-- **evidence:** Registered in `core` at `test/runtests.jl:17`, `test/io.jl` runs in `154.7 s`
-  (`2m 34.7s`) cold (compilation included; `1m 04.2s` in `"Split-run checkpoint-restart
-  equivalence (<= 16 * eps(T))"` across `Float64` and `Float32`), exceeding the 60 s `core`
-  per-file runtime target. Moving slow split-run integration cases into a `"slow"` group with
-  `test/ci-groups.toml` reduces the `core` runtime.
-- **kind:** found late
-- **found:** 2026-12-03 (HDF5 checkpoint/restart I/O clause)

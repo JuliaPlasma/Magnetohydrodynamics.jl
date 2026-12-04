@@ -6,7 +6,6 @@ if "core" in GROUPS
     @safetestset "FieldSpace and MultiFieldSpace" include("fields/field_space.jl")
     @safetestset "CyclicBracket and RawBracket" include("fields/bracket.jl")
     @safetestset "Benchmark Problems" include("problems/benchmarks.jl")
-    @safetestset "Integrator Convergence" include("integrators/convergence.jl")
 end
 
 if "quality" in GROUPS
@@ -27,6 +26,7 @@ end
 
 if "integrators" in GROUPS
     @safetestset "RMHD Conservation" include("integrators/rmhd_conservation.jl")
+    @safetestset "Integrator Convergence" include("integrators/convergence.jl")
     @safetestset "ChaconPreconditioner" include("solvers/chacon_preconditioner.jl")
 end
 
