@@ -11,6 +11,8 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **Dependency compatibility.** Tightened `[compat]` in `Project.toml` and `scripts/Project.toml`
+  to `SimpleSplines = "0.6"` (for `DeRhamComplex`) and `PoissonSolvers = "0.9.1"`.
 - **CI test groups and dependency compatibility.** Added `test/ci-groups.toml` splitting the test
   suite into five CI groups (`core`, `quality` with `once = ["quality"]`, `rmhd`, `slow`, and
   `integrators`) and moved the slow model, I/O, quality, and integrator test files out of `core`
@@ -19,6 +21,20 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### New Features
 
+- **2D Ideal Incompressible MHD in primitive differential forms (`IdealMHD`,
+  `IdealMHDPreconditioner`, `reconstruct_potential`, and benchmarks).** Added `IdealMHD`
+  implementing `AbstractFieldModel` on `SimpleSplines.DeRhamComplex(V0; form = :curl)` for
+  periodic and homogeneous Dirichlet 2D spline complexes in `Float64` and `Float32`, with
+  shared-quadrature weak trilinear forms, zero-allocation `mass_apply!`, `residual!`, `jvp!`,
+  and `project_constraints!`, weak magnetic potential reconstruction (`reconstruct_potential`),
+  extended `GeometricBase.invariants` and `verify_structure`, and exact discrete conservation of
+  energy, cross helicity, weak divergence, and periodic magnetic fluxes under `ImplicitMidpoint`
+  and `GaussLegendreRK`. Added `IdealMHDPreconditioner` combining exact `KroneckerMass` and
+  `PoissonSolvers.PoissonSolverSpline` pressure-Schur solves with zero-allocation
+  `apply_preconditioner!` on uniform periodic and homogeneous Dirichlet meshes for flexible
+  `GMRES`, together with four benchmark initial-condition constructors
+  (`alfven_wave_ideal_mhd`, `orszag_tang_ideal_mhd`, `loop_advection_ideal_mhd`, and
+  `current_sheet_ideal_mhd`).
 - **Quantitative physics verification scripts and complete Documenter manual.** Added
   `scripts/Project.toml` and four reproducible verification and benchmark drivers under
   `scripts/` accepting `--runs-dir` and `--results-dir` in both `--flag value` and

@@ -28,13 +28,14 @@ bracket_jvp
 trilinear_form
 ```
 
-## Reduced MHD Models and Dissipation
+## Models and Dissipation
 
 ```@docs
 AbstractFieldModel
 AbstractDissipation
 DoubleBracketDissipation
 ReducedMHD
+IdealMHD
 field_space
 layout
 state_length
@@ -43,6 +44,7 @@ mass_apply!
 residual!
 jvp!
 project_constraints!
+reconstruct_potential
 invariants
 verify_structure
 ```
@@ -69,6 +71,7 @@ integrate!
 
 ```@docs
 ChaconPreconditioner
+IdealMHDPreconditioner
 ```
 
 ## Benchmark Problems
@@ -83,6 +86,10 @@ current_sheet
 collisionless_reconnection
 lamb_dipole
 loop_advection
+alfven_wave_ideal_mhd
+orszag_tang_ideal_mhd
+loop_advection_ideal_mhd
+current_sheet_ideal_mhd
 ```
 
 ## HDF5 Checkpoint I/O

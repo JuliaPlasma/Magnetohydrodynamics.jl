@@ -22,6 +22,7 @@ end
 
 if "slow" in GROUPS
     @safetestset "DoubleBracketDissipation" include("models/double_bracket.jl")
+    @safetestset "IdealMHD" include("models/ideal_mhd.jl")
 end
 
 if "integrators" in GROUPS
