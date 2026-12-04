@@ -136,8 +136,8 @@ end
     @test norm(c_mp.u .- c_g1.u) <= 1e-12
 
     # Float32 temporal convergence (order 2s for ImplicitMidpoint and GaussLegendreRK(1:3)).
-    # Compute the reference in Float64 on the identical Float32-widened domain so 30-step
-    # Float32 roundoff (~1e-6) does not contaminate the 6th-order GLRK(3) error norm.
+    # Compute the reference in Float64 on the identical Float32-widened domain so Float32
+    # reference roundoff (~1e-6) does not contaminate the 6th-order GLRK(3) error norm.
     B32 = BSplineBasis(UniformMesh(6, 0.0f0 .. Float32(2π)), 2, Periodic()) ⊗
           BSplineBasis(UniformMesh(6, 0.0f0 .. Float32(2π)), 2, Periodic())
     fs32 = FieldSpace(B32)
