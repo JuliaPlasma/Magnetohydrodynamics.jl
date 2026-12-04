@@ -208,9 +208,9 @@ end
 
 function _MismatchedQuadIdeal(inner::IdealMHD{T}) where {T}
     dr = inner.complex
-    q1x_c = SimpleSplines.TensorProductQuadrature(dr.V1[1]; nq = (2, 2), dmax = 1)
-    q1y_c = SimpleSplines.TensorProductQuadrature(dr.V1[2]; nq = (2, 2), dmax = 1)
-    q2_c = SimpleSplines.TensorProductQuadrature(dr.V2; nq = (2, 2), dmax = 1)
+    q1x_c = SimpleSplines.TensorProductQuadrature(dr.V1[1]; nq = (1, 1), dmax = 1)
+    q1y_c = SimpleSplines.TensorProductQuadrature(dr.V1[2]; nq = (1, 1), dmax = 1)
+    q2_c = SimpleSplines.TensorProductQuadrature(dr.V2; nq = (1, 1), dmax = 1)
     qxm, qyb = SimpleSplines.quadratures(q1x_c)
     qxb, qym = SimpleSplines.quadratures(q1y_c)
     qx2, qy2 = SimpleSplines.quadratures(q2_c)
@@ -405,19 +405,21 @@ end
         short = zeros(T, n - 1)
         long = zeros(T, n + 1)
         out .= sentinel
-        @test_throws DimensionMismatch mass_apply!(short, m, u)
-        @test_throws DimensionMismatch mass_apply!(out, m, long)
+        @test_throws r"^DimensionMismatch: mass_apply!: out has length" mass_apply!(short, m, u)
+        @test_throws r"^DimensionMismatch: mass_apply!: u has length" mass_apply!(out, m, long)
         @test out == sentinel
-        @test_throws DimensionMismatch residual!(short, m, u)
-        @test_throws DimensionMismatch residual!(out, m, long)
+        @test_throws r"^DimensionMismatch: residual!: r has length" residual!(short, m, u)
+        @test_throws r"^DimensionMismatch: residual!: u has length" residual!(out, m, long)
         @test out == sentinel
-        @test_throws DimensionMismatch jvp!(short, m, u, v)
-        @test_throws DimensionMismatch jvp!(out, m, long, v)
-        @test_throws DimensionMismatch jvp!(out, m, u, short)
+        @test_throws r"^DimensionMismatch: jvp!: Jv has length" jvp!(short, m, u, v)
+        @test_throws r"^DimensionMismatch: jvp!: u has length" jvp!(out, m, long, v)
+        @test_throws r"^DimensionMismatch: jvp!: v has length" jvp!(out, m, u, short)
         @test out == sentinel
-        @test_throws DimensionMismatch project_constraints!(short, m)
-        @test_throws DimensionMismatch invariants(m, long)
-        @test_throws DimensionMismatch reconstruct_potential(m, short)
+        @test_throws r"^DimensionMismatch: project_constraints!: u has length" project_constraints!(
+            short, m)
+        @test_throws r"^DimensionMismatch: invariants: u has length" invariants(m, long)
+        @test_throws r"^DimensionMismatch: reconstruct_potential: u has length" reconstruct_potential(
+            m, short)
 
         # Offset vectors (ArgumentError)
         u_off = _IdealOffsetVec(copy(u))
@@ -565,7 +567,9 @@ end
                 BSplineBasis(UniformMesh(N, zero(T) .. T(2π)), 2, Periodic()) ⊗
                 BSplineBasis(UniformMesh(N, zero(T) .. T(2π)), 2, Periodic()),
                 BSplineBasis(UniformMesh(N, zero(T) .. one(T)), 2, Dirichlet()) ⊗
-                BSplineBasis(UniformMesh(N, zero(T) .. one(T)), 2, Dirichlet())
+                BSplineBasis(UniformMesh(N, zero(T) .. one(T)), 2, Dirichlet()),
+                BSplineBasis(GradedMesh(N, zero(T) .. one(T)), 2, Dirichlet()) ⊗
+                BSplineBasis(GradedMesh(N, zero(T) .. one(T)), 2, Dirichlet())
             )
                 m = IdealMHD(V0)
                 n = state_length(m)
@@ -616,7 +620,7 @@ end
             res_bad_jvp = verify_structure(_CorruptedIdealJVP(m), u)
             @test res_bad_jvp.passed === false
             @test res_bad_jvp.jvp_error > T(0.1)
-            @test_throws AssertionError verify_structure(
+            @test_throws r"^AssertionError: verify_structure failed" verify_structure(
                 _CorruptedIdealJVP(m), u; throw_on_failure = true
             )
 
@@ -624,14 +628,32 @@ end
             res_bad_lor = verify_structure(_FlippedLorentzIdeal(m), u)
             @test res_bad_lor.passed === false
             @test res_bad_lor.invariant_errors.energy > T(1e-3)
-            @test_throws AssertionError verify_structure(
+            @test_throws r"^AssertionError: verify_structure failed" verify_structure(
                 _FlippedLorentzIdeal(m), u; throw_on_failure = true
             )
 
-            # Nonzero periodic pressure mean fails elliptic gauge check
+            # Non-divergence-free B with nonzero P: pressure work subtraction preserves cross-helicity check
+            u_nondiv_b = copy(u)
+            lay_m = layout(m)
+            uf_nb = view(u_nondiv_b, 1:length(lay_m))
+            randn!(rng, field_view(uf_nb, lay_m, :bx))
+            randn!(rng, field_view(uf_nb, lay_m, :by))
+            randn!(rng, field_view(uf_nb, lay_m, :p))
+            project_constraints!(u_nondiv_b, m)
+            res_nb = verify_structure(m, u_nondiv_b)
+            @test res_nb.passed === true
+            @test res_nb.invariant_errors.cross_helicity <= T(128) * eps(T)
+
+            # Periodic pressure gauge: projected constant P0 passes, unprojected constant P fails
             if has_gauge(m)
+                u_const_p = copy(u)
+                fill!(field_view(view(u_const_p, 1:length(lay_m)), lay_m, :p), T(0.1))
+                project_constraints!(u_const_p, m)
+                res_const_p = verify_structure(m, u_const_p)
+                @test res_const_p.passed === true
+                @test res_const_p.elliptic_error <= T(128) * eps(T)
+
                 u_bad_p = copy(u)
-                lay_m = layout(m)
                 field_view(view(u_bad_p, 1:length(lay_m)), lay_m, :p) .+= one(T)
                 res_bad_p = verify_structure(m, u_bad_p)
                 @test res_bad_p.passed === false
@@ -750,7 +772,7 @@ end
         f_abstol = T === Float64 ? 1e-13 : 2.0f-6
         dt = T(0.02)
 
-        # 100 steps of ImplicitMidpoint across p in 1:4 on periodic (uniform & graded) and Dirichlet
+        # 100 steps of ImplicitMidpoint across p in 1:4 on periodic & Dirichlet (uniform & graded)
         for p in 1:4
             mesh_cases = (
                 BSplineBasis(UniformMesh(5, zero(T) .. T(2π)), p, Periodic()) ⊗
@@ -758,13 +780,16 @@ end
                 BSplineBasis(GradedMesh(5, zero(T) .. T(2π)), p, Periodic()) ⊗
                 BSplineBasis(GradedMesh(5, zero(T) .. T(2π)), p, Periodic()),
                 BSplineBasis(UniformMesh(5, zero(T) .. T(2.0)), p, Dirichlet()) ⊗
-                BSplineBasis(UniformMesh(5, zero(T) .. T(2.0)), p, Dirichlet())
+                BSplineBasis(UniformMesh(5, zero(T) .. T(2.0)), p, Dirichlet()),
+                BSplineBasis(GradedMesh(5, zero(T) .. T(2.0)), p, Dirichlet()) ⊗
+                BSplineBasis(GradedMesh(5, zero(T) .. T(2.0)), p, Dirichlet())
             )
             for V0 in mesh_cases
                 m = IdealMHD(V0)
                 u0 = _random_divfree_state(m, rng; guide_bx = T(0.6), guide_by = T(-0.4))
-                # Normalize initial state to O(1) amplitude for clean O(1) CFL
-                u0 .*= T(0.5) / max(norm(u0), one(T))
+                # Normalize initial state to O(1) physical energy so f_abstol is uniform across meshes
+                e_init = invariants(m, u0).energy
+                u0 .*= sqrt(T(0.25) / e_init)
                 project_constraints!(u0, m)
                 i0 = invariants(m, u0)
 
@@ -798,34 +823,48 @@ end
             end
         end
 
-        # Verify GaussLegendreRK(2) conservation on periodic and Dirichlet meshes
-        for V0 in (
-            BSplineBasis(UniformMesh(5, zero(T) .. T(2π)), 2, Periodic()) ⊗
-            BSplineBasis(UniformMesh(5, zero(T) .. T(2π)), 2, Periodic()),
-            BSplineBasis(UniformMesh(5, zero(T) .. T(2.0)), 2, Dirichlet()) ⊗
-            BSplineBasis(UniformMesh(5, zero(T) .. T(2.0)), 2, Dirichlet())
-        )
-            m = IdealMHD(V0)
-            u0 = _random_divfree_state(m, rng; guide_bx = T(0.5), guide_by = T(-0.3))
-            u0 .*= T(0.4) / max(norm(u0), one(T))
-            project_constraints!(u0, m)
-            i0 = invariants(m, u0)
-
-            linsolve = T === Float64 ? GeometricSolvers.UMFPACKFactorization() :
-                       GeometricSolvers.LUFactorization()
-            u = copy(u0)
-            cache = init_integrator(
-                m, GaussLegendreRK(2), u, dt; linsolve = linsolve, f_abstol = f_abstol
+        # Verify GaussLegendreRK(2) conservation across p in 1:4 on uniform & graded periodic & Dirichlet
+        for p in 1:4
+            np = max(4, p + 1)
+            for V0 in (
+                BSplineBasis(UniformMesh(np, zero(T) .. T(2π)), p, Periodic()) ⊗
+                BSplineBasis(UniformMesh(np, zero(T) .. T(2π)), p, Periodic()),
+                BSplineBasis(GradedMesh(np, zero(T) .. T(2π)), p, Periodic()) ⊗
+                BSplineBasis(GradedMesh(np, zero(T) .. T(2π)), p, Periodic()),
+                BSplineBasis(UniformMesh(4, zero(T) .. T(2.0)), p, Dirichlet()) ⊗
+                BSplineBasis(UniformMesh(4, zero(T) .. T(2.0)), p, Dirichlet()),
+                BSplineBasis(GradedMesh(4, zero(T) .. T(2.0)), p, Dirichlet()) ⊗
+                BSplineBasis(GradedMesh(4, zero(T) .. T(2.0)), p, Dirichlet())
             )
-            res = integrate!(u, cache, 25)
-            @test res.converged === true
-            @test norm(u .- u0) > T(1e-4) * norm(u0)
-            i1 = invariants(m, u)
-            @test abs(i1.energy - i0.energy) / abs(i0.energy) <= bound
-            @test abs(i1.cross_helicity - i0.cross_helicity) /
-                  max(abs(i0.cross_helicity), i0.energy) <= bound
-            @test i1.div_v_norm <= bound
-            @test i1.div_b_norm <= bound
+                m = IdealMHD(V0)
+                u0 = _random_divfree_state(m, rng; guide_bx = T(0.5), guide_by = T(-0.3))
+                e_init = invariants(m, u0).energy
+                u0 .*= sqrt(T(0.25) / e_init)
+                project_constraints!(u0, m)
+                i0 = invariants(m, u0)
+
+                linsolve = T === Float64 ? GeometricSolvers.UMFPACKFactorization() :
+                           GeometricSolvers.LUFactorization()
+                u = copy(u0)
+                cache = init_integrator(
+                    m, GaussLegendreRK(2), u, dt; linsolve = linsolve, f_abstol = f_abstol
+                )
+                res = integrate!(u, cache, 50)
+                @test res.converged === true
+                @test norm(u .- u0) > T(1e-4) * norm(u0)
+                i1 = invariants(m, u)
+                @test abs(i1.energy - i0.energy) / abs(i0.energy) <= bound
+                @test abs(i1.cross_helicity - i0.cross_helicity) /
+                      max(abs(i0.cross_helicity), i0.energy) <= bound
+                @test i1.div_v_norm <= bound
+                @test i1.div_b_norm <= bound
+                if has_gauge(m)
+                    fx_denom = max(abs(i0.magnetic_flux_x), one(T))
+                    fy_denom = max(abs(i0.magnetic_flux_y), one(T))
+                    @test abs(i1.magnetic_flux_x - i0.magnetic_flux_x) / fx_denom <= bound
+                    @test abs(i1.magnetic_flux_y - i0.magnetic_flux_y) / fy_denom <= bound
+                end
+            end
         end
 
         # Quadrature-mismatch must-fail control: breaks energy conservation by > 1e4x passing bound
@@ -833,7 +872,7 @@ end
                   BSplineBasis(UniformMesh(5, zero(T) .. one(T)), 3, Periodic())
         m_good = IdealMHD(V0_ctrl)
         m_bad = _MismatchedQuadIdeal(m_good)
-        u0_c = _random_divfree_state(m_good, rng)
+        u0_c = orszag_tang_ideal_mhd(m_good)
         u0_c .*= T(1.5) / max(norm(u0_c), one(T))
         project_constraints!(u0_c, m_good)
         i0_c = invariants(m_good, u0_c)
@@ -850,27 +889,23 @@ end
             ),
             f_abstol = f_abstol
         )
-        res_good = integrate!(u_good, cache_good, 20)
+        res_good = integrate!(u_good, cache_good, 150)
         @test res_good.converged === true
         i1_good = invariants(m_good, u_good)
         @test abs(i1_good.energy - i0_c.energy) / abs(i0_c.energy) <= bound
 
-        # Mismatched quadrature breaks energy conservation dramatically
+        # Mismatched quadrature breaks energy conservation dramatically in both precisions
         u_bad = copy(u0_c)
         cache_bad = init_integrator(
             m_bad, ImplicitMidpoint(), u_bad, T(0.02);
             linsolve = GeometricSolvers.LUFactorization(),
             f_abstol = f_abstol
         )
-        res_bad = integrate!(u_bad, cache_bad, 20)
+        res_bad = integrate!(u_bad, cache_bad, 150)
         @test res_bad.converged === true
         i1_bad = invariants(m_good, u_bad)
         bad_drift = abs(i1_bad.energy - i0_c.energy) / abs(i0_c.energy)
-        if T === Float64
-            @test bad_drift > 1e4 * bound
-        else
-            @test bad_drift > T(10) * bound
-        end
+        @test bad_drift > 1e4 * bound
     end
 end
 
@@ -903,7 +938,8 @@ end
             pc, u, T(NaN))
         @test_throws r"^ArgumentError: refresh!: c must be a finite positive Real" GeometricSolvers.refresh!(
             pc, u, true)
-        @test_throws DimensionMismatch GeometricSolvers.refresh!(pc, zeros(T, n - 1), T(0.1))
+        @test_throws r"^DimensionMismatch: refresh!: u has length" GeometricSolvers.refresh!(
+            pc, zeros(T, n - 1), T(0.1))
         @test_throws r"^ArgumentError: refresh!: u must use 1-based indexing" GeometricSolvers.refresh!(
             pc, _IdealOffsetVec(u), T(0.1))
         @test_throws r"^ArgumentError: refresh!: p must expose model, u_prev, and dt" GeometricSolvers.refresh!(
@@ -915,6 +951,22 @@ end
         for bad_dt in (zero(T), -T(0.1), T(NaN), true)
             @test_throws r"^ArgumentError: refresh!: dt must yield" GeometricSolvers.refresh!(
                 pc, nothing, u, r, (; model = m_per, u_prev = u, dt = bad_dt)
+            )
+        end
+        # Cross-precision underflow/overflow after convert(T, c) and dt / 2 underflow
+        @test_throws r"^ArgumentError: refresh!: dt must yield" GeometricSolvers.refresh!(
+            pc, nothing, u, r, (; model = m_per, u_prev = u, dt = nextfloat(zero(T)))
+        )
+        if T === Float32
+            @test_throws r"^ArgumentError: refresh!: c must be a finite positive Real" GeometricSolvers.refresh!(
+                pc, u, 1e-46)
+            @test_throws r"^ArgumentError: refresh!: c must be a finite positive Real" GeometricSolvers.refresh!(
+                pc, u, 1e40)
+            @test_throws r"^ArgumentError: refresh!: dt must yield" GeometricSolvers.refresh!(
+                pc, nothing, u, r, (; model = m_per, u_prev = u, dt = 1e-46)
+            )
+            @test_throws r"^ArgumentError: refresh!: dt must yield" GeometricSolvers.refresh!(
+                pc, nothing, u, r, (; model = m_per, u_prev = u, dt = 1e40)
             )
         end
 
@@ -933,11 +985,10 @@ end
         @test all(isnan, z_zero)
 
         # Vector guards on apply_preconditioner!
-        @test_throws DimensionMismatch GeometricSolvers.apply_preconditioner!(
-            zeros(T, n -
-                     1), pc, r)
-        @test_throws DimensionMismatch GeometricSolvers.apply_preconditioner!(z, pc, zeros(T, n +
-                                                                                              1))
+        @test_throws r"^DimensionMismatch: apply_preconditioner!: z has length" GeometricSolvers.apply_preconditioner!(
+            zeros(T, n - 1), pc, r)
+        @test_throws r"^DimensionMismatch: apply_preconditioner!: r has length" GeometricSolvers.apply_preconditioner!(
+            z, pc, zeros(T, n + 1))
         @test_throws r"^ArgumentError: apply_preconditioner!: z must use 1-based indexing" GeometricSolvers.apply_preconditioner!(
             _IdealOffsetVec(z), pc, r)
         @test_throws r"^ArgumentError: apply_preconditioner!: r must use 1-based indexing" GeometricSolvers.apply_preconditioner!(
@@ -976,11 +1027,35 @@ end
             @test norm(A_lin * z_e .- r_e) / norm(r_e) <= T(256) * eps(T)
         end
 
-        # 0-byte allocation check on uniform periodic and Dirichlet (Vector{T} and SubArray view)
+        # Constant-mode pre-solve deflation on graded periodic mesh with large Lagrange multiplier
+        V0_gp = BSplineBasis(GradedMesh(6, zero(T) .. T(2π)), 2, Periodic()) ⊗
+                BSplineBasis(GradedMesh(5, zero(T) .. T(2π)), 2, Periodic())
+        m_gp = IdealMHD(V0_gp)
+        pc_gp = IdealMHDPreconditioner(m_gp)
+        ngp = state_length(m_gp)
+        c_gp = T(0.1)
+        GeometricSolvers.refresh!(pc_gp, zeros(T, ngp), c_gp)
+        z_true = randn(MersenneTwister(42), T, ngp)
+        z_true[end] = T === Float64 ? 1e4 : 1.0f3
+        m_col = Vector{T}(undef, ngp)
+        j_col = Vector{T}(undef, ngp)
+        mass_apply!(m_col, m_gp, z_true)
+        jvp!(j_col, m_gp, zeros(T, ngp), z_true)
+        r_gp = m_col .- c_gp .* j_col
+        z_gp = Vector{T}(undef, ngp)
+        GeometricSolvers.apply_preconditioner!(z_gp, pc_gp, r_gp)
+        lay_gp = layout(m_gp)
+        zp_got = field_view(view(z_gp, 1:length(lay_gp)), lay_gp, :p)
+        zp_true = field_view(view(z_true, 1:length(lay_gp)), lay_gp, :p)
+        @test norm(zp_got .- zp_true) / norm(zp_true) <= (T === Float64 ? 4e-11 : 2.0f-3)
+
+        # 0-byte allocation check on uniform periodic and Dirichlet (uniform & graded)
         for V0_a in (
             V0_per,
             BSplineBasis(UniformMesh(6, zero(T) .. one(T)), 2, Dirichlet()) ⊗
-            BSplineBasis(UniformMesh(5, zero(T) .. one(T)), 2, Dirichlet())
+            BSplineBasis(UniformMesh(5, zero(T) .. one(T)), 2, Dirichlet()),
+            BSplineBasis(GradedMesh(6, zero(T) .. one(T)), 2, Dirichlet()) ⊗
+            BSplineBasis(GradedMesh(5, zero(T) .. one(T)), 2, Dirichlet())
         )
             m_a = IdealMHD(V0_a)
             pc_a = IdealMHDPreconditioner(m_a)
@@ -1095,6 +1170,11 @@ end
             project_constraints!(u_chk, m)
             @test norm(u_chk .- u0) <= T(16) * eps(T) * max(norm(u0), one(T))
 
+            # verify_structure passes directly on every projected benchmark initial condition
+            vs_res = verify_structure(m, u0)
+            @test vs_res.passed === true
+            @test vs_res.elliptic_error <= T(128) * eps(T)
+
             # Advance 5 steps under ImplicitMidpoint with IdealMHDPreconditioner
             pc = IdealMHDPreconditioner(m)
             u = copy(u0)
@@ -1115,6 +1195,145 @@ end
             @test i1.div_b_norm <= bound
         end
 
+        # verify_structure on graded periodic benchmarks as well
+        for (m_g, u_g) in (
+            (
+            IdealMHD(BSplineBasis(GradedMesh(8, zero(T) .. T(2)), 2, Periodic()) ⊗
+                     BSplineBasis(GradedMesh(8, zero(T) .. T(2)), 2, Periodic())),
+            alfven_wave_ideal_mhd
+        ),
+            (
+            IdealMHD(BSplineBasis(GradedMesh(8, zero(T) .. T(2π)), 2, Periodic()) ⊗
+                     BSplineBasis(GradedMesh(8, zero(T) .. T(2π)), 2, Periodic())),
+            orszag_tang_ideal_mhd
+        ),
+            (
+            IdealMHD(BSplineBasis(GradedMesh(8, -one(T) .. one(T)), 2, Periodic()) ⊗
+                     BSplineBasis(GradedMesh(8, -one(T) .. one(T)), 2, Periodic())),
+            loop_advection_ideal_mhd
+        ),
+            (
+            IdealMHD(BSplineBasis(GradedMesh(8, zero(T) .. T(2)), 2, Periodic()) ⊗
+                     BSplineBasis(GradedMesh(8, zero(T) .. T(2)), 2, Periodic())),
+            current_sheet_ideal_mhd
+        )
+        )
+            @test verify_structure(m_g, u_g(m_g)).passed === true
+        end
+
+        # Direct weak divergence projection check on non-solenoidal V and B
+        u_nondiv = Magnetohydrodynamics._assemble_ideal_state(
+            m_2pi,
+            (x, y) -> cos(x) * cos(y),
+            (x, y) -> sin(x) * cos(y),
+            (x, y) -> sin(x) * sin(y),
+            (x, y) -> cos(x) * sin(y),
+            (x, y) -> T(0.1)
+        )
+        lay_nd = layout(m_2pi)
+        uf_nd = view(u_nondiv, 1:length(lay_nd))
+        v_nd_norm = hypot(norm(field_view(uf_nd, lay_nd, :vx)), norm(field_view(uf_nd, lay_nd, :vy)))
+        b_nd_norm = hypot(norm(field_view(uf_nd, lay_nd, :bx)), norm(field_view(uf_nd, lay_nd, :by)))
+        i_nd = invariants(m_2pi, u_nondiv)
+        @test i_nd.div_v_norm <= T(64) * eps(T) * max(v_nd_norm, one(T))
+        @test i_nd.div_b_norm <= T(64) * eps(T) * max(b_nd_norm, one(T))
+
+        # Quantitative analytic field value checks for all four benchmarks
+        ftol = T === Float64 ? 2e-4 : 3.0f-4
+        m_alf_q = IdealMHD(BSplineBasis(UniformMesh(16, zero(T) .. T(2)), 3, Periodic()) ⊗
+                           BSplineBasis(UniformMesh(8, zero(T) .. T(2)), 3, Periodic()))
+        u_alf_q = alfven_wave_ideal_mhd(m_alf_q; B0 = T(1.3), amplitude = T(0.7))
+        lay_aq = layout(m_alf_q)
+        uf_aq = view(u_alf_q, 1:length(lay_aq))
+        V1xa, V1ya = m_alf_q.complex.V1
+        for (x, y) in ((T(0.35), T(0.6)), (T(1.45), T(1.3)))
+            s_ex = T(0.7) * sin(T(π) * x)
+            @test abs(SimpleSplines.evaluate(V1xa, field_view(uf_aq, lay_aq, :vx), (
+                x, y))) < ftol
+            @test abs(SimpleSplines.evaluate(V1ya, field_view(uf_aq, lay_aq, :vy), (x, y)) -
+                      s_ex) <
+                  ftol
+            @test abs(SimpleSplines.evaluate(V1xa, field_view(uf_aq, lay_aq, :bx), (x, y)) -
+                      T(1.3)) <
+                  ftol
+            @test abs(SimpleSplines.evaluate(V1ya, field_view(uf_aq, lay_aq, :by), (x, y)) -
+                      s_ex) <
+                  ftol
+        end
+
+        m_ot_q = IdealMHD(BSplineBasis(UniformMesh(16, zero(T) .. T(2π)), 3, Periodic()) ⊗
+                          BSplineBasis(UniformMesh(16, zero(T) .. T(2π)), 3, Periodic()))
+        u_ot_q = orszag_tang_ideal_mhd(m_ot_q)
+        lay_oq = layout(m_ot_q)
+        uf_oq = view(u_ot_q, 1:length(lay_oq))
+        V1xo, V1yo = m_ot_q.complex.V1
+        # B-spline projection error of sin(2y) on 16x16 p=3 (2h ≈ 0.785) is ~2e-3; sign flip is O(2)
+        ftol_ot = T(5e-3)
+        for (x, y) in ((T(0.7), T(1.1)), (T(2.3), T(4.1)), (T(5.2), T(2.8)))
+            @test abs(SimpleSplines.evaluate(V1xo, field_view(uf_oq, lay_oq, :vx), (x, y)) -
+                      T(2) * cos(y)) < ftol_ot
+            @test abs(SimpleSplines.evaluate(V1yo, field_view(uf_oq, lay_oq, :vy), (x, y)) -
+                      (-T(2) * sin(x))) < ftol_ot
+            @test abs(SimpleSplines.evaluate(V1xo, field_view(uf_oq, lay_oq, :bx), (x, y)) -
+                      (-T(2) * sin(T(2) * y))) < ftol_ot
+            @test abs(SimpleSplines.evaluate(V1yo, field_view(uf_oq, lay_oq, :by), (x, y)) -
+                      (-T(2) * sin(x))) < ftol_ot
+        end
+
+        m_lp_q = IdealMHD(BSplineBasis(UniformMesh(16, -one(T) .. one(T)), 3, Periodic()) ⊗
+                          BSplineBasis(UniformMesh(16, -one(T) .. one(T)), 3, Periodic()))
+        u_lp_q = loop_advection_ideal_mhd(m_lp_q; variant = :smooth)
+        lay_lq = layout(m_lp_q)
+        uf_lq = view(u_lp_q, 1:length(lay_lq))
+        V1xl, V1yl = m_lp_q.complex.V1
+        for (x, y) in ((T(0.35), T(-0.25)), (T(-0.6), T(0.4)))
+            Axy = T(1e-3) * exp(cos(T(π) * x) + cos(T(π) * y))
+            bx_ex = -T(π) * sin(T(π) * y) * Axy
+            by_ex = T(π) * sin(T(π) * x) * Axy
+            @test abs(SimpleSplines.evaluate(V1xl, field_view(uf_lq, lay_lq, :vx), (x, y)) -
+                      T(2)) <
+                  ftol
+            @test abs(SimpleSplines.evaluate(V1yl, field_view(uf_lq, lay_lq, :vy), (x, y)) -
+                      T(2)) <
+                  ftol
+            @test abs(SimpleSplines.evaluate(V1xl, field_view(uf_lq, lay_lq, :bx), (x, y)) -
+                      bx_ex) <
+                  T(2e-5)
+            @test abs(SimpleSplines.evaluate(V1yl, field_view(uf_lq, lay_lq, :by), (x, y)) -
+                      by_ex) <
+                  T(2e-5)
+        end
+        a_lp_q = reconstruct_potential(m_lp_q, u_lp_q)
+        @test SimpleSplines.evaluate(m_lp_q.complex.V2, a_lp_q, (zero(T), zero(T))) >
+              SimpleSplines.evaluate(m_lp_q.complex.V2, a_lp_q, (T(0.95), T(0.95)))
+        u_lc_q = loop_advection_ideal_mhd(m_lp_q; variant = :cone)
+        a_lc_q = reconstruct_potential(m_lp_q, u_lc_q)
+        @test SimpleSplines.evaluate(m_lp_q.complex.V2, a_lc_q, (zero(T), zero(T))) >
+              SimpleSplines.evaluate(m_lp_q.complex.V2, a_lc_q, (T(0.6), T(0.6)))
+
+        m_cs_q = IdealMHD(BSplineBasis(UniformMesh(24, zero(T) .. T(2)), 3, Periodic()) ⊗
+                          BSplineBasis(UniformMesh(8, zero(T) .. T(2)), 3, Periodic()))
+        u_cs_sq = current_sheet_ideal_mhd(m_cs_q; variant = :smooth)
+        lay_cq = layout(m_cs_q)
+        uf_cq = view(u_cs_sq, 1:length(lay_cq))
+        V1xc, V1yc = m_cs_q.complex.V1
+        for x in (T(0.25), T(0.75), T(1.25), T(1.75))
+            by_ex = x < one(T) ? tanh(T(10) * (x - T(0.5))) : -tanh(T(10) * (x - T(1.5)))
+            @test abs(SimpleSplines.evaluate(V1yc, field_view(uf_cq, lay_cq, :by), (
+                x, T(0.5))) -
+                      by_ex) < T(5e-3)
+            @test abs(SimpleSplines.evaluate(V1xc, field_view(uf_cq, lay_cq, :vx), (
+                x, T(0.25))) -
+                      T(0.1) * sin(T(π) * T(0.25))) < T(2e-4)
+        end
+        # Smooth double current sheet is periodic across x = 0 / 2 and has zero net By flux
+        by_left = SimpleSplines.evaluate(V1yc, field_view(uf_cq, lay_cq, :by), (
+            T(0.01), T(0.5)))
+        by_right = SimpleSplines.evaluate(V1yc, field_view(uf_cq, lay_cq, :by), (
+            T(1.99), T(0.5)))
+        @test abs(by_left - by_right) < T(1e-2)
+        @test abs(invariants(m_cs_q, u_cs_sq).magnetic_flux_y) <= T(1e-2)
+
         # Non-default parameter sensitivity and variant defaults
         @test alfven_wave_ideal_mhd(m_2; B0 = T(1.7), amplitude = T(0.4)) !=
               alfven_wave_ideal_mhd(m_2)
@@ -1129,6 +1348,7 @@ end
         u_cs_s = current_sheet_ideal_mhd(m_2; variant = :smooth)
         u_cs_h = current_sheet_ideal_mhd(m_2; variant = :sharp)
         # Balanced double current sheet across x1 = 0.5, x2 = 1.5 has zero net By flux
+        @test abs(invariants(m_2, u_cs_s).magnetic_flux_y) <= T(1e-2)
         @test abs(invariants(m_2, u_cs_h).magnetic_flux_y) <= T(1e-2)
         @test current_sheet_ideal_mhd(m_2; variant = :smooth, V0 = T(0.25), beta = T(5)) !=
               u_cs_s
@@ -1138,10 +1358,14 @@ end
             m_loop; variant = :bogus)
         @test_throws r"^ArgumentError: current_sheet_ideal_mhd: unknown variant" current_sheet_ideal_mhd(
             m_2; variant = :bogus)
-        @test_throws ArgumentError loop_advection_ideal_mhd(m_loop; R = zero(T))
-        @test_throws ArgumentError current_sheet_ideal_mhd(m_2; beta = zero(T))
-        @test_throws ArgumentError alfven_wave_ideal_mhd(m_2; B0 = T(NaN))
-        @test_throws ArgumentError orszag_tang_ideal_mhd(m_2pi; P0 = T(Inf))
+        @test_throws r"^ArgumentError: loop_advection_ideal_mhd: R must be a finite positive Real" loop_advection_ideal_mhd(
+            m_loop; R = zero(T))
+        @test_throws r"^ArgumentError: current_sheet_ideal_mhd: beta must be a finite positive Real" current_sheet_ideal_mhd(
+            m_2; beta = zero(T))
+        @test_throws r"^ArgumentError: alfven_wave_ideal_mhd: B0 must be a finite Real" alfven_wave_ideal_mhd(
+            m_2; B0 = T(NaN))
+        @test_throws r"^ArgumentError: orszag_tang_ideal_mhd: P0 must be a finite Real" orszag_tang_ideal_mhd(
+            m_2pi; P0 = T(Inf))
     end
 
     # Quantitative Alfvén phase-velocity test: |v_phase - 1| < 0.005 for p >= 2

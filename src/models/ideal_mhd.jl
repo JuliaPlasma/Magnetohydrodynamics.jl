@@ -372,6 +372,62 @@ function mass_apply!(
     return out
 end
 
+@inline function _eval_ideal_quad!(
+        vx_q::AbstractMatrix, vy_q::AbstractMatrix,
+        bx_q::AbstractMatrix, by_q::AbstractMatrix,
+        dV_q::AbstractMatrix, dB_q::AbstractMatrix,
+        model::IdealMHD, w::_IdealMHDWorkspace,
+        vx::AbstractMatrix, vy::AbstractMatrix,
+        bx::AbstractMatrix, by::AbstractMatrix,
+        ::Type{R}
+) where {R}
+    # Discrete exterior derivatives dV = C * V, dB = C * B in V2
+    LinearAlgebra.mul!(w.dV, model.Dx, vy)
+    LinearAlgebra.mul!(w.dV, vx, model.DyT, -one(R), one(R))
+    LinearAlgebra.mul!(w.dB, model.Dx, by)
+    LinearAlgebra.mul!(w.dB, bx, model.DyT, -one(R), one(R))
+
+    # Evaluate V, B, dV, dB on shared quadrature grid (Qx, Qy)
+    LinearAlgebra.mul!(w.tmp_qx_ny0, model.X0T_m, vx)
+    LinearAlgebra.mul!(vx_q, w.tmp_qx_ny0, model.Y0_b)
+    LinearAlgebra.mul!(w.tmp_qx_ny1, model.X0T_b, vy)
+    LinearAlgebra.mul!(vy_q, w.tmp_qx_ny1, model.Y0_m)
+
+    LinearAlgebra.mul!(w.tmp_qx_ny0, model.X0T_m, bx)
+    LinearAlgebra.mul!(bx_q, w.tmp_qx_ny0, model.Y0_b)
+    LinearAlgebra.mul!(w.tmp_qx_ny1, model.X0T_b, by)
+    LinearAlgebra.mul!(by_q, w.tmp_qx_ny1, model.Y0_m)
+
+    LinearAlgebra.mul!(w.tmp_qx_ny1, model.X0T_m, w.dV)
+    LinearAlgebra.mul!(dV_q, w.tmp_qx_ny1, model.Y0_m)
+    LinearAlgebra.mul!(w.tmp_qx_ny1, model.X0T_m, w.dB)
+    LinearAlgebra.mul!(dB_q, w.tmp_qx_ny1, model.Y0_m)
+    return nothing
+end
+
+@inline function _weak_div!(
+        out::AbstractMatrix,
+        model::IdealMHD,
+        w::_IdealMHDWorkspace,
+        ux::AbstractMatrix,
+        uy::AbstractMatrix,
+        ::Type{R}
+) where {R}
+    LinearAlgebra.mul!(w.gpx, model.M_mx, ux)
+    LinearAlgebra.mul!(w.mvx, w.gpx, model.M_byT)
+    LinearAlgebra.mul!(out, model.DxT, w.mvx)
+    LinearAlgebra.mul!(w.gpy, model.M_bx, uy)
+    LinearAlgebra.mul!(w.mvy, w.gpy, model.M_myT)
+    LinearAlgebra.mul!(out, w.mvy, model.Dy, one(R), one(R))
+    return out
+end
+
+function _weak_div(model::IdealMHD, ux::AbstractMatrix, uy::AbstractMatrix)
+    mux = model.M_mx * ux * model.M_byT
+    muy = model.M_bx * uy * model.M_myT
+    return model.DxT * mux + muy * model.Dy, mux, muy
+end
+
 # ---------------------------------------------------------------------------
 # residual!
 # ---------------------------------------------------------------------------
@@ -401,27 +457,10 @@ function residual!(
     w = _ideal_workspace(model, R)
     W = model.W
 
-    # Discrete exterior derivatives dV = C * V, dB = C * B in V2
-    LinearAlgebra.mul!(w.dV, model.Dx, vy)
-    LinearAlgebra.mul!(w.dV, vx, model.DyT, -one(R), one(R))
-    LinearAlgebra.mul!(w.dB, model.Dx, by)
-    LinearAlgebra.mul!(w.dB, bx, model.DyT, -one(R), one(R))
-
-    # Evaluate V, B, dV, dB on shared quadrature grid (Qx, Qy)
-    LinearAlgebra.mul!(w.tmp_qx_ny0, model.X0T_m, vx)
-    LinearAlgebra.mul!(w.vx_q, w.tmp_qx_ny0, model.Y0_b)
-    LinearAlgebra.mul!(w.tmp_qx_ny1, model.X0T_b, vy)
-    LinearAlgebra.mul!(w.vy_q, w.tmp_qx_ny1, model.Y0_m)
-
-    LinearAlgebra.mul!(w.tmp_qx_ny0, model.X0T_m, bx)
-    LinearAlgebra.mul!(w.bx_q, w.tmp_qx_ny0, model.Y0_b)
-    LinearAlgebra.mul!(w.tmp_qx_ny1, model.X0T_b, by)
-    LinearAlgebra.mul!(w.by_q, w.tmp_qx_ny1, model.Y0_m)
-
-    LinearAlgebra.mul!(w.tmp_qx_ny1, model.X0T_m, w.dV)
-    LinearAlgebra.mul!(w.dV_q, w.tmp_qx_ny1, model.Y0_m)
-    LinearAlgebra.mul!(w.tmp_qx_ny1, model.X0T_m, w.dB)
-    LinearAlgebra.mul!(w.dB_q, w.tmp_qx_ny1, model.Y0_m)
+    _eval_ideal_quad!(
+        w.vx_q, w.vy_q, w.bx_q, w.by_q, w.dV_q, w.dB_q,
+        model, w, vx, vy, bx, by, R
+    )
 
     # Momentum: r_Vx = <dV*Vy - dB*By, alpha_x> - M1x*(Dx*P)
     #           r_Vy = <-dV*Vx + dB*Bx, alpha_y> - M1y*(P*Dy')
@@ -447,12 +486,7 @@ function residual!(
     LinearAlgebra.mul!(r_by, model.DxT, w.f2)
 
     # Weak divergence: r_P = G' * (M1 * V) + lambda * iota0
-    LinearAlgebra.mul!(w.gpx, model.M_mx, vx)
-    LinearAlgebra.mul!(w.mvx, w.gpx, model.M_byT)
-    LinearAlgebra.mul!(r_p, model.DxT, w.mvx)
-    LinearAlgebra.mul!(w.gpy, model.M_bx, vy)
-    LinearAlgebra.mul!(w.mvy, w.gpy, model.M_myT)
-    LinearAlgebra.mul!(r_p, w.mvy, model.Dy, one(R), one(R))
+    _weak_div!(r_p, model, w, vx, vy, R)
 
     if model.gauge
         λ = @inbounds u[n]
@@ -501,47 +535,15 @@ function jvp!(
     w = _ideal_workspace(model, R)
     W = model.W
 
-    # Primal 2-forms and shared quadrature evaluations
-    LinearAlgebra.mul!(w.dV, model.Dx, vy)
-    LinearAlgebra.mul!(w.dV, vx, model.DyT, -one(R), one(R))
-    LinearAlgebra.mul!(w.dB, model.Dx, by)
-    LinearAlgebra.mul!(w.dB, bx, model.DyT, -one(R), one(R))
-
-    LinearAlgebra.mul!(w.tmp_qx_ny0, model.X0T_m, vx)
-    LinearAlgebra.mul!(w.vx_q, w.tmp_qx_ny0, model.Y0_b)
-    LinearAlgebra.mul!(w.tmp_qx_ny1, model.X0T_b, vy)
-    LinearAlgebra.mul!(w.vy_q, w.tmp_qx_ny1, model.Y0_m)
-
-    LinearAlgebra.mul!(w.tmp_qx_ny0, model.X0T_m, bx)
-    LinearAlgebra.mul!(w.bx_q, w.tmp_qx_ny0, model.Y0_b)
-    LinearAlgebra.mul!(w.tmp_qx_ny1, model.X0T_b, by)
-    LinearAlgebra.mul!(w.by_q, w.tmp_qx_ny1, model.Y0_m)
-
-    LinearAlgebra.mul!(w.tmp_qx_ny1, model.X0T_m, w.dV)
-    LinearAlgebra.mul!(w.dV_q, w.tmp_qx_ny1, model.Y0_m)
-    LinearAlgebra.mul!(w.tmp_qx_ny1, model.X0T_m, w.dB)
-    LinearAlgebra.mul!(w.dB_q, w.tmp_qx_ny1, model.Y0_m)
-
-    # Perturbed 2-forms and shared quadrature evaluations
-    LinearAlgebra.mul!(w.dV, model.Dx, dvy)
-    LinearAlgebra.mul!(w.dV, dvx, model.DyT, -one(R), one(R))
-    LinearAlgebra.mul!(w.dB, model.Dx, dby)
-    LinearAlgebra.mul!(w.dB, dbx, model.DyT, -one(R), one(R))
-
-    LinearAlgebra.mul!(w.tmp_qx_ny0, model.X0T_m, dvx)
-    LinearAlgebra.mul!(w.dvx_q, w.tmp_qx_ny0, model.Y0_b)
-    LinearAlgebra.mul!(w.tmp_qx_ny1, model.X0T_b, dvy)
-    LinearAlgebra.mul!(w.dvy_q, w.tmp_qx_ny1, model.Y0_m)
-
-    LinearAlgebra.mul!(w.tmp_qx_ny0, model.X0T_m, dbx)
-    LinearAlgebra.mul!(w.dbx_q, w.tmp_qx_ny0, model.Y0_b)
-    LinearAlgebra.mul!(w.tmp_qx_ny1, model.X0T_b, dby)
-    LinearAlgebra.mul!(w.dby_q, w.tmp_qx_ny1, model.Y0_m)
-
-    LinearAlgebra.mul!(w.tmp_qx_ny1, model.X0T_m, w.dV)
-    LinearAlgebra.mul!(w.ddV_q, w.tmp_qx_ny1, model.Y0_m)
-    LinearAlgebra.mul!(w.tmp_qx_ny1, model.X0T_m, w.dB)
-    LinearAlgebra.mul!(w.ddB_q, w.tmp_qx_ny1, model.Y0_m)
+    # Primal and perturbed 2-forms and shared quadrature evaluations
+    _eval_ideal_quad!(
+        w.vx_q, w.vy_q, w.bx_q, w.by_q, w.dV_q, w.dB_q,
+        model, w, vx, vy, bx, by, R
+    )
+    _eval_ideal_quad!(
+        w.dvx_q, w.dvy_q, w.dbx_q, w.dby_q, w.ddV_q, w.ddB_q,
+        model, w, dvx, dvy, dbx, dby, R
+    )
 
     # Linearized momentum
     @. w.q_tmp1 = W * (w.ddV_q * w.vy_q + w.dV_q * w.dvy_q -
@@ -569,12 +571,7 @@ function jvp!(
     LinearAlgebra.mul!(j_by, model.DxT, w.f2)
 
     # Linearized weak divergence and gauge
-    LinearAlgebra.mul!(w.gpx, model.M_mx, dvx)
-    LinearAlgebra.mul!(w.mvx, w.gpx, model.M_byT)
-    LinearAlgebra.mul!(j_p, model.DxT, w.mvx)
-    LinearAlgebra.mul!(w.gpy, model.M_bx, dvy)
-    LinearAlgebra.mul!(w.mvy, w.gpy, model.M_myT)
-    LinearAlgebra.mul!(j_p, w.mvy, model.Dy, one(R), one(R))
+    _weak_div!(j_p, model, w, dvx, dvy, R)
 
     if model.gauge
         δλ = @inbounds v[n]
@@ -774,9 +771,7 @@ function _verify_elliptic(
     p = field_view(uf, lay, :p)
 
     # Weak divergence of V: G' * M1 * V == 0
-    mvx = model.M_mx * vx * model.M_byT
-    mvy = model.M_bx * vy * model.M_myT
-    div_v = model.DxT * mvx + mvy * model.Dy
+    div_v, mvx, mvy = _weak_div(model, vx, vy)
     dv_num = convert(T, LinearAlgebra.norm(div_v))
     dv_den = convert(
         T,
@@ -786,10 +781,11 @@ function _verify_elliptic(
     all_ok &= _check_scaled_tol(dv_num, dv_den, mult, atol, rtol)
     max_rel = max(max_rel, iszero(dv_den) ? dv_num : dv_num / dv_den)
 
-    # Periodic pressure gauge: dot(iota0, P) == 0
+    # Periodic pressure gauge: dot(iota0, P) == 0 (floor norm(p) by 1 on unit-normalized û)
     if model.gauge
         g_num = convert(T, abs(LinearAlgebra.dot(model.iota0, p)))
-        g_den = convert(T, LinearAlgebra.norm(model.iota0) * LinearAlgebra.norm(p))
+        p_scale = max(convert(T, LinearAlgebra.norm(p)), one(T))
+        g_den = convert(T, LinearAlgebra.norm(model.iota0) * p_scale)
         all_ok &= _check_scaled_tol(g_num, g_den, mult, atol, rtol)
         max_rel = max(max_rel, iszero(g_den) ? g_num : g_num / g_den)
     end
@@ -896,9 +892,8 @@ function _ideal_mhd_verify_invariants(
     energy = convert(T, iszero(e_den) ? e_num : e_num / e_den)
 
     # Cross helicity rate: dH_c/dt = B' * r_V + V' * r_B (on weakly div-free B)
-    mbx = model.M_mx * bx * model.M_byT
-    mby = model.M_bx * by * model.M_myT
-    div_b_state = convert(T, LinearAlgebra.norm(model.DxT * mbx + mby * model.Dy))
+    div_b_mat, mbx, mby = _weak_div(model, bx, by)
+    div_b_state = convert(T, LinearAlgebra.norm(div_b_mat))
     div_b_scale = convert(
         T,
         LinearAlgebra.norm(model.DxT) * LinearAlgebra.norm(mbx) +
@@ -1121,15 +1116,14 @@ function _apply_ideal_precond!(
         shift = -(sum_bp / model.area)
         δλ = shift * inv_c
         p_bar = -((@inbounds r[n]) / model.area) * inv_c
+        # Deflate constant mode before PoissonSolverSpline transform to limit cancellation at large δλ
         @. w.rhs_p = w.rhs_p + shift * model.iota0
         PoissonSolvers.solve!(w.p_sol, pc.poisson_solver, w.rhs_p)
-        p_sol_mean = convert(T, LinearAlgebra.dot(model.iota0, w.p_sol)) / model.area
-        @. w.p_sol = w.p_sol - p_sol_mean
-        @. z_p = (w.p_sol * inv_c) * inv_c + p_bar
+        z_p .= (w.p_sol .* inv_c) .* inv_c .+ p_bar
         @inbounds z[n] = δλ
     else
         PoissonSolvers.solve!(w.p_sol, pc.poisson_solver, w.rhs_p)
-        @. z_p = (w.p_sol * inv_c) * inv_c
+        z_p .= (w.p_sol .* inv_c) .* inv_c
     end
 
     # Velocity back-substitution: dV = M1 \ r_V - (1 / c) * G * p_sol
@@ -1186,13 +1180,19 @@ end
 function _project_weak_divfree!(
         ux::AbstractMatrix{T}, uy::AbstractMatrix{T}, model::IdealMHD{T}
 ) where {T}
-    mux = model.M_mx * ux * model.M_byT
-    muy = model.M_bx * uy * model.M_myT
-    rhs = model.DxT * mux + muy * model.Dy
+    rhs, _, _ = _weak_div(model, ux, uy)
     phi = Matrix{T}(undef, size(model.complex.V0))
     PoissonSolvers.solve!(phi, model.poisson_solver, rhs)
     ux .-= model.Dx * phi
     uy .-= phi * model.DyT
+    return nothing
+end
+
+function _check_ideal_variant(fn::String, variant::Symbol, v1::Symbol, v2::Symbol)
+    if variant !== v1 && variant !== v2
+        throw(ArgumentError(
+            "$fn: unknown variant $(repr(variant)), expected $(repr(v1)) or $(repr(v2))"))
+    end
     return nothing
 end
 
@@ -1350,10 +1350,7 @@ function loop_advection_ideal_mhd(
         vy = variant === :smooth ? convert(T, 2) : convert(T, 1),
         P0 = convert(T, 0.1)
 ) where {T}
-    if variant !== :smooth && variant !== :cone
-        throw(ArgumentError(
-            "loop_advection_ideal_mhd: unknown variant $(repr(variant)), expected :smooth or :cone"))
-    end
+    _check_ideal_variant("loop_advection_ideal_mhd", variant, :smooth, :cone)
     A0_T = _validate_bench_real("loop_advection_ideal_mhd", "A0", A0, T)
     R_T = _validate_bench_real("loop_advection_ideal_mhd", "R", R, T; positive = true)
     vx_T = _validate_bench_real("loop_advection_ideal_mhd", "vx", vx, T)
@@ -1417,10 +1414,7 @@ function current_sheet_ideal_mhd(
         beta = convert(T, 10),
         P0 = convert(T, 0.1)
 ) where {T}
-    if variant !== :smooth && variant !== :sharp
-        throw(ArgumentError(
-            "current_sheet_ideal_mhd: unknown variant $(repr(variant)), expected :smooth or :sharp"))
-    end
+    _check_ideal_variant("current_sheet_ideal_mhd", variant, :smooth, :sharp)
     V0_T = _validate_bench_real("current_sheet_ideal_mhd", "V0", V0, T)
     beta_T = _validate_bench_real(
         "current_sheet_ideal_mhd", "beta", beta, T; positive = true)
