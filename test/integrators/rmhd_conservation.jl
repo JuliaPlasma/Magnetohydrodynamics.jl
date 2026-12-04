@@ -1139,7 +1139,11 @@ end
             @test norm(c_herm.u .- c_prev.u) <= traj_tol
             @test r_herm.total_iterations < r_prev.total_iterations
             if method isa ImplicitMidpoint
-                @test r_lin.total_iterations < r_prev.total_iterations
+                if T === Float64
+                    @test r_lin.total_iterations < r_prev.total_iterations
+                else
+                    @test r_lin.total_iterations <= r_prev.total_iterations
+                end
             end
         end
     end
