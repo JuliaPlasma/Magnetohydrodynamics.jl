@@ -9,6 +9,14 @@ so that a compat-only bump can be told apart from an interface change.
 
 ## [Unreleased] — targeting 0.1.0
 
+### Changed
+
+- **CI test groups and dependency compatibility.** Added `test/ci-groups.toml` splitting the test
+  suite into five CI groups (`core`, `quality` with `once = ["quality"]`, `rmhd`, `slow`, and
+  `integrators`) and moved the slow model, I/O, quality, and integrator test files out of `core`
+  in `test/runtests.jl` (closing `K8` and `K10`). Widened `[compat]` in `Project.toml` and
+  `scripts/Project.toml` to `PoissonSolvers = "0.8, 0.9"` and `SimpleSplines = "0.4, 0.5, 0.6"`.
+
 ### New Features
 
 - **Quantitative physics verification scripts and complete Documenter manual.** Added
@@ -84,8 +92,7 @@ so that a compat-only bump can be told apart from an interface change.
   ($d_e = 0$) and Inertial ($d_e > 0$) 2D RMHD in both reduced 2-field $(\omega, \bar{\psi})$
   and coupled 4-field $(\omega, \psi, \phi, j)$ formulations on periodic and homogeneous
   Dirichlet spline spaces with zero-allocation hot paths, exact semi-discrete invariant
-  conservation, and pre-flight structural verification. Raised `PoissonSolvers` `[compat]` to
-  `"0.8"`.
+  conservation, and pre-flight structural verification.
 - **Field spaces, multi-field layouts, and cyclic spline Poisson bracket.** Added
   `FieldSpace`, `MultiFieldSpace`, `FieldLayout`, `dynamical_fields`, `algebraic_fields`,
   `field_view`, `CyclicBracket`, `RawBracket`, `bracket!`, `bracket`, `bracket_jvp!`,

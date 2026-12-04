@@ -1,21 +1,33 @@
 using SafeTestsets
 
-const GROUPS = isempty(ARGS) ? ["core", "slow"] : ARGS
+const GROUPS = isempty(ARGS) ? ["core", "quality", "rmhd", "slow", "integrators"] : ARGS
 
 if "core" in GROUPS
+    @safetestset "FieldSpace and MultiFieldSpace" include("fields/field_space.jl")
+    @safetestset "CyclicBracket and RawBracket" include("fields/bracket.jl")
+    @safetestset "Benchmark Problems" include("problems/benchmarks.jl")
+end
+
+if "quality" in GROUPS
     @safetestset "Aqua" include("quality/aqua.jl")
     @safetestset "ExplicitImports" include("quality/explicit_imports.jl")
     @safetestset "JET" include("quality/jet.jl")
-    @safetestset "FieldSpace and MultiFieldSpace" include("fields/field_space.jl")
-    @safetestset "CyclicBracket and RawBracket" include("fields/bracket.jl")
+    @safetestset "Diagnostic Plotting and CairoMakie Extension" include("plots.jl")
+end
+
+if "rmhd" in GROUPS
     @safetestset "ReducedMHD" include("models/rmhd.jl")
+    @safetestset "HDF5 Checkpoint I/O" include("io.jl")
+end
+
+if "slow" in GROUPS
     @safetestset "DoubleBracketDissipation" include("models/double_bracket.jl")
+end
+
+if "integrators" in GROUPS
     @safetestset "RMHD Conservation" include("integrators/rmhd_conservation.jl")
     @safetestset "Integrator Convergence" include("integrators/convergence.jl")
     @safetestset "ChaconPreconditioner" include("solvers/chacon_preconditioner.jl")
-    @safetestset "Benchmark Problems" include("problems/benchmarks.jl")
-    @safetestset "HDF5 Checkpoint I/O" include("io.jl")
-    @safetestset "Diagnostic Plotting and CairoMakie Extension" include("plots.jl")
 end
 
 if "doctests" in GROUPS
