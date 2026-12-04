@@ -135,27 +135,33 @@ end
     integrate!(c_g1, 12)
     @test norm(c_mp.u .- c_g1.u) <= 1e-12
 
-    # Float32 temporal convergence (order 2s for ImplicitMidpoint and GaussLegendreRK(1:3))
+    # Float32 temporal convergence (order 2s for ImplicitMidpoint and GaussLegendreRK(1:3)).
+    # Compute the reference in Float64 on the identical Float32-widened domain so 30-step
+    # Float32 roundoff (~1e-6) does not contaminate the 6th-order GLRK(3) error norm.
     B32 = BSplineBasis(UniformMesh(6, 0.0f0 .. Float32(2π)), 2, Periodic()) ⊗
           BSplineBasis(UniformMesh(6, 0.0f0 .. Float32(2π)), 2, Periodic())
     fs32 = FieldSpace(B32)
     m32 = ReducedMHD(fs32; de = 0.0f0, formulation = :reduced)
     u0_32 = _smooth_rmhd_ic(m32)
-    Tf32 = 1.0f0
+    Tf32 = 2.0f0
+    L32 = Float64(Float32(2π))
+    B_ref32 = BSplineBasis(UniformMesh(6, 0.0 .. L32), 2, Periodic()) ⊗
+              BSplineBasis(UniformMesh(6, 0.0 .. L32), 2, Periodic())
+    m_ref32 = ReducedMHD(FieldSpace(B_ref32); de = 0.0, formulation = :reduced)
     c_ref32 = init_integrator(
-        m32, GaussLegendreRK(3), u0_32, Tf32 / 30;
-        f_abstol = 1.0f-6, predictor = HermiteExtrapolation())
-    @test integrate!(c_ref32, 30).converged === true
+        m_ref32, GaussLegendreRK(3), Float64.(u0_32), Float64(Tf32) / 80;
+        f_abstol = 1e-14, predictor = HermiteExtrapolation())
+    @test integrate!(c_ref32, 80).converged === true
     u_ref32 = copy(c_ref32.u)
 
     for (method, expected_order, step_counts) in (
-        (ImplicitMidpoint(), 2.0, (4, 8, 16)),
-        (GaussLegendreRK(1), 2.0, (4, 8, 16)),
-        (GaussLegendreRK(2), 4.0, (3, 4, 5)),
-        (GaussLegendreRK(3), 6.0, (2, 3, 4))
+        (ImplicitMidpoint(), 2.0, (8, 16, 32)),
+        (GaussLegendreRK(1), 2.0, (8, 16, 32)),
+        (GaussLegendreRK(2), 4.0, (6, 8, 10)),
+        (GaussLegendreRK(3), 6.0, (5, 6, 7))
     )
         dts32 = [Tf32 / ns for ns in step_counts]
-        errs32 = Float32[]
+        errs32 = Float64[]
         for ns in step_counts
             c = init_integrator(
                 m32, method, u0_32, Tf32 / ns;
@@ -163,7 +169,7 @@ end
             res = integrate!(c, ns)
             @test res.converged === true
             @test eltype(c.u) === Float32
-            push!(errs32, norm(c.u .- u_ref32) / norm(u_ref32))
+            push!(errs32, norm(Float64.(c.u) .- u_ref32) / norm(u_ref32))
         end
         slope32 = _slope(dts32, errs32)
         @test abs(slope32 - expected_order) <= 0.15
