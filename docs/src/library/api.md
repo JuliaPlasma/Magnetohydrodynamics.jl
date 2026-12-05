@@ -37,6 +37,7 @@ DoubleBracketDissipation
 ReducedMHD
 IdealMHD
 InertialMHD
+SNOMHDPotential
 field_space
 layout
 state_length
@@ -56,6 +57,7 @@ verify_structure
 AbstractTimeIntegrator
 ImplicitMidpoint
 GaussLegendreRK
+DiscreteGradient
 stages
 AbstractPredictor
 PreviousState
@@ -74,6 +76,7 @@ integrate!
 ChaconPreconditioner
 IdealMHDPreconditioner
 InertialMHDPreconditioner
+SNOMHDPreconditioner
 ```
 
 ## Benchmark Problems
@@ -93,6 +96,7 @@ orszag_tang_ideal_mhd
 loop_advection_ideal_mhd
 current_sheet_ideal_mhd
 reconnection_inertial_mhd
+blob_sno_mhd
 ```
 
 ## HDF5 Checkpoint I/O

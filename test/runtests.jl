@@ -24,11 +24,13 @@ if "slow" in GROUPS
     @safetestset "DoubleBracketDissipation" include("models/double_bracket.jl")
     @safetestset "IdealMHD" include("models/ideal_mhd.jl")
     @safetestset "InertialMHD" include("models/inertial_mhd.jl")
+    @safetestset "SNOMHDPotential" include("models/sno_mhd.jl")
 end
 
 if "integrators" in GROUPS
     @safetestset "RMHD Conservation" include("integrators/rmhd_conservation.jl")
     @safetestset "Integrator Convergence" include("integrators/convergence.jl")
+    @safetestset "DiscreteGradient" include("integrators/discrete_gradient.jl")
     @safetestset "ChaconPreconditioner" include("solvers/chacon_preconditioner.jl")
 end
 
