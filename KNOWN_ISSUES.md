@@ -22,7 +22,7 @@
 
 ### K3 · Quadratic `residual!` underflows to subnormal/zero below `sqrt(floatmin(T))` in `verify_structure`
 
-- **location:** `src/models/abstract_model.jl:182-186`
+- **location:** `src/models/abstract_model.jl:372-376`
 - **evidence:** Because `ReducedMHD` has a quadratic residual `r(u) ~ u^2`, calling
   `verify_structure(m, u)` on a state with magnitude below `sqrt(floatmin(T))` (for example
   `u = 1e-160 .* randn(MersenneTwister(1), Float64, state_length(m))` on a 6x7 periodic
@@ -35,10 +35,10 @@
 
 ### K4 · `_verify_jvp` overflows `T(2) * h` to `Inf` when `h > floatmax(T) / 2` on linear custom models
 
-- **location:** `src/models/abstract_model.jl:186`
+- **location:** `src/models/abstract_model.jl:376`
 - **evidence:** In `_verify_jvp`, `h = iszero(u_norm) ? one(T) : (isfinite(u_norm) ? u_norm : u_max)`
   sets `h > floatmax(T) / 2` when `norm(u) > floatmax(T) / 2`, so `T(2) * h` in
-  `@. jv_fd = (r_plus - r_minus) / (T(2) * h)` (line 186) and `fd_scale` (line 188) overflows to
+  `@. jv_fd = (r_plus - r_minus) / (T(2) * h)` (line 376) and `fd_scale` (line 378) overflows to
   `Inf` and yields `jv_fd == 0`. Unreachable for quadratic `ReducedMHD` (whose residual overflows
   well below `sqrt(floatmax(T))`), but reachable for a custom linear `AbstractFieldModel` whose
   `residual!` stays finite near `floatmax(T)`.
@@ -89,7 +89,7 @@
 
 ### K9 · `_verify_jvp` produces `NaN` on cubic models when `h / 2` underflows to zero at subnormal state magnitude
 
-- **location:** `src/models/abstract_model.jl:191-196`
+- **location:** `src/models/abstract_model.jl:381-386`
 - **evidence:** When `_is_cubic_residual(model)` is `true` and `u` has subnormal magnitude
   `nextfloat(zero(T))`, `h_half = h / T(2)` underflows to `zero(T)`, so
   `@. d_half = (r_plus - r_minus) / (T(2) * h_half)` evaluates `0 / 0 = NaN` and
@@ -260,3 +260,96 @@
   closes this gap.
 - **kind:** found late
 - **found:** 2026-12-05 (`reconnection_inertial_mhd` clause)
+
+### K25 · `invariants` on `SNOMHDPotential` returns `min_temperature = NaN` on a zero state
+
+- **location:** `src/models/sno_mhd.jl:1240, 1246`
+- **evidence:** Because `invariants(model, u)` evaluates the un-clamped quadrature-grid
+  temperature `tv = (sv / mv) * R_pow_2m2g_q[i]` without clamping `m` away from zero,
+  calling `invariants(m, zeros(T, state_length(m)))` computes `0 / 0 = NaN` and returns
+  `min_temperature = NaN` in `Float64` and `Float32`.
+- **kind:** found late
+- **found:** 2026-12-05 (`SNOMHDPotential` `invariants` clause)
+
+### K26 · `SNOMHDPotential` cold constructors and `init_integrator(..., DiscreteGradient(), ...)` are not `@inferred`
+
+- **location:** `src/models/sno_mhd.jl:307, 473-485`, `src/integrators/discrete_gradient.jl:160-203`
+- **evidence:** `SNOMHDPotential(mR, mZ, p; bracket)` and `SNOMHDPotential(b_free; bracket)`
+  branch on the runtime keyword `bracket::Symbol` between `CyclicBracket` and `RawBracket`,
+  and `init_integrator(m, DiscreteGradient(), u0, dt)` branches on runtime `linsolve` and
+  `_uses_default_dg_hooks`. Cold constructors therefore return a small `Union` under
+  `@inferred`, while all hot paths (`mass_apply!`, `residual!`, `jvp!`, `dg_residual!`,
+  `dg_jvp!`, `project_constraints!`, `invariants`, `refresh!`, `apply_preconditioner!`,
+  `step!`, `integrate!`, `reset!`, `blob_sno_mhd`) infer concretely, pass `JET.report_opt`,
+  and allocate 0 bytes where specified.
+- **kind:** defect
+- **found:** 2026-12-05 (`SNOMHDPotential` and `DiscreteGradient` clauses)
+
+### K27 · `README.md` omits `SNOMHDPotential`, `DiscreteGradient`, `SNOMHDPreconditioner`, and `blob_sno_mhd`
+
+- **location:** `README.md:5, 15-26`
+- **evidence:** `README.md` lists only `ReducedMHD`, `ChaconPreconditioner`, and the seven
+  RMHD benchmark constructors; `README.md` awaits a top-level summary update covering the
+  SNO-MHD and `DiscreteGradient` APIs (while `docs/src/index.md` and
+  `docs/src/library/api.md` document them).
+- **kind:** docs
+- **found:** 2026-12-05 (`SNOMHDPotential` documentation clause; K16, K23)
+
+### K28 · `AbstractTimeIntegrator` docstring omits `DiscreteGradient`
+
+- **location:** `src/integrators/midpoint.jl:7`
+- **evidence:** The docstring of `AbstractTimeIntegrator` states
+  `Concrete subtypes are [ImplicitMidpoint](@ref) and [GaussLegendreRK](@ref).` and omits
+  `DiscreteGradient`; `src/integrators/midpoint.jl` is outside the file scope of the
+  `DiscreteGradient` addition.
+- **kind:** docs
+- **found:** 2026-12-05 (`DiscreteGradient` documentation clause)
+
+### K29 · `verify_structure` on `SNOMHDPotential` fails at `zeta .= floatmin(T)` due to IEEE 754 subnormal precision loss
+
+- **location:** `src/models/sno_mhd.jl:1360-1375`
+- **evidence:** When `zeta .= floatmin(T)` on `R ∈ [9.5, 10.5]` (`phi_max = 9.65e-313` in
+  `Float64`, `5.10f-43` in `Float32`) or `R ∈ [0.05, 0.1]` (subnormal `b_max`),
+  `project_constraints!` matches `floatmin(T) * (zeta = 1 solve)` to `0.0` relative error,
+  but IEEE 754 subnormal `phi` and `M_dir_mu * zeta` lose mantissa bits below `128 * eps(T)`
+  in `_verify_elliptic` and `_verify_invariants`, yielding `elliptic_error = 6.56e-12`
+  (`Float64`) / `4.11e-3` (`Float32`) on `R ∈ [9.5, 10.5]` (`invariant_errors.m_l2 = 1.17e-12`
+  / `6.64e-4`) and `1.25e-11` (`Float64`) / `5.75e-3` (`Float32`) on `R ∈ [0.05, 0.1]`, with
+  `passed === false`.
+- **kind:** found late
+- **found:** 2026-12-05 (`SNOMHDPotential` `verify_structure` clause)
+
+### K30 · Three extreme-parameter `SNOMHDPotential` and `SNOMHDPreconditioner` edge probes were not run in final review
+
+- **location:** `src/solvers/sno_preconditioner.jl:346-350, 398-415`, `src/models/sno_mhd.jl:1317-1510`
+- **evidence:** Five-argument `refresh!` at `dt = floatmin(T) / 2`, `SNOMHDPreconditioner`
+  on a tiny-`n_bg` model near `inv_sqrt_nR3` overflow/underflow, and `verify_structure` at
+  `gamma = 1 + 1e-12` could not be executed in the second review pass after its REPL session
+  disconnected (while the test suite, including `gamma = 1 + 1e-6` and three-argument
+  subnormal `c` checks, passed).
+- **kind:** not verified
+- **found:** 2026-12-05 (`SNOMHDPotential` and `SNOMHDPreconditioner` clauses)
+
+### K31 · `Int32` widening test for `residual!` on `Float32` `SNOMHDPotential` uses a `Float32`-exact input
+
+- **location:** `test/models/sno_mhd.jl:277-285`
+- **evidence:** `u_i32 = fill(Int32(10^9), n)` is exactly representable in `Float32`
+  (`10^9 = 5^9 * 2^9`, 21 mantissa bits), whereas `v_i32 = Int32[Int32(10^8 + i) for i in 1:n]`
+  requires more than 24 bits. The `residual!` assertion therefore checks `Float64` versus
+  `Float32` intermediate summation precision rather than non-representable `Int32` input
+  rounding (while `jvp!` tests non-representable `v_i32`, and an independent probe with
+  `Int32(10^9 + i % 7)` gives `0.0` relative difference). Using
+  `Int32[Int32(10^9 + (i % 7)) for i in 1:n]` closes the gap.
+- **kind:** missing test
+- **found:** 2026-12-05 (`SNOMHDPotential` vector and precision guards clause)
+
+### K32 · `SNOMHDPotential` computes `Int64` inputs into `Vector{BigFloat}` output using `Float64` scratch
+
+- **location:** `src/models/sno_mhd.jl:559-564, 574-576, 602-611`
+- **evidence:** `_sno_calc_eltype(Float64, Int64)` returns `float(Int64) === Float64`, so
+  calling `residual!`, `jvp!`, `dg_residual!`, or `dg_jvp!` with `out::Vector{BigFloat}` and
+  `u::Vector{Int64}` on a `Float64` `SNOMHDPotential` passes `_check_sno_out`
+  (`precision(BigFloat) = 256 >= 63`) while allocating a `Float64` workspace and computing
+  intermediate products in `Float64` rather than `BigFloat`.
+- **kind:** found late
+- **found:** 2026-12-05 (`SNOMHDPotential` vector and precision guards clause)

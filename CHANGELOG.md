@@ -21,6 +21,25 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### New Features
 
+- **Ideal axisymmetric potential-form SNO-MHD, polarized discrete-gradient integrator, and
+  congruent density-scaled preconditioner (`SNOMHDPotential`, `DiscreteGradient`,
+  `SNOMHDPreconditioner`, and `blob_sno_mhd`).** Added `SNOMHDPotential` implementing
+  `AbstractFieldModel` on `Free()`/`Dirichlet()` scalar B-spline spaces with measure
+  $d\mu = dR\,dZ / R$, coupled flat state $(m, \sigma, \zeta, \Phi)$ with zero nested linear
+  solves inside `residual!` and `jvp!`, shared-quadrature weak operators
+  ($\mathbb{M}_{\mu,\mathrm{free}}$, $\mathbb{M}_{\mu,\mathrm{dir}}$, $\mathbb{S}_m$,
+  $\mathrm{load}_\mu(k)$), zero-allocation hot paths on uniform and graded meshes in
+  `Float64` and `Float32`, matrix-free PCG `project_constraints!`, `GeometricBase.invariants`
+  with non-clamped positivity diagnostics, cubic Richardson `verify_structure`, and the
+  single/multi-blob initial condition constructor `blob_sno_mhd`. Added `DiscreteGradient`
+  with optional two-point `dg_residual!`/`dg_jvp!` hooks on `AbstractFieldModel` (reducing
+  to `ImplicitMidpoint` on quadratic-energy models and conserving exact total energy
+  $H = K + U$, mass, and quadratic Casimirs to solver tolerance on `SNOMHDPotential` via
+  $k_{\mathrm{DG}} = \frac{1}{2} R^2 (\nabla\Phi^n \cdot \nabla\Phi^{n+1})$), supporting
+  matrix-free `GMRES`, `UMFPACKFactorization`, and `LUFactorization`. Added
+  `SNOMHDPreconditioner` combining exact `KroneckerMass` inverses and SPD congruent
+  density-scaled `PoissonSolvers.PoissonSolverSpline` solves with zero-allocation
+  `apply_preconditioner!` on `Vector` and `SubArray` views.
 - **2D Inertial Incompressible MHD in primitive differential forms (`InertialMHD`,
   `InertialMHDPreconditioner`, and `reconnection_inertial_mhd`).** Added `InertialMHD`
   implementing `AbstractFieldModel` on `SimpleSplines.DeRhamComplex(V0; form = :curl)` for

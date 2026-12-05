@@ -70,6 +70,154 @@ Evaluate the analytic Jacobian-vector product ``(\\partial r / \\partial u)(u)\\
 """
 function jvp! end
 
+@noinline function _throw_dg_offset(fn::String, arg::String)
+    throw(ArgumentError("$fn: $arg must use 1-based indexing"))
+end
+
+@noinline function _throw_dg_length(fn::String, arg::String, got::Int, expected::Int)
+    throw(DimensionMismatch("$fn: $arg has length $got, expected $expected"))
+end
+
+@noinline function _throw_dg_alias(fn::String, arg::String)
+    throw(ArgumentError("$fn: output aliases input $arg"))
+end
+
+@noinline function _throw_dg_dt(fn::String, dt)
+    throw(ArgumentError(
+        "$fn: dt must be a finite positive Real (not Bool), got $(repr(dt))"))
+end
+
+@noinline function _throw_dg_narrow(fn::String, outT::Type, reqT::Type)
+    throw(ArgumentError(
+        "$fn: output element type $outT cannot hold promoted element type $reqT without narrowing"))
+end
+
+@noinline function _throw_dg_eltype(fn::String, arg::String, gotT::Type)
+    throw(ArgumentError("$fn: $arg element type $gotT must be a non-Bool Real"))
+end
+
+@inline function _check_dg_vec(fn::String, arg::String, v::AbstractVector, n::Int)
+    Base.has_offset_axes(v) && _throw_dg_offset(fn, arg)
+    length(v) == n || _throw_dg_length(fn, arg, length(v), n)
+    V = eltype(v)
+    (!(V <: Real) || V === Bool) && _throw_dg_eltype(fn, arg, V)
+    return nothing
+end
+
+@inline function _check_dg_dt(fn::String, dt)
+    if !(dt isa Real) || dt isa Bool || !isfinite(dt) || dt <= 0
+        _throw_dg_dt(fn, dt)
+    end
+    return nothing
+end
+
+function _dg_midpoint_residual!(
+        F::AbstractVector,
+        model::AbstractFieldModel,
+        u_prev::AbstractVector,
+        u_next::AbstractVector,
+        dt::Real,
+        u_mid::AbstractVector,
+        diff::AbstractVector,
+        res_buf::AbstractVector
+)
+    R = promote_type(eltype(model), eltype(u_prev), eltype(u_next), typeof(dt))
+    half = inv(convert(R, 2))
+    dt_R = convert(R, dt)
+    @inbounds for i in eachindex(u_mid, diff, u_prev, u_next)
+        ui = convert(R, u_prev[i])
+        xi = convert(R, u_next[i])
+        u_mid[i] = half * ui + half * xi
+        diff[i] = xi - ui
+    end
+    mass_apply!(F, model, diff)
+    residual!(res_buf, model, u_mid)
+    @inbounds for i in eachindex(F, res_buf)
+        F[i] -= dt_R * res_buf[i]
+    end
+    return F
+end
+
+function _dg_midpoint_jvp!(
+        Jv::AbstractVector,
+        model::AbstractFieldModel,
+        u_prev::AbstractVector,
+        u_next::AbstractVector,
+        v::AbstractVector,
+        dt::Real,
+        u_mid::AbstractVector,
+        res_buf::AbstractVector
+)
+    R = promote_type(
+        eltype(model), eltype(u_prev), eltype(u_next), eltype(v), typeof(dt))
+    half = inv(convert(R, 2))
+    c = half * convert(R, dt)
+    @inbounds for i in eachindex(u_mid, u_prev, u_next)
+        u_mid[i] = half * convert(R, u_prev[i]) + half * convert(R, u_next[i])
+    end
+    mass_apply!(Jv, model, v)
+    jvp!(res_buf, model, u_mid, v)
+    @inbounds for i in eachindex(Jv, res_buf)
+        Jv[i] -= c * res_buf[i]
+    end
+    return Jv
+end
+
+# Optional two-point discrete-gradient step residual F(u_prev, u_next; dt).
+# Defaults to the implicit midpoint residual M*(u_next - u_prev) - dt*r(0.5*(u_prev + u_next)),
+# which is exact for quadratic-energy models. Models with non-quadratic energy override this
+# hook together with dg_jvp!.
+function dg_residual!(
+        F::AbstractVector,
+        model::AbstractFieldModel,
+        u_prev::AbstractVector,
+        u_next::AbstractVector,
+        dt::Real
+)
+    n = state_length(model)
+    _check_dg_vec("dg_residual!", "F", F, n)
+    _check_dg_vec("dg_residual!", "u_prev", u_prev, n)
+    _check_dg_vec("dg_residual!", "u_next", u_next, n)
+    _arrays_alias(F, u_prev) && _throw_dg_alias("dg_residual!", "u_prev")
+    _arrays_alias(F, u_next) && _throw_dg_alias("dg_residual!", "u_next")
+    _check_dg_dt("dg_residual!", dt)
+    R = promote_type(eltype(model), eltype(u_prev), eltype(u_next), typeof(dt))
+    promote_type(eltype(F), R) === eltype(F) ||
+        _throw_dg_narrow("dg_residual!", eltype(F), R)
+    u_mid = Vector{R}(undef, n)
+    diff = Vector{R}(undef, n)
+    res_buf = Vector{R}(undef, n)
+    return _dg_midpoint_residual!(F, model, u_prev, u_next, dt, u_mid, diff, res_buf)
+end
+
+# Optional analytic directional derivative (dF / du_next)(u_prev, u_next; dt) * v of
+# dg_residual! with respect to u_next along v. Defaults to the implicit midpoint JVP
+# M*v - (dt / 2) * (dr / du)(0.5*(u_prev + u_next)) * v.
+function dg_jvp!(
+        Jv::AbstractVector,
+        model::AbstractFieldModel,
+        u_prev::AbstractVector,
+        u_next::AbstractVector,
+        v::AbstractVector,
+        dt::Real
+)
+    n = state_length(model)
+    _check_dg_vec("dg_jvp!", "Jv", Jv, n)
+    _check_dg_vec("dg_jvp!", "u_prev", u_prev, n)
+    _check_dg_vec("dg_jvp!", "u_next", u_next, n)
+    _check_dg_vec("dg_jvp!", "v", v, n)
+    _arrays_alias(Jv, u_prev) && _throw_dg_alias("dg_jvp!", "u_prev")
+    _arrays_alias(Jv, u_next) && _throw_dg_alias("dg_jvp!", "u_next")
+    _arrays_alias(Jv, v) && _throw_dg_alias("dg_jvp!", "v")
+    _check_dg_dt("dg_jvp!", dt)
+    R = promote_type(
+        eltype(model), eltype(u_prev), eltype(u_next), eltype(v), typeof(dt))
+    promote_type(eltype(Jv), R) === eltype(Jv) || _throw_dg_narrow("dg_jvp!", eltype(Jv), R)
+    u_mid = Vector{R}(undef, n)
+    res_buf = Vector{R}(undef, n)
+    return _dg_midpoint_jvp!(Jv, model, u_prev, u_next, v, dt, u_mid, res_buf)
+end
+
 """
     project_constraints!(u::AbstractVector, model::AbstractFieldModel)
 
@@ -173,12 +321,54 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
     all_ok = true
     for k in 1:2
         _det_fill!(v, UInt64(0x6d68645f6a767000) + UInt64(k))
-        v_norm = LinearAlgebra.norm(v)
-        if !iszero(v_norm)
-            v ./= v_norm
+        if cubic && k == 2 && !iszero(u_norm) && applicable(layout, model)
+            # Scale each field block of v to its own magnitude in u so multi-scale cubic
+            # models do not blow up small fields in r(u ± h * v).
+            lay = layout(model)
+            nf = length(lay)
+            uf = view(u, 1:nf)
+            vf = view(v, 1:nf)
+            min_nz = zero(T)
+            for name in keys(lay)
+                uv = field_view(uf, lay, name)
+                um = isempty(uv) ? zero(T) : maximum(abs, uv)
+                if !iszero(um)
+                    fn = convert(T, um * LinearAlgebra.norm(uv ./ um))
+                    min_nz = iszero(min_nz) ? fn : min(min_nz, fn)
+                end
+            end
+            zero_scale = iszero(min_nz) ? one(T) : min(min_nz, one(T))
+            for name in keys(lay)
+                uv = field_view(uf, lay, name)
+                vv = field_view(vf, lay, name)
+                um = isempty(uv) ? zero(T) : maximum(abs, uv)
+                fn = iszero(um) ? zero_scale : convert(T, um * LinearAlgebra.norm(uv ./ um))
+                vvm = isempty(vv) ? zero(T) : maximum(abs, vv)
+                vn_blk = iszero(vvm) ? one(T) :
+                         convert(T, vvm * LinearAlgebra.norm(vv ./ vvm))
+                vv .*= (fn / vn_blk)
+            end
+            if n > nf
+                ug = abs(u[n])
+                v[n] = (iszero(ug) ? zero_scale : ug) * (v[n] >= zero(T) ? one(T) : -one(T))
+            end
+            v_max = maximum(abs, v)
+            v_norm = iszero(v_max) ? one(T) :
+                     convert(T, v_max * LinearAlgebra.norm(v ./ v_max))
+            if !iszero(v_norm) && isfinite(v_norm)
+                v ./= v_norm
+                h = v_norm
+            else
+                h = isfinite(u_norm) ? u_norm : u_max
+            end
+        else
+            v_norm = LinearAlgebra.norm(v)
+            if !iszero(v_norm)
+                v ./= v_norm
+            end
+            # Unit-norm v: step matches ||u|| (or 1 when u == 0) so u ± h*v stays at scale ||u||.
+            h = iszero(u_norm) ? one(T) : (isfinite(u_norm) ? u_norm : u_max)
         end
-        # Unit-norm v: step matches ||u|| (or 1 when u == 0) so u ± h*v stays at scale ||u||.
-        h = iszero(u_norm) ? one(T) : (isfinite(u_norm) ? u_norm : u_max)
         @. u_plus = u + h * v
         @. u_minus = u - h * v
         residual!(r_plus, model, u_plus)
