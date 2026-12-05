@@ -15,18 +15,20 @@ export FieldSpace, MultiFieldSpace, FieldLayout
 export dynamical_fields, algebraic_fields, field_view
 export CyclicBracket, RawBracket
 export bracket!, bracket, bracket_jvp!, bracket_jvp, trilinear_form
-export AbstractFieldModel, ReducedMHD
+export AbstractFieldModel, ReducedMHD, IdealMHD
 export AbstractDissipation, DoubleBracketDissipation
 export field_space, layout, state_length, has_gauge
 export mass_apply!, residual!, jvp!, project_constraints!
-export invariants, verify_structure
+export invariants, verify_structure, reconstruct_potential
 export AbstractTimeIntegrator, ImplicitMidpoint, GaussLegendreRK, stages
 export AbstractPredictor, PreviousState, LinearExtrapolation, HermiteExtrapolation
 export IntegratorCache, init_integrator, step!, reset!, integrate!
-export ChaconPreconditioner
+export ChaconPreconditioner, IdealMHDPreconditioner
 export project_l2, project_initial_condition
 export orszag_tang, alfven_wave, island_coalescence, current_sheet
 export collisionless_reconnection, lamb_dipole, loop_advection
+export alfven_wave_ideal_mhd, orszag_tang_ideal_mhd
+export loop_advection_ideal_mhd, current_sheet_ideal_mhd
 export RMHDCheckpoint, h5save, h5load
 export plot_fields, plot_invariants, plot_reconnection_growth
 
@@ -41,6 +43,7 @@ include("integrators/midpoint.jl")
 include("integrators/gauss_rk.jl")
 include("solvers/chacon_preconditioner.jl")
 include("problems/benchmarks.jl")
+include("models/ideal_mhd.jl")
 include("io.jl")
 include("plots.jl")
 

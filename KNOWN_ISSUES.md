@@ -98,3 +98,83 @@
   central difference avoids the `0 / 0`.
 - **kind:** found late
 - **found:** 2026-12-02 (`DoubleBracketDissipation` `verify_structure` clause)
+
+### K11 · `IdealMHDPreconditioner` `apply_preconditioner!` allocates on periodic `GradedMesh` inside `SimpleSplines.mass_solve!`
+
+- **location:** `src/models/ideal_mhd.jl:1102-1103`
+- **evidence:** Cold `--check-bounds=auto` runs of `apply_preconditioner!` on `GradedMesh` +
+  `Periodic()` allocate `31,232`–`35,328` bytes (`Float64`) and `24,960`–`27,648` bytes
+  (`Float32`) per call inside `SimpleSplines.mass_solve!` on CHOLMOD `FactorizedMass`
+  (`SimpleSplines v0.6.0` `src/mass.jl:532-535`, `src/tensorproduct.jl:503-504`), whereas
+  uniform periodic and uniform/graded `Dirichlet()` meshes allocate `0` bytes.
+- **kind:** upstream
+- **found:** 2026-12-04 (`IdealMHDPreconditioner` zero-allocation clause)
+
+### K12 · `IdealMHDPreconditioner` `refresh!` admits extreme positive `c` that overflows `inv(c)` or `inv(c)^2` in `apply_preconditioner!`
+
+- **location:** `src/models/ideal_mhd.jl:1027-1071`
+- **evidence:** Because `refresh!(pc, u, c)` and the five-argument `refresh!` check only
+  `isfinite(c_T) && c_T > zero(T)`, passing extreme values outside physical time-step regimes
+  (`c = nextfloat(zero(T))`, `c = floatmin(T)`, `c = 1.0f-20` in `Float32`, or
+  `c = floatmax(T)`) causes `inv(c)`, `(w.p_sol .* inv_c) .* inv_c`, or `c * r_vx` in
+  `_apply_ideal_precond!` (`src/models/ideal_mhd.jl:1081, 1107-1126`) to overflow to `±Inf`/`NaN`
+  and return non-finite entries in `z`.
+- **kind:** found late
+- **found:** 2026-12-04 (`IdealMHDPreconditioner` exactness and guards clause)
+
+### K13 · `IdealMHD` precision guards accept `Int64` vectors on `Float32` models, silently rounding large integers
+
+- **location:** `src/models/ideal_mhd.jl:307, 321, 625, 685`
+- **evidence:** `_check_ideal_unary` (`line 307`), `_check_ideal_jvp` (`line 321`), and
+  `_check_precision_input` (`lines 625, 685`) test `promote_type(T, eltype(u))`, which evaluates
+  to `Float32` for `(Float32, Int64)`. Passing an `Int64` vector to `Float32` `IdealMHD`
+  methods therefore succeeds without throwing and silently rounds integers beyond `2^24`.
+- **kind:** found late
+- **found:** 2026-12-04 (`IdealMHD` vector guards clause)
+
+### K14 · `IdealMHD` benchmark initial conditions exceed unscaled `div_v_norm` and `div_b_norm` bounds on very large domains
+
+- **location:** `src/models/ideal_mhd.jl:1268-1451`
+- **evidence:** On domains far larger than the canonical benchmark domains (such as `[0, 10000]^2`
+  in `Float32`), `‖G'‖ * ‖M1‖` scales with domain area `L^2`, so weak divergence residuals
+  (`div_v_norm = 6.1e-4`, `div_b_norm = 1.1e-3`) exceed the unscaled bound `64 * eps(T) * norm(V)`
+  even though the operator-scaled residual `‖G' * M1 * V‖ / (‖G'‖ * ‖M1 * V‖)` remains at machine
+  precision.
+- **kind:** found late
+- **found:** 2026-12-04 (`IdealMHD` benchmark initial conditions clause)
+
+### K15 · `IdealMHD` stores cold-path operator fields abstractly, so `IdealMHDPreconditioner(model)` is not `@inferred`
+
+- **location:** `src/models/ideal_mhd.jl:138-139, 166-168, 172, 994-1013`
+- **evidence:** `IdealMHD{T}` types `complex::DeRhamComplex{T}`, `space::MultiFieldSpace{T}`,
+  `M1x_op`/`M1y_op`/`M2_op::KroneckerMass{T, 2}`, and `poisson_solver::PoissonSolverSpline{T, 2}`
+  without their inner type parameters so `IdealMHD{T}` stays single-parameter and avoids
+  re-compiling `ImplicitMidpoint`, `GaussLegendreRK`, `GMRES`, and `JET` per mesh and
+  boundary-condition combination. Consequently `IdealMHDPreconditioner(model)` fails `@inferred` on
+  constructor return type, while all hot paths (`mass_apply!`, `residual!`, `jvp!`,
+  `project_constraints!`, `apply_preconditioner!`) never touch those fields and remain `@inferred`,
+  `JET.report_opt`-clean, and 0-byte allocating.
+- **kind:** defect
+- **found:** 2026-12-04 (`IdealMHD` and `IdealMHDPreconditioner` clause)
+
+### K16 · `README.md` omits `IdealMHD`, `IdealMHDPreconditioner`, `reconstruct_potential`, and the four Ideal MHD benchmarks
+
+- **location:** `README.md:5, 15-26`
+- **evidence:** `README.md` describes only `ReducedMHD`, `ChaconPreconditioner`, and the seven
+  RMHD benchmark constructors; `README.md` awaits a top-level summary update covering the
+  primitive differential-form Ideal MHD API.
+- **kind:** docs
+- **found:** 2026-12-04 (`IdealMHD` documentation clause)
+
+### K17 · `_verify_elliptic` pressure-gauge scale floor fails `verify_structure` on pure-pressure or extreme `P0 / ‖V, B‖` states
+
+- **location:** `src/models/ideal_mhd.jl:785-791`
+- **evidence:** `_verify_elliptic` floors `norm(p)` by `one(T)` assuming unit-scale velocity and
+  magnetic fields on normalized `û`. On out-of-domain states where `V = B = 0` and `P0 = 0.1`
+  (`alfven_wave_ideal_mhd(m; B0 = 0, amplitude = 0, P0 = 0.1)`), `u` consists only of
+  `O(eps(T))` projection noise (`norm(u) = 6.05e-17` `Float64`, `1.24e-7` `Float32`), yielding
+  `elliptic_error = 0.321` (`Float64`) / `0.929` (`Float32`) and `passed === false`; when
+  `P0 = 1e4` dominates unit-scale `V, B`, the `O(P0 * eps(T))` projection remainder yields
+  `elliptic_error = 1.22e-12` (`Float64`) / `1.15e-3` (`Float32`).
+- **kind:** found late
+- **found:** 2026-12-04 (`IdealMHD` `verify_structure` clause)
