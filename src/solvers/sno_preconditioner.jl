@@ -250,7 +250,6 @@ struct _SNOMHDPrecondWorkspace{T, WF, WD}
     m_nodes::Matrix{T}
     m_mid::Matrix{T}
     D_trial::Matrix{T}
-    rhs_phi::Matrix{T}
     tmp_d::Matrix{T}
     phi_sol::Matrix{T}
 end
@@ -340,7 +339,6 @@ function SNOMHDPreconditioner(
         Matrix{T}(undef, nR_d, nZ_f),
         Matrix{T}(undef, nR_d, nZ_d),
         Matrix{T}(undef, nR_f, nZ_f),
-        Matrix{T}(undef, nR_d, nZ_d),
         Matrix{T}(undef, nR_d, nZ_d),
         Matrix{T}(undef, nR_d, nZ_d),
         Matrix{T}(undef, nR_d, nZ_d)

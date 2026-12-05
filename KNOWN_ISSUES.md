@@ -321,7 +321,7 @@
 
 ### K30 · Three extreme-parameter `SNOMHDPotential` and `SNOMHDPreconditioner` edge probes were not run in final review
 
-- **location:** `src/solvers/sno_preconditioner.jl:348-352, 400-417`, `src/models/sno_mhd.jl:1317-1510`
+- **location:** `src/solvers/sno_preconditioner.jl:346-350, 398-415`, `src/models/sno_mhd.jl:1317-1510`
 - **evidence:** Five-argument `refresh!` at `dt = floatmin(T) / 2`, `SNOMHDPreconditioner`
   on a tiny-`n_bg` model near `inv_sqrt_nR3` overflow/underflow, and `verify_structure` at
   `gamma = 1 + 1e-12` could not be executed in the second review pass after its REPL session
