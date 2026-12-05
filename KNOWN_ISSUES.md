@@ -304,3 +304,52 @@
   `DiscreteGradient` addition.
 - **kind:** docs
 - **found:** 2026-12-05 (`DiscreteGradient` documentation clause)
+
+### K29 · `verify_structure` on `SNOMHDPotential` fails at `zeta .= floatmin(T)` due to IEEE 754 subnormal precision loss
+
+- **location:** `src/models/sno_mhd.jl:1360-1375`
+- **evidence:** When `zeta .= floatmin(T)` on `R ∈ [9.5, 10.5]` (`phi_max = 9.65e-313` in
+  `Float64`, `5.10f-43` in `Float32`) or `R ∈ [0.05, 0.1]` (subnormal `b_max`),
+  `project_constraints!` matches `floatmin(T) * (zeta = 1 solve)` to `0.0` relative error,
+  but IEEE 754 subnormal `phi` and `M_dir_mu * zeta` lose mantissa bits below `128 * eps(T)`
+  in `_verify_elliptic` and `_verify_invariants`, yielding `elliptic_error = 6.56e-12`
+  (`Float64`) / `4.11e-3` (`Float32`) on `R ∈ [9.5, 10.5]` (`invariant_errors.m_l2 = 1.17e-12`
+  / `6.64e-4`) and `1.25e-11` (`Float64`) / `5.75e-3` (`Float32`) on `R ∈ [0.05, 0.1]`, with
+  `passed === false`.
+- **kind:** found late
+- **found:** 2026-12-05 (`SNOMHDPotential` `verify_structure` clause)
+
+### K30 · Three extreme-parameter `SNOMHDPotential` and `SNOMHDPreconditioner` edge probes were not run in final review
+
+- **location:** `src/solvers/sno_preconditioner.jl:348-352, 400-417`, `src/models/sno_mhd.jl:1317-1510`
+- **evidence:** Five-argument `refresh!` at `dt = floatmin(T) / 2`, `SNOMHDPreconditioner`
+  on a tiny-`n_bg` model near `inv_sqrt_nR3` overflow/underflow, and `verify_structure` at
+  `gamma = 1 + 1e-12` could not be executed in the second review pass after its REPL session
+  disconnected (while the test suite, including `gamma = 1 + 1e-6` and three-argument
+  subnormal `c` checks, passed).
+- **kind:** not verified
+- **found:** 2026-12-05 (`SNOMHDPotential` and `SNOMHDPreconditioner` clauses)
+
+### K31 · `Int32` widening test for `residual!` on `Float32` `SNOMHDPotential` uses a `Float32`-exact input
+
+- **location:** `test/models/sno_mhd.jl:277-285`
+- **evidence:** `u_i32 = fill(Int32(10^9), n)` is exactly representable in `Float32`
+  (`10^9 = 5^9 * 2^9`, 21 mantissa bits), whereas `v_i32 = Int32[Int32(10^8 + i) for i in 1:n]`
+  requires more than 24 bits. The `residual!` assertion therefore checks `Float64` versus
+  `Float32` intermediate summation precision rather than non-representable `Int32` input
+  rounding (while `jvp!` tests non-representable `v_i32`, and an independent probe with
+  `Int32(10^9 + i % 7)` gives `0.0` relative difference). Using
+  `Int32[Int32(10^9 + (i % 7)) for i in 1:n]` closes the gap.
+- **kind:** missing test
+- **found:** 2026-12-05 (`SNOMHDPotential` vector and precision guards clause)
+
+### K32 · `SNOMHDPotential` computes `Int64` inputs into `Vector{BigFloat}` output using `Float64` scratch
+
+- **location:** `src/models/sno_mhd.jl:559-564, 574-576, 602-611`
+- **evidence:** `_sno_calc_eltype(Float64, Int64)` returns `float(Int64) === Float64`, so
+  calling `residual!`, `jvp!`, `dg_residual!`, or `dg_jvp!` with `out::Vector{BigFloat}` and
+  `u::Vector{Int64}` on a `Float64` `SNOMHDPotential` passes `_check_sno_out`
+  (`precision(BigFloat) = 256 >= 63`) while allocating a `Float64` workspace and computing
+  intermediate products in `Float64` rather than `BigFloat`.
+- **kind:** found late
+- **found:** 2026-12-05 (`SNOMHDPotential` vector and precision guards clause)
