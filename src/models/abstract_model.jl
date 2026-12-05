@@ -92,9 +92,15 @@ end
         "$fn: output element type $outT cannot hold promoted element type $reqT without narrowing"))
 end
 
+@noinline function _throw_dg_eltype(fn::String, arg::String, gotT::Type)
+    throw(ArgumentError("$fn: $arg element type $gotT must be a non-Bool Real"))
+end
+
 @inline function _check_dg_vec(fn::String, arg::String, v::AbstractVector, n::Int)
     Base.has_offset_axes(v) && _throw_dg_offset(fn, arg)
     length(v) == n || _throw_dg_length(fn, arg, length(v), n)
+    V = eltype(v)
+    (!(V <: Real) || V === Bool) && _throw_dg_eltype(fn, arg, V)
     return nothing
 end
 
@@ -119,8 +125,8 @@ function _dg_midpoint_residual!(
     half = inv(convert(R, 2))
     dt_R = convert(R, dt)
     @inbounds for i in eachindex(u_mid, diff, u_prev, u_next)
-        ui = u_prev[i]
-        xi = u_next[i]
+        ui = convert(R, u_prev[i])
+        xi = convert(R, u_next[i])
         u_mid[i] = half * ui + half * xi
         diff[i] = xi - ui
     end
@@ -147,7 +153,7 @@ function _dg_midpoint_jvp!(
     half = inv(convert(R, 2))
     c = half * convert(R, dt)
     @inbounds for i in eachindex(u_mid, u_prev, u_next)
-        u_mid[i] = half * u_prev[i] + half * u_next[i]
+        u_mid[i] = half * convert(R, u_prev[i]) + half * convert(R, u_next[i])
     end
     mass_apply!(Jv, model, v)
     jvp!(res_buf, model, u_mid, v)
@@ -311,16 +317,16 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
 
     u_max = isempty(u) ? zero(T) : maximum(abs, u)
     u_norm = iszero(u_max) ? zero(T) : convert(T, u_max * LinearAlgebra.norm(u ./ u_max))
-    lay = layout(model)
-    nf = length(lay)
-    uf = view(u, 1:nf)
     max_rel = zero(T)
     all_ok = true
     for k in 1:2
         _det_fill!(v, UInt64(0x6d68645f6a767000) + UInt64(k))
-        if cubic && k == 2 && !iszero(u_norm)
+        if cubic && k == 2 && !iszero(u_norm) && applicable(layout, model)
             # Scale each field block of v to its own magnitude in u so multi-scale cubic
             # models do not blow up small fields in r(u ± h * v).
+            lay = layout(model)
+            nf = length(lay)
+            uf = view(u, 1:nf)
             vf = view(v, 1:nf)
             min_nz = zero(T)
             for name in keys(lay)

@@ -22,7 +22,7 @@
 
 ### K3 · Quadratic `residual!` underflows to subnormal/zero below `sqrt(floatmin(T))` in `verify_structure`
 
-- **location:** `src/models/abstract_model.jl:182-186`
+- **location:** `src/models/abstract_model.jl:372-376`
 - **evidence:** Because `ReducedMHD` has a quadratic residual `r(u) ~ u^2`, calling
   `verify_structure(m, u)` on a state with magnitude below `sqrt(floatmin(T))` (for example
   `u = 1e-160 .* randn(MersenneTwister(1), Float64, state_length(m))` on a 6x7 periodic
@@ -35,10 +35,10 @@
 
 ### K4 · `_verify_jvp` overflows `T(2) * h` to `Inf` when `h > floatmax(T) / 2` on linear custom models
 
-- **location:** `src/models/abstract_model.jl:186`
+- **location:** `src/models/abstract_model.jl:376`
 - **evidence:** In `_verify_jvp`, `h = iszero(u_norm) ? one(T) : (isfinite(u_norm) ? u_norm : u_max)`
   sets `h > floatmax(T) / 2` when `norm(u) > floatmax(T) / 2`, so `T(2) * h` in
-  `@. jv_fd = (r_plus - r_minus) / (T(2) * h)` (line 186) and `fd_scale` (line 188) overflows to
+  `@. jv_fd = (r_plus - r_minus) / (T(2) * h)` (line 376) and `fd_scale` (line 378) overflows to
   `Inf` and yields `jv_fd == 0`. Unreachable for quadratic `ReducedMHD` (whose residual overflows
   well below `sqrt(floatmax(T))`), but reachable for a custom linear `AbstractFieldModel` whose
   `residual!` stays finite near `floatmax(T)`.
@@ -89,7 +89,7 @@
 
 ### K9 · `_verify_jvp` produces `NaN` on cubic models when `h / 2` underflows to zero at subnormal state magnitude
 
-- **location:** `src/models/abstract_model.jl:191-196`
+- **location:** `src/models/abstract_model.jl:381-386`
 - **evidence:** When `_is_cubic_residual(model)` is `true` and `u` has subnormal magnitude
   `nextfloat(zero(T))`, `h_half = h / T(2)` underflows to `zero(T)`, so
   `@. d_half = (r_plus - r_minus) / (T(2) * h_half)` evaluates `0 / 0 = NaN` and
@@ -260,3 +260,47 @@
   closes this gap.
 - **kind:** found late
 - **found:** 2026-12-05 (`reconnection_inertial_mhd` clause)
+
+### K25 · `invariants` on `SNOMHDPotential` returns `min_temperature = NaN` on a zero state
+
+- **location:** `src/models/sno_mhd.jl:1240, 1246`
+- **evidence:** Because `invariants(model, u)` evaluates the un-clamped quadrature-grid
+  temperature `tv = (sv / mv) * R_pow_2m2g_q[i]` without clamping `m` away from zero,
+  calling `invariants(m, zeros(T, state_length(m)))` computes `0 / 0 = NaN` and returns
+  `min_temperature = NaN` in `Float64` and `Float32`.
+- **kind:** found late
+- **found:** 2026-12-05 (`SNOMHDPotential` `invariants` clause)
+
+### K26 · `SNOMHDPotential` cold constructors and `init_integrator(..., DiscreteGradient(), ...)` are not `@inferred`
+
+- **location:** `src/models/sno_mhd.jl:307, 473-485`, `src/integrators/discrete_gradient.jl:160-203`
+- **evidence:** `SNOMHDPotential(mR, mZ, p; bracket)` and `SNOMHDPotential(b_free; bracket)`
+  branch on the runtime keyword `bracket::Symbol` between `CyclicBracket` and `RawBracket`,
+  and `init_integrator(m, DiscreteGradient(), u0, dt)` branches on runtime `linsolve` and
+  `_uses_default_dg_hooks`. Cold constructors therefore return a small `Union` under
+  `@inferred`, while all hot paths (`mass_apply!`, `residual!`, `jvp!`, `dg_residual!`,
+  `dg_jvp!`, `project_constraints!`, `invariants`, `refresh!`, `apply_preconditioner!`,
+  `step!`, `integrate!`, `reset!`, `blob_sno_mhd`) infer concretely, pass `JET.report_opt`,
+  and allocate 0 bytes where specified.
+- **kind:** defect
+- **found:** 2026-12-05 (`SNOMHDPotential` and `DiscreteGradient` clauses)
+
+### K27 · `README.md` omits `SNOMHDPotential`, `DiscreteGradient`, `SNOMHDPreconditioner`, and `blob_sno_mhd`
+
+- **location:** `README.md:5, 15-26`
+- **evidence:** `README.md` lists only `ReducedMHD`, `ChaconPreconditioner`, and the seven
+  RMHD benchmark constructors; `README.md` awaits a top-level summary update covering the
+  SNO-MHD and `DiscreteGradient` APIs (while `docs/src/index.md` and
+  `docs/src/library/api.md` document them).
+- **kind:** docs
+- **found:** 2026-12-05 (`SNOMHDPotential` documentation clause; K16, K23)
+
+### K28 · `AbstractTimeIntegrator` docstring omits `DiscreteGradient`
+
+- **location:** `src/integrators/midpoint.jl:7`
+- **evidence:** The docstring of `AbstractTimeIntegrator` states
+  `Concrete subtypes are [ImplicitMidpoint](@ref) and [GaussLegendreRK](@ref).` and omits
+  `DiscreteGradient`; `src/integrators/midpoint.jl` is outside the file scope of the
+  `DiscreteGradient` addition.
+- **kind:** docs
+- **found:** 2026-12-05 (`DiscreteGradient` documentation clause)

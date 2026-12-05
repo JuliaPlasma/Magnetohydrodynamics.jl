@@ -2,6 +2,7 @@ using ForwardDiff
 using GeometricSolvers
 using LinearAlgebra
 using Magnetohydrodynamics
+using PoissonSolvers
 using Random
 using SimpleSplines
 using SparseArrays
@@ -78,6 +79,33 @@ end
 Magnetohydrodynamics.invariants(m::_CorruptJVPModel, u) = invariants(m.inner, u)
 Magnetohydrodynamics._is_cubic_residual(::_CorruptJVPModel) = true
 
+struct _MinimalCubicNoLayoutModel{T <: AbstractFloat} <: AbstractFieldModel
+    c::T
+end
+Base.eltype(::_MinimalCubicNoLayoutModel{T}) where {T} = T
+Magnetohydrodynamics.state_length(::_MinimalCubicNoLayoutModel) = 1
+Magnetohydrodynamics._is_cubic_residual(::_MinimalCubicNoLayoutModel) = true
+function Magnetohydrodynamics.mass_apply!(
+        out::AbstractVector, ::_MinimalCubicNoLayoutModel, u::AbstractVector)
+    copyto!(out, u)
+    return out
+end
+function Magnetohydrodynamics.residual!(
+        r::AbstractVector, m::_MinimalCubicNoLayoutModel, u::AbstractVector)
+    r[1] = m.c * u[1]
+    return r
+end
+function Magnetohydrodynamics.jvp!(
+        jv::AbstractVector, m::_MinimalCubicNoLayoutModel,
+        ::AbstractVector, v::AbstractVector)
+    jv[1] = m.c * v[1]
+    return jv
+end
+function Magnetohydrodynamics.invariants(
+        ::_MinimalCubicNoLayoutModel{T}, u::AbstractVector) where {T}
+    return (; energy = convert(T, u[1]^2))
+end
+
 @testset "SNOMHDPotential construction, layout, and parameter guards" begin
     for T in (Float64, Float32)
         mR, mZ = _make_sno_meshes(T, 6, 5; graded = false)
@@ -134,8 +162,19 @@ Magnetohydrodynamics._is_cubic_residual(::_CorruptJVPModel) = true
             @test_throws r"^ArgumentError: SNOMHDPotential: nq must be" SNOMHDPotential(
                 mR, mZ, 2; nq = bad_nq)
         end
+        # Rank-deficient quadrature (fewer quadrature points than Free() basis functions)
+        mR_2 = UniformMesh(2, convert(T, 9.5) .. convert(T, 10.5))
+        mZ_2 = UniformMesh(2, convert(T, -0.5) .. convert(T, 0.5))
+        @test_throws r"^ArgumentError: SNOMHDPotential: quadrature order nq" SNOMHDPotential(
+            mR_2, mZ_2, 1; nq = 1)
         @test_throws r"^ArgumentError: SNOMHDPotential: bracket must be :cyclic or :raw" SNOMHDPotential(
             mR, mZ, 2; bracket = :bogus)
+
+        # Background pressure n_bg * T_bg underflow rejected in Float32
+        if T === Float32
+            @test_throws r"^ArgumentError: SNOMHDPotential: background pressure n_bg \* T_bg" SNOMHDPotential(
+                mR, mZ, 2; n_bg = 1.0f-25, T_bg = 1.0f-25)
+        end
 
         # Non-Free basis rejected in basis constructor
         b_dir = BSplineBasis(mR, 2, Dirichlet()) ⊗ BSplineBasis(mZ, 2, Dirichlet())
@@ -234,12 +273,55 @@ end
                 m, Float64.(u))
             @test_throws r"^ArgumentError: invariants: u element type Int64 cannot be represented" invariants(
                 m, fill(Int64(10^9), n))
+
+            # Int32 input into Float64 output on a Float32 model must compute in Float64 without narrowing
+            u_i32 = fill(Int32(10^9), n)
+            v_i32 = Int32[Int32(10^8 + i) for i in 1:n]
+            r_i32 = zeros(Float64, n)
+            r_f64 = zeros(Float64, n)
+            residual!(r_i32, m, u_i32)
+            residual!(r_f64, m, Float64.(u_i32))
+            @test norm(r_i32 .- r_f64) <= 16 * eps(Float64) * max(norm(r_f64), 1.0)
+
+            jv_i32 = zeros(Float64, n)
+            jv_f64 = zeros(Float64, n)
+            jvp!(jv_i32, m, u_i32, v_i32)
+            jvp!(jv_f64, m, Float64.(u_i32), Float64.(v_i32))
+            @test norm(jv_i32 .- jv_f64) <= 16 * eps(Float64) * max(norm(jv_f64), 1.0)
         else
             @test_throws r"^ArgumentError: residual!: output element type Float32 cannot hold" residual!(
                 zeros(Float32, n), m, u)
         end
         @test_throws r"^ArgumentError: residual!: u element type" residual!(
             out, m, fill(true, n))
+
+        # Subnormal and floatmin(T) zeta in project_constraints! must not overflow inv(b_max)
+        # (exercise both warm-start phi == 0 and rejected-guess phi == 1 paths)
+        for z_tiny in (floatmin(T), floatmin(T) / convert(T, 1e4))
+            for phi_init in (zero(T), one(T))
+                u_tiny = blob_sno_mhd(m; blobs = _smooth_blobs(T), phi0 = zero(T))
+                fill!(field_view(u_tiny, layout(m), :zeta), z_tiny)
+                fill!(field_view(u_tiny, layout(m), :phi), phi_init)
+                @test project_constraints!(u_tiny, m) === u_tiny
+                @test all(isfinite, u_tiny)
+            end
+        end
+        u_small_norm = blob_sno_mhd(m; blobs = _smooth_blobs(T), phi0 = zero(T))
+        fill!(field_view(u_small_norm, layout(m), :zeta), convert(T, 1e6) * floatmin(T))
+        @test project_constraints!(u_small_norm, m) === u_small_norm
+        @test verify_structure(m, u_small_norm).passed
+
+        # Overflowing RHS b = -M_dir_mu * zeta must throw at the RHS finiteness check
+        mR_ov = UniformMesh(3, convert(T, 1.0) .. convert(T, 100.0))
+        mZ_ov = UniformMesh(3, convert(T, -50.0) .. convert(T, 50.0))
+        m_ov = SNOMHDPotential(mR_ov, mZ_ov, 1)
+        u_huge = blob_sno_mhd(m_ov;
+            blobs = ((convert(T, 50.0), zero(T), convert(T, 20.0),
+                convert(T, 0.5), convert(T, 1.0)),),
+            phi0 = zero(T))
+        fill!(field_view(u_huge, layout(m_ov), :zeta), floatmax(T))
+        @test_throws r"^ArgumentError: project_constraints!: elliptic right-hand side is non-finite" project_constraints!(
+            u_huge, m_ov)
     end
 end
 
@@ -345,7 +427,17 @@ end
             @test !vs_raw.passed
             @test vs_raw.bracket_error > convert(T, 1e-2)
         end
+
+        # Minimal cubic AbstractFieldModel without layout(model) must pass verify_structure
+        m_min = _MinimalCubicNoLayoutModel(convert(T, 0.3) * floatmax(T))
+        @test verify_structure(m_min, T[one(T)]).passed
     end
+
+    # Multi-scale gamma = 1 + 1e-6 (large V(R) ~ 1e6) must still pass verify_structure
+    mR_g, mZ_g = _make_sno_meshes(Float64, 5, 5; graded = false)
+    m_gam = SNOMHDPotential(mR_g, mZ_g, 2; gamma = 1.0 + 1e-6)
+    u_gam = blob_sno_mhd(m_gam; blobs = _smooth_blobs(Float64), phi0 = 0.02)
+    @test verify_structure(m_gam, u_gam).passed
 end
 
 @testset "DiscreteGradient 50-step exact conservation, order, ImplicitMidpoint comparison, and RawBracket control" begin
@@ -437,13 +529,13 @@ end
             @test abs(v1 - v0) / max(abs(v0), one(T)) <= bound
         end
 
-        # RawBracket control at nq = p = 2: CyclicBracket conserves all invariants while
-        # RawBracket under-integrates triple products and breaks conservation
+        # RawBracket control at nq = p = 2 over 50 steps at dt = 0.01: CyclicBracket conserves
+        # all invariants while RawBracket under-integrates triple products and breaks conservation
         m_cyc_q = SNOMHDPotential(mR, mZ, 2; nq = 2, bracket = :cyclic)
         m_raw_q = SNOMHDPotential(mR, mZ, 2; nq = 2, bracket = :raw)
         u0_q = blob_sno_mhd(m_cyc_q; blobs = _smooth_blobs(T), phi0 = convert(T, 0.08))
         inv0_q = invariants(m_cyc_q, u0_q)
-        dt_q = convert(T, 0.03)
+        dt_q = convert(T, 0.01)
 
         u_cq = copy(u0_q)
         pc_cq = SNOMHDPreconditioner(m_cyc_q)
@@ -451,8 +543,9 @@ end
             preconditioner = pc_cq, forcing = GeometricSolvers.EisenstatWalkerChoice2())
         c_cq = init_integrator(m_cyc_q, DiscreteGradient(), u_cq, dt_q;
             linsolve = ls_cq, f_abstol = abstol)
-        res_cq = integrate!(u_cq, c_cq, 20)
+        res_cq = integrate!(u_cq, c_cq, 50)
         @test res_cq.converged
+        @test res_cq.steps == 50
         inv_cq = invariants(m_cyc_q, u_cq)
         max_cq_drift = maximum(
             abs(getfield(inv_cq, k) - getfield(inv0_q, k)) /
@@ -467,8 +560,9 @@ end
             preconditioner = pc_raw, forcing = GeometricSolvers.EisenstatWalkerChoice2())
         c_raw = init_integrator(m_raw_q, DiscreteGradient(), u_raw, dt_q;
             linsolve = ls_raw, f_abstol = abstol)
-        res_raw = integrate!(u_raw, c_raw, 20)
+        res_raw = integrate!(u_raw, c_raw, 50)
         @test res_raw.converged
+        @test res_raw.steps == 50
         inv_raw = invariants(m_raw_q, u_raw)
         max_raw_drift = maximum(
             abs(getfield(inv_raw, k) - getfield(inv0_q, k)) /
@@ -590,6 +684,75 @@ end
                       max(abs(dot(ra_phi, pb)), abs(dot(rb_phi, pa)), one(T))
             @test sym_err <= 64 * eps(T)
 
+            # Verify congruent density scaling D_ij = (n_ij / n_bg)^(-density_exponent) * (n_bg * R0^3)^(-1/2)
+            # at interior Greville nodes and coupled (zeta, phi) block elimination with nonzero r_zeta
+            b_free = SimpleSplines.basis(field_space(m)[:m])
+            b_dir = SimpleSplines.basis(field_space(m)[:phi])
+            bR_d, bZ_d = SimpleSplines.bases(b_dir)
+            R_nodes = collect(T, SimpleSplines.nodes(bR_d))
+            Z_nodes = collect(T, SimpleSplines.nodes(bZ_d))
+            m_sp = SimpleSplines.Spline(b_free, Matrix(field_view(u, lay, :m)))
+            ps_ref = PoissonSolvers.PoissonSolverSpline(b_dir)
+            inv_sqrt_nR3_ref = (inv(sqrt(m.n_bg)) * inv(m.R0)) * inv(sqrt(m.R0))
+
+            for gamma_p in (zero(T), convert(T, 0.5))
+                pc_g = SNOMHDPreconditioner(m; density_exponent = gamma_p)
+                GeometricSolvers.refresh!(pc_g, u, c_val)
+                D_ref = Matrix{T}(undef, length(R_nodes), length(Z_nodes))
+                for j in eachindex(Z_nodes), i in eachindex(R_nodes)
+
+                    n_ij = m_sp((R_nodes[i], Z_nodes[j])) / (R_nodes[i]^2)
+                    D_ref[i, j] = ((n_ij / m.n_bg)^(-gamma_p)) * inv_sqrt_nR3_ref
+                end
+                @test norm(pc_g.D .- D_ref) <= 64 * eps(T) * max(norm(D_ref), one(T))
+
+                # Check r_zeta != 0, r_phi == 0: z_phi = -D * K0^(-1) * D * r_zeta
+                r_zonly = zeros(T, n)
+                field_view(r_zonly, lay, :zeta) .= randn(rng, T, size(b_dir)...)
+                z_zonly = zeros(T, n)
+                GeometricSolvers.apply_preconditioner!(z_zonly, pc_g, r_zonly)
+                rhs_z = -D_ref .* Matrix(field_view(r_zonly, lay, :zeta))
+                phi_z_ref = similar(rhs_z)
+                PoissonSolvers.solve!(phi_z_ref, ps_ref, rhs_z)
+                phi_z_ref .*= D_ref
+                z_phi_zonly = Matrix(field_view(z_zonly, lay, :phi))
+                @test norm(z_phi_zonly) > zero(T)
+                @test norm(z_phi_zonly .- phi_z_ref) <=
+                      64 * eps(T) * max(norm(phi_z_ref), one(T))
+
+                # Check full nonzero (r_m, r_sigma, r_zeta, r_phi): mass solves + coupled (zeta, phi)
+                r_full = randn(rng, T, n)
+                z_full = zeros(T, n)
+                GeometricSolvers.apply_preconditioner!(z_full, pc_g, r_full)
+                Mz = similar(z_full)
+                mass_apply!(Mz, m, z_full)
+                for fld in (:m, :sigma, :zeta)
+                    @test norm(field_view(Mz, lay, fld) .- field_view(r_full, lay, fld)) <=
+                          64 * eps(T) * max(norm(field_view(r_full, lay, fld)), one(T))
+                end
+                rhs_full = -D_ref .* (Matrix(field_view(r_full, lay, :zeta)) .+
+                            Matrix(field_view(r_full, lay, :phi)) ./ c_val)
+                phi_full_ref = similar(rhs_full)
+                PoissonSolvers.solve!(phi_full_ref, ps_ref, rhs_full)
+                phi_full_ref .*= D_ref
+                z_phi_full = Matrix(field_view(z_full, lay, :phi))
+                @test norm(z_phi_full .- phi_full_ref) <=
+                      64 * eps(T) * max(norm(phi_full_ref), one(T))
+            end
+
+            # Distinct density_exponent (0.5 vs 0.0) must materially scale apply_preconditioner! output
+            pc_0 = SNOMHDPreconditioner(m; density_exponent = zero(T))
+            pc_half = SNOMHDPreconditioner(m; density_exponent = convert(T, 0.5))
+            GeometricSolvers.refresh!(pc_0, u, c_val)
+            GeometricSolvers.refresh!(pc_half, u, c_val)
+            z_0 = zeros(T, n)
+            z_half = zeros(T, n)
+            GeometricSolvers.apply_preconditioner!(z_0, pc_0, r_a)
+            GeometricSolvers.apply_preconditioner!(z_half, pc_half, r_a)
+            zp0 = field_view(z_0, lay, :phi)
+            zph = field_view(z_half, lay, :phi)
+            @test norm(zph .- zp0) / norm(zp0) > convert(T, 0.1)
+
             # 0-byte apply_preconditioner! on Vector and SubArray
             # Skipped where a run forces --check-bounds=yes.
             if Base.JLOptions().check_bounds != 1
@@ -617,8 +780,9 @@ end
             @test_throws r"^ArgumentError: refresh!: evaluated density n must be finite and strictly positive" GeometricSolvers.refresh!(
                 pc, nothing, u_neg, r, (; model = m, u_prev = u_neg, dt = convert(T, 0.1)))
 
-            # Invalid c / dt, mismatched model, length, offset, aliasing
-            for bad_c in (zero(T), convert(T, -0.1), T(NaN), T(Inf), true)
+            # Invalid c / dt (including subnormal c whose inv(c) overflows), mismatched model, length, offset, aliasing
+            for bad_c in (zero(T), convert(T, -0.1), T(NaN), T(Inf), true,
+                nextfloat(zero(T)), convert(T, 2) * nextfloat(zero(T)))
                 @test_throws r"^ArgumentError: refresh!: c must be a finite positive Real" GeometricSolvers.refresh!(
                     pc, u, bad_c)
                 @test_throws r"^ArgumentError: refresh!: dt must yield a finite positive c" GeometricSolvers.refresh!(
@@ -637,6 +801,21 @@ end
                 r, pc, r)
         end
     end
+
+    # Large R0 in Float32 where R0^3 overflows Float32 but sqrt(n_bg)*R0*sqrt(R0) is finite
+    mR_big = UniformMesh(4, 1.5f13 .. (1.5f13 + 1.0f7))
+    mZ_big = UniformMesh(4, -5.0f6 .. 5.0f6)
+    m_big = SNOMHDPotential(mR_big, mZ_big, 2; gamma = 1.1f0, n_bg = 0.1f0, T_bg = 1.0f0)
+    u_big = blob_sno_mhd(
+        m_big; blobs = ((1.5f13 + 5.0f6, 0.0f0, 2.0f6, 0.05f0, 0.5f0),), phi0 = 0.0f0)
+    @test isinf(m_big.R0^3)
+    @test all(isfinite, u_big)
+    pc_big = SNOMHDPreconditioner(m_big)
+    GeometricSolvers.refresh!(pc_big, u_big, 0.01f0)
+    z_big = zeros(Float32, state_length(m_big))
+    r_big = ones(Float32, state_length(m_big))
+    GeometricSolvers.apply_preconditioner!(z_big, pc_big, r_big)
+    @test all(isfinite, z_big)
 
     # 16x16 blob_sno_mhd step: FGMRES strictly reduces total GMRES iterations vs unpreconditioned
     # GMRES and matches UMFPACKFactorization (Float64) / LUFactorization (Float32)
@@ -717,30 +896,136 @@ end
         @test inv0.excess_mass > zero(T)
         @test inv0.excess_energy > zero(T)
 
+        # Direct value checks for internal_energy, excess_mass, excess_energy, and quadrature
+        # minima (including R^(-2) and R^(2 - 2*gamma) factors and un-clamped negative values)
+        for gamma_val in (convert(T, 5) / convert(T, 3), convert(T, 2))
+            mR_i, mZ_i = _make_sno_meshes(T, 6, 5; graded = true)
+            m_i = SNOMHDPotential(mR_i, mZ_i, 2; gamma = gamma_val,
+                n_bg = convert(T, 0.2), T_bg = convert(T, 1.5))
+            u_i = blob_sno_mhd(m_i; blobs = _smooth_blobs(T), phi0 = convert(T, 0.04))
+            inv_i = invariants(m_i, u_i)
+
+            fs_i = field_space(m_i)[:m]
+            lay_i = layout(m_i)
+            qR_i, _ = SimpleSplines.quadratures(fs_i.quadrature)
+            R_q = collect(T, SimpleSplines.quadrature_nodes(qR_i))
+            W_w = fs_i.W_weighted
+            m_q = fs_i.X0T * field_view(u_i, lay_i, :m) * fs_i.Y0
+            s_q = fs_i.X0T * field_view(u_i, lay_i, :sigma) * fs_i.Y0
+            m_bg_q = fs_i.X0T * fs_i.lift * fs_i.Y0
+            s_bg_q = fs_i.X0T * field_space(m_i)[:sigma].lift * fs_i.Y0
+            V_q = [r^(convert(T, 2) - convert(T, 2) * gamma_val) / (gamma_val - one(T))
+                   for r in R_q]
+
+            U_ref = convert(T, sum(W_w[i, j] * s_q[i, j] * V_q[i]
+            for i in axes(W_w, 1), j in axes(W_w, 2)))
+            ex_m_ref = convert(T,
+                sum(W_w[i, j] * (m_q[i, j] - m_bg_q[i, j])
+                for i in axes(W_w, 1), j in axes(W_w, 2)))
+            ex_e_ref = convert(T,
+                inv_i.kinetic_energy +
+                sum(W_w[i, j] * (s_q[i, j] - s_bg_q[i, j]) * V_q[i]
+                for i in axes(W_w, 1), j in axes(W_w, 2)))
+            min_n_ref = minimum(m_q[i, j] / (R_q[i]^2)
+            for i in axes(m_q, 1), j in axes(m_q, 2))
+            min_T_ref = minimum((s_q[i, j] / m_q[i, j]) *
+                                (R_q[i]^(convert(T, 2) - convert(T, 2) * gamma_val))
+            for i in axes(m_q, 1), j in axes(m_q, 2))
+
+            @test isapprox(inv_i.internal_energy, U_ref; rtol = 64 * eps(T))
+            @test isapprox(inv_i.energy, inv_i.kinetic_energy + inv_i.internal_energy;
+                rtol = 64 * eps(T))
+            @test isapprox(inv_i.excess_mass, ex_m_ref; rtol = 64 * eps(T))
+            @test abs(inv_i.mass - inv_i.excess_mass) > convert(T, 0.1) * abs(inv_i.mass)
+            @test isapprox(inv_i.excess_energy, ex_e_ref; rtol = 64 * eps(T))
+            @test abs(inv_i.energy - inv_i.excess_energy) >
+                  convert(T, 0.1) * abs(inv_i.energy)
+            @test isapprox(inv_i.min_m, minimum(m_q); rtol = 64 * eps(T))
+            @test isapprox(inv_i.min_sigma, minimum(s_q); rtol = 64 * eps(T))
+            @test isapprox(inv_i.min_density, min_n_ref; rtol = 64 * eps(T))
+            @test isapprox(inv_i.min_temperature, min_T_ref; rtol = 64 * eps(T))
+            @test abs(inv_i.min_temperature - minimum(s_q ./ m_q)) >
+                  convert(T, 0.5) * abs(inv_i.min_temperature)
+
+            # Negative field values must NOT be clamped at zero
+            u_neg = copy(u_i)
+            field_view(u_neg, lay_i, :m)[1, 1] = convert(T, -50.0)
+            field_view(u_neg, lay_i, :sigma)[1, 1] = convert(T, -5.0e4)
+            inv_neg = invariants(m_i, u_neg)
+            m_q_neg = fs_i.X0T * field_view(u_neg, lay_i, :m) * fs_i.Y0
+            s_q_neg = fs_i.X0T * field_view(u_neg, lay_i, :sigma) * fs_i.Y0
+            @test inv_neg.min_m < zero(T)
+            @test inv_neg.min_sigma < zero(T)
+            @test inv_neg.min_density < zero(T)
+            @test inv_neg.min_temperature < zero(T)
+            @test isapprox(inv_neg.min_m, minimum(m_q_neg); rtol = 64 * eps(T))
+            @test isapprox(inv_neg.min_sigma, minimum(s_q_neg); rtol = 64 * eps(T))
+            @test isapprox(inv_neg.min_density,
+                minimum(m_q_neg[i, j] / (R_q[i]^2)
+                for i in axes(m_q_neg, 1), j in axes(m_q_neg, 2));
+                rtol = 64 * eps(T))
+            @test isapprox(inv_neg.min_temperature,
+                minimum((s_q_neg[i, j] / m_q_neg[i, j]) *
+                        (R_q[i]^(convert(T, 2) - convert(T, 2) * gamma_val))
+                for i in axes(m_q_neg, 1), j in axes(m_q_neg, 2));
+                rtol = 64 * eps(T))
+        end
+
         # Evaluate projected m(R, Z) and sigma(R, Z) against analytical Gaussian formulas
-        # on a well-resolved 24x24 mesh (h / w = 0.52)
-        mR24, mZ24 = _make_sno_meshes(T, 24, 24; graded = false)
-        m24 = SNOMHDPotential(mR24, mZ24, 2)
-        u24 = blob_sno_mhd(m24)
-        b_free = SimpleSplines.basis(field_space(m24)[:m])
-        m_sp = SimpleSplines.Spline(b_free, Matrix(field_view(u24, layout(m24), :m)))
-        s_sp = SimpleSplines.Spline(b_free, Matrix(field_view(u24, layout(m24), :sigma)))
+        # and verify L2(Omega, mu) convergence from 12x12 to 24x24
         gamma_T = convert(T, 5) / convert(T, 3)
         n_bg_T = convert(T, 0.1)
         T_bg_T = one(T)
         R_b, Z_b, w_b, A_n, A_T = convert(T, 9.85), zero(T), convert(T, 0.08),
         one(T), convert(T, 20.0)
-        for (R_pt, Z_pt) in ((convert(T, 9.85), zero(T)),
-            (convert(T, 9.93), convert(T, 0.04)),
-            (convert(T, 10.3), convert(T, -0.3)))
-            g = exp(-((R_pt - R_b)^2 + (Z_pt - Z_b)^2) / (convert(T, 2) * w_b^2))
-            n_ex = n_bg_T + A_n * g
-            T_ex = T_bg_T + A_T * g
-            m_ex = n_ex * R_pt^2
-            s_ex = n_ex * T_ex * R_pt^(convert(T, 2) * gamma_T)
-            @test abs(m_sp((R_pt, Z_pt)) - m_ex) / abs(m_ex) <= convert(T, 5e-3)
-            @test abs(s_sp((R_pt, Z_pt)) - s_ex) / abs(s_ex) <= convert(T, 5e-3)
+        l2_errs_m = T[]
+        l2_errs_s = T[]
+        for N_ref in (12, 24)
+            mR_r, mZ_r = _make_sno_meshes(T, N_ref, N_ref; graded = false)
+            m_r = SNOMHDPotential(mR_r, mZ_r, 2)
+            u_r = blob_sno_mhd(m_r)
+            fs_r = field_space(m_r)[:m]
+            qR_r, qZ_r = SimpleSplines.quadratures(fs_r.quadrature)
+            R_qr = collect(T, SimpleSplines.quadrature_nodes(qR_r))
+            Z_qr = collect(T, SimpleSplines.quadrature_nodes(qZ_r))
+            m_qr = fs_r.X0T * field_view(u_r, layout(m_r), :m) * fs_r.Y0
+            s_qr = fs_r.X0T * field_view(u_r, layout(m_r), :sigma) * fs_r.Y0
+            err_m_sq = zero(T)
+            err_s_sq = zero(T)
+            for j in eachindex(Z_qr), i in eachindex(R_qr)
+
+                r_pt, z_pt = R_qr[i], Z_qr[j]
+                g = exp(-((r_pt - R_b)^2 + (z_pt - Z_b)^2) / (convert(T, 2) * w_b^2))
+                n_ex = n_bg_T + A_n * g
+                T_ex = T_bg_T + A_T * g
+                m_ex = n_ex * r_pt^2
+                s_ex = n_ex * T_ex * r_pt^(convert(T, 2) * gamma_T)
+                w_ij = fs_r.W_weighted[i, j]
+                err_m_sq += w_ij * (m_qr[i, j] - m_ex)^2
+                err_s_sq += w_ij * (s_qr[i, j] - s_ex)^2
+            end
+            push!(l2_errs_m, sqrt(err_m_sq))
+            push!(l2_errs_s, sqrt(err_s_sq))
+            if N_ref == 24
+                b_free = SimpleSplines.basis(fs_r)
+                m_sp = SimpleSplines.Spline(b_free, Matrix(field_view(u_r, layout(m_r), :m)))
+                s_sp = SimpleSplines.Spline(
+                    b_free, Matrix(field_view(u_r, layout(m_r), :sigma)))
+                for (R_pt, Z_pt) in ((convert(T, 9.85), zero(T)),
+                    (convert(T, 9.93), convert(T, 0.04)),
+                    (convert(T, 10.3), convert(T, -0.3)))
+                    g = exp(-((R_pt - R_b)^2 + (Z_pt - Z_b)^2) / (convert(T, 2) * w_b^2))
+                    n_ex = n_bg_T + A_n * g
+                    T_ex = T_bg_T + A_T * g
+                    m_ex = n_ex * R_pt^2
+                    s_ex = n_ex * T_ex * R_pt^(convert(T, 2) * gamma_T)
+                    @test abs(m_sp((R_pt, Z_pt)) - m_ex) / abs(m_ex) <= convert(T, 5e-3)
+                    @test abs(s_sp((R_pt, Z_pt)) - s_ex) / abs(s_ex) <= convert(T, 5e-3)
+                end
+            end
         end
+        @test l2_errs_m[2] < l2_errs_m[1] / convert(T, 4)
+        @test l2_errs_s[2] < l2_errs_s[1] / convert(T, 4)
 
         # Starting from rest (phi0 = 0) generates nonzero interchange-driven kinetic energy
         # while conserving total energy

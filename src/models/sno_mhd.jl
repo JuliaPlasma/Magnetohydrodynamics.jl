@@ -344,6 +344,15 @@ function SNOMHDPotential(
         throw(ArgumentError(
             "SNOMHDPotential: Dirichlet space must have at least one interior basis function per axis"))
     end
+    nR_free = SimpleSplines.nbasis(bR_free)
+    nZ_free = SimpleSplines.nbasis(bZ_free)
+    Q_R_chk = nq_tuple[1] * (length(bpR) - 1)
+    Q_Z_chk = nq_tuple[2] * (length(bpZ) - 1)
+    if Q_R_chk < nR_free || Q_Z_chk < nZ_free
+        throw(ArgumentError(
+            "SNOMHDPotential: quadrature order nq = $nq_tuple yields fewer quadrature points " *
+            "($Q_R_chk, $Q_Z_chk) than Free() basis functions ($nR_free, $nZ_free)"))
+    end
 
     b_free = SimpleSplines.:⊗(bR_free, bZ_free)
     b_dir = SimpleSplines.:⊗(bR_dir, bZ_dir)
@@ -390,15 +399,20 @@ function SNOMHDPotential(
     sigma_bg_q = Matrix{T}(undef, Q_R, Q_Z)
     V_q = Matrix{T}(undef, Q_R, Q_Z)
     p_bg = n_bg_T * T_bg_T
+    if !(isfinite(p_bg) && p_bg > zero(T))
+        throw(ArgumentError(
+            "SNOMHDPotential: background pressure n_bg * T_bg overflows or underflows $T"))
+    end
     for j in 1:Q_Z, i in 1:Q_R
 
         r = R_q[i]
         m_val = n_bg_T * (r * r)
         s_val = p_bg * (r^exp_2g)
         v_val = R_pow_2m2g_q[i] * inv_gm1
-        if !(isfinite(m_val) && isfinite(s_val) && isfinite(v_val))
+        if !(isfinite(m_val) && m_val > zero(T) &&
+             isfinite(s_val) && s_val > zero(T) && isfinite(v_val))
             throw(ArgumentError(
-                "SNOMHDPotential: background or potential overflows $T on the given domain"))
+                "SNOMHDPotential: background or potential overflows or underflows $T on the given domain"))
         end
         m_bg_q[i, j] = m_val * W_w[i, j]
         sigma_bg_q[i, j] = s_val * W_w[i, j]
@@ -542,6 +556,13 @@ end
     return bits <= precision(F)
 end
 
+@inline function _sno_calc_eltype(::Type{T}, ::Type{V}) where {T, V}
+    if V <: Integer && T <: AbstractFloat && !_int_fits_float(V, T)
+        return float(V)
+    end
+    return promote_type(T, V)
+end
+
 @inline function _can_store_without_narrowing(::Type{O}, ::Type{V}) where {O, V}
     O === V && return true
     if !(O <: Real) || O === Bool
@@ -647,25 +668,37 @@ function _apply_S_m!(
         add::Bool = false
 ) where {T, R}
     fs_f = model.space.dynamical.m
-    fs_d = model.space.algebraic.phi
 
     LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m_mat)
     LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
 
+    RW_u = model.RW_u
+    m_q = w.m_q
+    coeff_q = w.coeff_q
+    @inbounds for idx in eachindex(coeff_q, m_q, RW_u)
+        coeff_q[idx] = m_q[idx] * RW_u[idx]
+    end
+    return _apply_S_m_precomputed!(out, model, phi_mat, w; add = add)
+end
+
+# Evaluate S_m * phi when coeff_q = m_q * R * W_u is already precomputed in w.coeff_q.
+function _apply_S_m_precomputed!(
+        out::AbstractMatrix,
+        model::SNOMHDPotential{T},
+        phi_mat::AbstractMatrix,
+        w::_SNOMHDPotentialWorkspace{R};
+        add::Bool = false
+) where {T, R}
+    fs_d = model.space.algebraic.phi
     LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X1T, phi_mat)
     LinearAlgebra.mul!(w.phi_R, w.tmp_qR_d, fs_d.Y0)
     LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X0T, phi_mat)
     LinearAlgebra.mul!(w.phi_Z, w.tmp_qR_d, fs_d.Y1)
 
-    RW_u = model.RW_u
-    m_q = w.m_q
     coeff_q = w.coeff_q
     k_q = w.k_q
     phi_R = w.phi_R
     phi_Z = w.phi_Z
-    @inbounds for idx in eachindex(coeff_q, m_q, RW_u)
-        coeff_q[idx] = m_q[idx] * RW_u[idx]
-    end
     @inbounds for idx in eachindex(k_q, coeff_q, phi_R)
         k_q[idx] = coeff_q[idx] * phi_R[idx]
     end
@@ -680,36 +713,6 @@ function _apply_S_m!(
     end
     LinearAlgebra.mul!(w.tmp_qR_d, k_q, fs_d.Y1T)
     LinearAlgebra.mul!(out, fs_d.X0, w.tmp_qR_d, one(R), one(R))
-    return out
-end
-
-# Evaluate S_m * phi when m_q is already precomputed in w.m_q (used inside PCG).
-function _apply_S_m_precomputed!(
-        out::AbstractMatrix,
-        model::SNOMHDPotential{T},
-        phi_mat::AbstractMatrix,
-        w::_SNOMHDPotentialWorkspace{T}
-) where {T}
-    fs_d = model.space.algebraic.phi
-    LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X1T, phi_mat)
-    LinearAlgebra.mul!(w.phi_R, w.tmp_qR_d, fs_d.Y0)
-    LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X0T, phi_mat)
-    LinearAlgebra.mul!(w.phi_Z, w.tmp_qR_d, fs_d.Y1)
-
-    coeff_q = w.coeff_q
-    k_q = w.k_q
-    phi_R = w.phi_R
-    phi_Z = w.phi_Z
-    @inbounds for idx in eachindex(k_q, coeff_q, phi_R)
-        k_q[idx] = coeff_q[idx] * phi_R[idx]
-    end
-    LinearAlgebra.mul!(w.tmp_qR_d, k_q, fs_d.Y0T)
-    LinearAlgebra.mul!(out, fs_d.X1, w.tmp_qR_d)
-    @inbounds for idx in eachindex(k_q, coeff_q, phi_Z)
-        k_q[idx] = coeff_q[idx] * phi_Z[idx]
-    end
-    LinearAlgebra.mul!(w.tmp_qR_d, k_q, fs_d.Y1T)
-    LinearAlgebra.mul!(out, fs_d.X0, w.tmp_qR_d, one(T), one(T))
     return out
 end
 
@@ -768,7 +771,7 @@ function mass_apply!(
 ) where {T}
     n = state_length(model)
     _check_sno_vec("mass_apply!", "u", u, n)
-    R = promote_type(T, eltype(u))
+    R = _sno_calc_eltype(T, eltype(u))
     _check_sno_out("mass_apply!", "out", out, n, R, eltype(u))
     _arrays_alias(out, u) && _throw_sno_alias("mass_apply!", "u")
 
@@ -796,7 +799,7 @@ function residual!(
 ) where {T}
     n = state_length(model)
     _check_sno_vec("residual!", "u", u, n)
-    R = promote_type(T, eltype(u))
+    R = _sno_calc_eltype(T, eltype(u))
     _check_sno_out("residual!", "r", r, n, R, eltype(u))
     _arrays_alias(r, u) && _throw_sno_alias("residual!", "u")
 
@@ -868,7 +871,7 @@ function jvp!(
     n = state_length(model)
     _check_sno_vec("jvp!", "u", u, n)
     _check_sno_vec("jvp!", "v", v, n)
-    R = promote_type(T, eltype(u), eltype(v))
+    R = promote_type(_sno_calc_eltype(T, eltype(u)), _sno_calc_eltype(T, eltype(v)))
     _check_sno_out("jvp!", "Jv", Jv, n, R, eltype(u), eltype(v))
     _arrays_alias(Jv, u) && _throw_sno_alias("jvp!", "u")
     _arrays_alias(Jv, v) && _throw_sno_alias("jvp!", "v")
@@ -953,7 +956,10 @@ function dg_residual!(
     _check_sno_vec("dg_residual!", "u_prev", u_prev, n)
     _check_sno_vec("dg_residual!", "u_next", u_next, n)
     _check_dg_dt("dg_residual!", dt)
-    R = promote_type(T, eltype(u_prev), eltype(u_next), typeof(dt))
+    R = promote_type(
+        _sno_calc_eltype(T, eltype(u_prev)),
+        _sno_calc_eltype(T, eltype(u_next)),
+        _sno_calc_eltype(T, typeof(dt)))
     _check_sno_out("dg_residual!", "F", F, n, R, eltype(u_prev), eltype(u_next))
     _arrays_alias(F, u_prev) && _throw_sno_alias("dg_residual!", "u_prev")
     _arrays_alias(F, u_next) && _throw_sno_alias("dg_residual!", "u_next")
@@ -1054,7 +1060,11 @@ function dg_jvp!(
     _check_sno_vec("dg_jvp!", "u_next", u_next, n)
     _check_sno_vec("dg_jvp!", "v", v, n)
     _check_dg_dt("dg_jvp!", dt)
-    R = promote_type(T, eltype(u_prev), eltype(u_next), eltype(v), typeof(dt))
+    R = promote_type(
+        _sno_calc_eltype(T, eltype(u_prev)),
+        _sno_calc_eltype(T, eltype(u_next)),
+        _sno_calc_eltype(T, eltype(v)),
+        _sno_calc_eltype(T, typeof(dt)))
     _check_sno_out("dg_jvp!", "Jv", Jv, n, R, eltype(u_prev), eltype(u_next), eltype(v))
     _arrays_alias(Jv, u_prev) && _throw_sno_alias("dg_jvp!", "u_prev")
     _arrays_alias(Jv, u_next) && _throw_sno_alias("dg_jvp!", "u_next")
@@ -1261,6 +1271,13 @@ end
 # ---------------------------------------------------------------------------
 # verify_structure hooks for SNOMHDPotential
 # ---------------------------------------------------------------------------
+
+function _verify_jvp_scale_floor(
+        model::SNOMHDPotential{T}, ::AbstractVector, v::AbstractVector
+) where {T}
+    dsigma = field_view(v, model.layout, :sigma)
+    return convert(T, _bracket_abs_bound(model.bracket, dsigma, model.V_hat))
+end
 
 function _verify_bracket(model::SNOMHDPotential{T}, atol::T, rtol::T) where {T}
     br = model.bracket

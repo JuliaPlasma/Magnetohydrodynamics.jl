@@ -283,4 +283,27 @@ end
         zeros(Float32, n), m, u0, copy(u0), 0.1)
     @test_throws r"^ArgumentError: dg_jvp!: output element type Float32 cannot hold" Magnetohydrodynamics.dg_jvp!(
         zeros(Float32, n), m, u0, copy(u0), copy(u0), 0.1)
+    @test_throws r"^ArgumentError: dg_residual!: u_prev element type Bool" Magnetohydrodynamics.dg_residual!(
+        F, m, trues(n), u0, 0.1)
+    @test_throws r"^ArgumentError: dg_jvp!: v element type Bool" Magnetohydrodynamics.dg_jvp!(
+        F, m, u0, copy(u0), trues(n), 0.1)
+
+    # Mixed Float32 inputs near floatmax(Float32) into Float64 model/output promote before arithmetic
+    u_p32 = fill(3.0f38, n)
+    u_n32 = fill(-3.0f38, n)
+    F64 = zeros(Float64, n)
+    F64_ref = zeros(Float64, n)
+    Magnetohydrodynamics.dg_residual!(F64, m, u_p32, u_n32, 0.1)
+    Magnetohydrodynamics.dg_residual!(F64_ref, m, Float64.(u_p32), Float64.(u_n32), 0.1)
+    @test all(isfinite, F64)
+    @test norm(F64 .- F64_ref) <= 16 * eps(Float64) * max(norm(F64_ref), 1.0)
+
+    Jv64 = zeros(Float64, n)
+    Jv64_ref = zeros(Float64, n)
+    v32 = fill(1.0f0, n)
+    Magnetohydrodynamics.dg_jvp!(Jv64, m, u_p32, u_n32, v32, 0.1)
+    Magnetohydrodynamics.dg_jvp!(
+        Jv64_ref, m, Float64.(u_p32), Float64.(u_n32), Float64.(v32), 0.1)
+    @test all(isfinite, Jv64)
+    @test norm(Jv64 .- Jv64_ref) <= 16 * eps(Float64) * max(norm(Jv64_ref), 1.0)
 end
