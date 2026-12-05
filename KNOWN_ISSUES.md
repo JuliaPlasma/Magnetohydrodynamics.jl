@@ -245,3 +245,18 @@
   `docs/src/library/api.md` document them).
 - **kind:** docs
 - **found:** 2026-12-05 (`InertialMHD` documentation clause; K16)
+
+### K24 · `reconnection_inertial_mhd` unequal-aspect test checks only `B`, leaving `sy` scaling unguarded against `sy = two_pi / (xmax - xmin)`
+
+- **location:** `test/models/inertial_mhd.jl:1509-1554`, `src/models/inertial_mhd.jl:1507`
+- **evidence:** In `test/models/inertial_mhd.jl`, the shifted periodic domain `[0, 4] × [-1, 3]`
+  has equal axis lengths `xmax - xmin == ymax - ymin == 4`, and the unequal-aspect periodic domain
+  `[0, 4] × [-1, 5]` evaluates only `:bx` and `:by` (which depend on `sx` alone). Replacing
+  `sy = two_pi / (ymax - ymin)` with `sy = two_pi / (xmax - xmin)` at
+  `src/models/inertial_mhd.jl:1507` therefore passes `test/models/inertial_mhd.jl` (`164/164` in
+  the reconnection testset), even though on `[0, 4] × [-1, 5]` the wrong `sy` shifts the projected
+  velocity `V` by relative L2 error `1.278` in `vx` and `0.652` in `vy` in both `Float64` and
+  `Float32`. Comparing projected `V` on `[0, 4] × [-1, 5]` against its exact Helmholtz projection
+  closes this gap.
+- **kind:** found late
+- **found:** 2026-12-05 (`reconnection_inertial_mhd` clause)
