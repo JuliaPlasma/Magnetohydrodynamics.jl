@@ -380,12 +380,39 @@ end
                 dr_chk; de = 1e-46)
             @test_throws r"^ArgumentError: InertialMHD: positive de\^2 underflows to zero in Float32" InertialMHD(
                 dr_chk; de = 1e-25)
+
+            # Float64 assembly of S_B preserves positive definiteness on stiff Float32 scales
+            V0_stiff32 = BSplineBasis(UniformMesh(5, 0.0f0 .. Float32(2π)), 2, Periodic()) ⊗
+                         BSplineBasis(UniformMesh(5, 0.0f0 .. Float32(2π)), 2, Periodic())
+            m_stiff32 = InertialMHD(V0_stiff32; de = 10000.0f0)
+            @test m_stiff32 isa InertialMHD{Float32}
+            u_stiff32 = zeros(Float32, state_length(m_stiff32))
+            @test project_constraints!(u_stiff32, m_stiff32) === u_stiff32
+
+            V0_tiny32 = BSplineBasis(UniformMesh(5, 0.0f0 .. 1.0f-4), 2, Periodic()) ⊗
+                        BSplineBasis(UniformMesh(5, 0.0f0 .. 1.0f-4), 2, Periodic())
+            m_tiny32 = InertialMHD(V0_tiny32; de = 0.2f0)
+            @test m_tiny32 isa InertialMHD{Float32}
+            u_tiny32 = zeros(Float32, state_length(m_tiny32))
+            @test project_constraints!(u_tiny32, m_tiny32) === u_tiny32
         else
             @test_throws r"^ArgumentError: InertialMHD: de\^2 overflows in Float64" InertialMHD(
                 dr_chk; de = 1e200)
             @test_throws r"^ArgumentError: InertialMHD: positive de\^2 underflows to zero in Float64" InertialMHD(
                 dr_chk; de = nextfloat(0.0))
+
+            # S_B assembly overflow on a small domain with extreme finite de
+            V0_tiny64 = BSplineBasis(UniformMesh(5, 0.0 .. 1.0e-4), 2, Periodic()) ⊗
+                        BSplineBasis(UniformMesh(5, 0.0 .. 1.0e-4), 2, Periodic())
+            @test_throws r"^ArgumentError: InertialMHD: electron-inertia operator S_B overflows" InertialMHD(
+                V0_tiny64; de = 1.0e150)
         end
+
+        # Numerically singular S_B at extreme finite de throws ArgumentError instead of PosDefException
+        V0_ext = BSplineBasis(UniformMesh(5, zero(T) .. T(2π)), 2, Periodic()) ⊗
+                 BSplineBasis(UniformMesh(5, zero(T) .. T(2π)), 2, Periodic())
+        @test_throws r"^ArgumentError: InertialMHD: electron-inertia operator S_B is not positive definite" InertialMHD(
+            V0_ext; de = T(1e10))
 
         # Reject form = :div
         dr_div = DeRhamComplex(V0_chk; form = :div)
@@ -688,8 +715,7 @@ end
                     uf_id_t = view(u_id_t, 1:length(lay_id))
                     uf_in_t = view(u_in_t, 1:length(lay_in))
                     u_scale = max(norm(u_id_t), one(T))
-                    tol_traj = T === Float64 ? T(64) * eps(T) * u_scale :
-                               T(64) * eps(T) * u_scale
+                    tol_traj = T(64) * eps(T) * u_scale
                     @test norm(field_view(uf_in_t, lay_in, :vx) .-
                                field_view(uf_id_t, lay_id, :vx)) <= tol_traj
                     @test norm(field_view(uf_in_t, lay_in, :vy) .-
@@ -1467,11 +1493,32 @@ end
         end
 
         # Arbitrary shifted/scaled periodic domain linearly maps to [-pi, pi]^2
-        V0_map = BSplineBasis(UniformMesh(12, zero(T) .. T(4)), 2, Periodic()) ⊗
-                 BSplineBasis(UniformMesh(12, -one(T) .. T(3)), 2, Periodic())
+        V0_map = BSplineBasis(UniformMesh(16, zero(T) .. T(4)), 3, Periodic()) ⊗
+                 BSplineBasis(UniformMesh(16, -one(T) .. T(3)), 3, Periodic())
         m_map = InertialMHD(V0_map; de = de)
         u_map = reconnection_inertial_mhd(m_map)
         @test verify_structure(m_map, u_map).passed === true
+        lay_map = layout(m_map)
+        uf_map = view(u_map, 1:length(lay_map))
+        V1x_map, V1y_map = m_map.complex.V1
+        for (x, y) in ((T(0.6), T(1.8)), (T(2.7), T(-0.3)), (T(3.4), T(2.2)))
+            xi = T(2π / 4) * (x - T(2))
+            eta = T(2π / 4) * (y - one(T))
+            vx_ex = phi0_T * (sin(xi + eta) + sin(xi - eta))
+            vy_ex = phi0_T * (sin(xi - eta) - sin(xi + eta))
+            @test abs(SimpleSplines.evaluate(V1x_map, field_view(uf_map, lay_map, :vx), (
+                x, y)) -
+                      vx_ex) < T(1e-5)
+            @test abs(SimpleSplines.evaluate(V1y_map, field_view(uf_map, lay_map, :vy), (
+                x, y)) -
+                      vy_ex) < T(1e-5)
+            @test abs(SimpleSplines.evaluate(V1x_map, field_view(uf_map, lay_map, :bx), (
+                x, y))) <
+                  T(1e-5)
+            @test abs(SimpleSplines.evaluate(V1y_map, field_view(uf_map, lay_map, :by), (
+                x, y)) -
+                      by_exact(Float64(xi))) < T(1e-2)
+        end
 
         # Non-default parameter sensitivity
         @test reconnection_inertial_mhd(m_g; A0 = T(0.8)) != reconnection_inertial_mhd(m_g)

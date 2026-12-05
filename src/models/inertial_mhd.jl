@@ -221,7 +221,7 @@ struct InertialMHD{T, SB <: Union{Nothing, LinearAlgebra.Factorization{Float64}}
     Vy_eig::Matrix{T}
     lam_x::Vector{T}
     lam_y::Vector{T}
-    S_B::Union{Nothing, SparseArrays.SparseMatrixCSC{T, Int}}
+    S_B::Union{Nothing, SparseArrays.SparseMatrixCSC{Float64, Int}}
     S_B_chol::SB
     work::_InertialMHDWorkspace{T}
 end
@@ -317,16 +317,22 @@ function InertialMHD(
     S_B, S_B_chol = if iszero(de2)
         nothing, nothing
     else
-        M1x_sp = SimpleSplines.mixed_matrix(dr.Q1[1])
-        M1y_sp = SimpleSplines.mixed_matrix(dr.Q1[2])
-        M2_sp = SimpleSplines.mixed_matrix(dr.Q2)
+        M1x_sp = SparseArrays.SparseMatrixCSC{Float64, Int}(
+            SimpleSplines.mixed_matrix(dr.Q1[1]))
+        M1y_sp = SparseArrays.SparseMatrixCSC{Float64, Int}(
+            SimpleSplines.mixed_matrix(dr.Q1[2]))
+        M2_sp = SparseArrays.SparseMatrixCSC{Float64, Int}(
+            SimpleSplines.mixed_matrix(dr.Q2))
         M1_sp = SparseArrays.blockdiag(M1x_sp, M1y_sp)
-        C_sp = dr.C
-        sb = M1_sp + de2 * (transpose(C_sp) * M2_sp * C_sp)
-        all(isfinite, SparseArrays.nonzeros(sb)) || throw(ArgumentError(
+        C_sp = SparseArrays.SparseMatrixCSC{Float64, Int}(dr.C)
+        de64 = Float64(de_T)
+        sb64 = M1_sp + (de64 * de64) * (transpose(C_sp) * M2_sp * C_sp)
+        all(isfinite, SparseArrays.nonzeros(sb64)) || throw(ArgumentError(
             "InertialMHD: electron-inertia operator S_B overflows for de = $(repr(de))"))
-        sb64 = SparseArrays.SparseMatrixCSC{Float64, Int}(sb)
-        sb, LinearAlgebra.cholesky(LinearAlgebra.Symmetric(sb64))
+        F = LinearAlgebra.cholesky(LinearAlgebra.Symmetric(sb64); check = false)
+        LinearAlgebra.issuccess(F) || throw(ArgumentError(
+            "InertialMHD: electron-inertia operator S_B is not positive definite for de = $(repr(de))"))
+        sb64, F
     end
 
     nx0, ny0 = size(dr.V0)
@@ -599,16 +605,7 @@ function residual!(
     LinearAlgebra.mul!(r_bbar_y, model.DxT, w.f2)
 
     # Electron-inertia algebraic relation: r_B = M1 * (B_bar - B) - de^2 * C' * M2 * (C * B)
-    @. w.diff_bx = bbar_x - bx
-    @. w.diff_by = bbar_y - by
-    _apply_mass!(r_bx, w.gpx, model.M_mx, model.M_byT, w.diff_bx)
-    _apply_mass!(r_by, w.gpy, model.M_bx, model.M_myT, w.diff_by)
-    if !iszero(model.de2)
-        de2_R = convert(R, model.de2)
-        _apply_mass!(w.m2_dB, w.m2_tmp, model.M_mx, model.M_myT, w.dB)
-        LinearAlgebra.mul!(r_bx, w.m2_dB, model.Dy, de2_R, one(R))
-        LinearAlgebra.mul!(r_by, model.DxT, w.m2_dB, -de2_R, one(R))
-    end
+    _apply_inertia_residual!(r_bx, r_by, model, w, bbar_x, bbar_y, bx, by, R)
 
     # Weak divergence: r_P = G' * (M1 * V) + lambda * iota0
     _weak_div!(r_p, model, w, vx, vy, R)
@@ -619,6 +616,25 @@ function residual!(
         @inbounds r[n] = LinearAlgebra.dot(model.iota0, p)
     end
     return r
+end
+
+# Evaluate M1 * (B_bar - B) - de^2 * C' * M2 * (C * B) into (out_bx, out_by),
+# reusing w.dB = C * B populated by _eval_inertial_quad!.
+@inline function _apply_inertia_residual!(
+        out_bx, out_by, model::InertialMHD, w::_InertialMHDWorkspace,
+        bbar_x, bbar_y, bx, by, ::Type{R}
+) where {R}
+    @. w.diff_bx = bbar_x - bx
+    @. w.diff_by = bbar_y - by
+    _apply_mass!(out_bx, w.gpx, model.M_mx, model.M_byT, w.diff_bx)
+    _apply_mass!(out_by, w.gpy, model.M_bx, model.M_myT, w.diff_by)
+    if !iszero(model.de2)
+        de2_R = convert(R, model.de2)
+        _apply_mass!(w.m2_dB, w.m2_tmp, model.M_mx, model.M_myT, w.dB)
+        LinearAlgebra.mul!(out_bx, w.m2_dB, model.Dy, de2_R, one(R))
+        LinearAlgebra.mul!(out_by, model.DxT, w.m2_dB, -de2_R, one(R))
+    end
+    return nothing
 end
 
 # ---------------------------------------------------------------------------
@@ -702,16 +718,7 @@ function jvp!(
     LinearAlgebra.mul!(j_bbar_y, model.DxT, w.f2)
 
     # Linearized electron-inertia algebraic relation (w.dB currently holds ddB = C * dB)
-    @. w.diff_bx = dbbar_x - dbx
-    @. w.diff_by = dbbar_y - dby
-    _apply_mass!(j_bx, w.gpx, model.M_mx, model.M_byT, w.diff_bx)
-    _apply_mass!(j_by, w.gpy, model.M_bx, model.M_myT, w.diff_by)
-    if !iszero(model.de2)
-        de2_R = convert(R, model.de2)
-        _apply_mass!(w.m2_dB, w.m2_tmp, model.M_mx, model.M_myT, w.dB)
-        LinearAlgebra.mul!(j_bx, w.m2_dB, model.Dy, de2_R, one(R))
-        LinearAlgebra.mul!(j_by, model.DxT, w.m2_dB, -de2_R, one(R))
-    end
+    _apply_inertia_residual!(j_bx, j_by, model, w, dbbar_x, dbbar_y, dbx, dby, R)
 
     # Linearized weak divergence and gauge
     _weak_div!(j_p, model, w, dvx, dvy, R)
@@ -928,28 +935,30 @@ end
 # Structure-verification hooks for InertialMHD
 # ---------------------------------------------------------------------------
 
+@inline function _check_sym_err(A, atol, rtol)
+    TA = eltype(A)
+    nA = convert(TA, LinearAlgebra.norm(A))
+    d = convert(TA, LinearAlgebra.norm(A - transpose(A)))
+    rel = iszero(nA) ? d : d / nA
+    return _check_tol(d, nA, convert(TA, atol), convert(TA, rtol)), rel
+end
+
 function _verify_elliptic(
         model::InertialMHD{T}, u::Vector{T}, atol::T, rtol::T
 ) where {T}
     all_ok = true
     max_rel = zero(T)
 
-    # Symmetry of 1D mass factors
+    # Symmetry of 1D mass factors and SPD electron-inertia operator S_B
     for A in (model.M_bx, model.M_mx, model.M_byT, model.M_myT)
-        nA = convert(T, LinearAlgebra.norm(A))
-        d = convert(T, LinearAlgebra.norm(A - transpose(A)))
-        rel = iszero(nA) ? d : d / nA
-        all_ok &= _check_tol(d, nA, atol, rtol)
-        max_rel = max(max_rel, rel)
+        ok_A, rel_A = _check_sym_err(A, atol, rtol)
+        all_ok &= ok_A
+        max_rel = max(max_rel, rel_A)
     end
-
-    # Symmetry of electron-inertia SPD operator S_B when de > 0
     if model.S_B !== nothing
-        nS = convert(T, LinearAlgebra.norm(model.S_B))
-        dS = convert(T, LinearAlgebra.norm(model.S_B - transpose(model.S_B)))
-        relS = iszero(nS) ? dS : dS / nS
-        all_ok &= _check_tol(dS, nS, atol, rtol)
-        max_rel = max(max_rel, relS)
+        ok_S, rel_S = _check_sym_err(model.S_B, atol, rtol)
+        all_ok &= ok_S
+        max_rel = max(max_rel, convert(T, rel_S))
     end
 
     # Complex exactness C * G == 0

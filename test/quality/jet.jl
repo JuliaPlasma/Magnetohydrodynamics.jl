@@ -314,6 +314,19 @@ end
                     (typeof(out), typeof(pc), typeof(v_sub));
                     target_modules = (Magnetohydrodynamics,))
                 @test isempty(JET.get_reports(r_app_sub))
+
+                p_stage = (; model = m, u_prev = u, dt = T(0.1))
+                r_ref3 = JET.report_opt(
+                    GeometricSolvers.refresh!,
+                    (typeof(pc), typeof(u), T);
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_ref3))
+
+                r_ref5 = JET.report_opt(
+                    GeometricSolvers.refresh!,
+                    (typeof(pc), Nothing, typeof(u), typeof(v), typeof(p_stage));
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_ref5))
             end
         end
     end

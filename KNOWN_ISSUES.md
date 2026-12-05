@@ -178,3 +178,70 @@
   `elliptic_error = 1.22e-12` (`Float64`) / `1.15e-3` (`Float32`).
 - **kind:** found late
 - **found:** 2026-12-04 (`IdealMHD` `verify_structure` clause)
+
+### K18 · `InertialMHDPreconditioner` `refresh!` admits extreme positive `c` that overflows `inv(c)` or `inv(c)^2` in `apply_preconditioner!`
+
+- **location:** `src/models/inertial_mhd.jl:1272-1316`
+- **evidence:** Because `refresh!(pc, u, c)` and the five-argument `refresh!` check only
+  `isfinite(c_T) && c_T > zero(T)`, passing extreme values outside physical time-step regimes
+  (`c = nextfloat(zero(T))`, `c = floatmin(T)`, or `c = floatmax(T)`) or right-hand sides near
+  `floatmax(T) / 2` causes `inv(c)`, `(w.p_sol .* inv_c) .* inv_c`, or `c * r_vx` in
+  `_apply_inertial_precond!` (`src/models/inertial_mhd.jl:1326, 1355-1395`) to overflow to
+  `±Inf`/`NaN` and return non-finite entries in `z`.
+- **kind:** found late
+- **found:** 2026-12-05 (`InertialMHDPreconditioner` exactness and guards clause)
+
+### K19 · `InertialMHD` precision guards accept `Int64` vectors on `Float32` models, silently rounding large integers
+
+- **location:** `src/models/inertial_mhd.jl:389-390, 403-404, 793, 855`
+- **evidence:** `_check_inertial_unary` (`lines 389-390`), `_check_inertial_jvp`
+  (`lines 403-404`), and `_check_precision_input` (`lines 793, 855`) test
+  `promote_type(T, eltype(u))`, which evaluates to `Float32` for `(Float32, Int64)`. Passing
+  `fill(Int64(10^9), n)` to `Float32` `InertialMHD` `residual!` therefore succeeds without
+  throwing (`norm(r) = 4.0453345e10`) and silently rounds integers beyond `2^24`.
+- **kind:** found late
+- **found:** 2026-12-05 (`InertialMHD` vector guards clause)
+
+### K20 · `_verify_elliptic` pressure-gauge scale floor fails `verify_structure` on pure-pressure zero-flow `InertialMHD` states
+
+- **location:** `src/models/inertial_mhd.jl:1019-1025`
+- **evidence:** `_verify_elliptic` floors `norm(p)` by `one(T)` assuming unit-scale velocity and
+  magnetic fields on normalized `û`. On out-of-domain pure-pressure states with `V = B = B_bar = 0`
+  and `P0 = 1` projected via `project_constraints!`, `u` holds only `O(eps(T))` constant-projection
+  round-off, yielding `elliptic_error = 1.0` and `passed === false` in `Float64` and `Float32`.
+- **kind:** found late
+- **found:** 2026-12-05 (`InertialMHD` `verify_structure` clause)
+
+### K21 · `InertialMHD` stores cold-path operator fields abstractly and parameterizes `S_B_chol`, so cold constructors are not `@inferred`
+
+- **location:** `src/models/inertial_mhd.jl:181-227, 373, 1240-1267`
+- **evidence:** `InertialMHD{T, SB}` types `complex::DeRhamComplex{T}`, `space::MultiFieldSpace{T}`,
+  `M1x_op`/`M1y_op`/`M2_op::KroneckerMass{T, 2}`, and `poisson_solver::PoissonSolverSpline{T, 2}`
+  without their inner type parameters and branches `SB` between `Nothing` (`de == 0`) and
+  `CHOLMOD.Factor{Float64, Int}` (`de > 0`). Consequently `InertialMHD(V0; de)`, `field_space(m)`,
+  and `InertialMHDPreconditioner(m)` fail `@inferred` on return type, while all hot paths
+  (`mass_apply!`, `residual!`, `jvp!`, `project_constraints!`, `reconstruct_potential`,
+  `invariants`, `refresh!`, `apply_preconditioner!`, `reconnection_inertial_mhd`) infer concretely,
+  pass `JET.report_opt`, and allocate 0 bytes where specified.
+- **kind:** defect
+- **found:** 2026-12-05 (`InertialMHD` and `InertialMHDPreconditioner` clause)
+
+### K22 · `reconnection_inertial_mhd` accepts homogeneous `Dirichlet()` `InertialMHD` models without throwing
+
+- **location:** `src/models/inertial_mhd.jl:1489`
+- **evidence:** Matching the four `IdealMHD` benchmark constructors, `reconnection_inertial_mhd`
+  does not reject `Dirichlet()` `InertialMHD` models even though the benchmark formulas are defined
+  for periodic domains (`reconnection_inertial_mhd(m_dir)` returns a `verify_structure`-passing
+  state rather than throwing `ArgumentError`).
+- **kind:** found late
+- **found:** 2026-12-05 (`reconnection_inertial_mhd` clause)
+
+### K23 · `README.md` omits `InertialMHD`, `InertialMHDPreconditioner`, and `reconnection_inertial_mhd`
+
+- **location:** `README.md:5, 15-26`
+- **evidence:** `README.md` lists only `ReducedMHD`, `ChaconPreconditioner`, and the seven RMHD
+  benchmark constructors; `README.md` awaits a top-level summary update covering the primitive
+  differential-form Ideal and Inertial MHD APIs (while `docs/src/index.md` and
+  `docs/src/library/api.md` document them).
+- **kind:** docs
+- **found:** 2026-12-05 (`InertialMHD` documentation clause; K16)
