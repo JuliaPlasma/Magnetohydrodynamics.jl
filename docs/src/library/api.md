@@ -36,7 +36,6 @@ AbstractDissipation
 DoubleBracketDissipation
 ReducedMHD
 IdealMHD
-InertialMHD
 field_space
 layout
 state_length
@@ -73,7 +72,6 @@ integrate!
 ```@docs
 ChaconPreconditioner
 IdealMHDPreconditioner
-InertialMHDPreconditioner
 ```
 
 ## Benchmark Problems
@@ -92,7 +90,6 @@ alfven_wave_ideal_mhd
 orszag_tang_ideal_mhd
 loop_advection_ideal_mhd
 current_sheet_ideal_mhd
-reconnection_inertial_mhd
 ```
 
 ## HDF5 Checkpoint I/O

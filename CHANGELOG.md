@@ -21,22 +21,6 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### New Features
 
-- **2D Inertial Incompressible MHD in primitive differential forms (`InertialMHD`,
-  `InertialMHDPreconditioner`, and `reconnection_inertial_mhd`).** Added `InertialMHD`
-  implementing `AbstractFieldModel` on `SimpleSplines.DeRhamComplex(V0; form = :curl)` for
-  periodic and homogeneous Dirichlet 2D spline complexes across electron skin depths
-  $d_e \ge 0$ in `Float64` and `Float32`. Keeps $(V, \bar{B}, B, P)$ coupled in the Newton
-  residual via $\mathbb{M}_1(\bar{B} - B) - d_e^2 C^\top \mathbb{M}_2 (C B) = 0$ with zero
-  nested solves in `residual!`, zero-allocation `mass_apply!`, `residual!`, and `jvp!` (and
-  `project_constraints!` at $d_e = 0$), exact $d_e = 0$ reduction to `IdealMHD`, extended
-  `reconstruct_potential`, `GeometricBase.invariants`, and `verify_structure`, and exact
-  discrete conservation of total energy $\bar{E}$, cross helicity $\bar{C}_{\mathrm{CH}}$,
-  weak $\nabla \cdot \bar{B} = 0$, weak $\nabla \cdot B = 0$, and periodic magnetic fluxes
-  under `ImplicitMidpoint` and `GaussLegendreRK`. Added `InertialMHDPreconditioner` combining
-  exact `KroneckerMass`, `PoissonSolvers.PoissonSolverSpline` pressure-Schur, and sparse SPD
-  Cholesky curl-curl solves (with zero-allocation `apply_preconditioner!` at $d_e = 0$ on
-  uniform periodic and homogeneous Dirichlet meshes) for flexible `GMRES`, together with the
-  `reconnection_inertial_mhd` collisionless reconnection benchmark constructor.
 - **2D Ideal Incompressible MHD in primitive differential forms (`IdealMHD`,
   `IdealMHDPreconditioner`, `reconstruct_potential`, and benchmarks).** Added `IdealMHD`
   implementing `AbstractFieldModel` on `SimpleSplines.DeRhamComplex(V0; form = :curl)` for
