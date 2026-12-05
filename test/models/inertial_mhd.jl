@@ -881,6 +881,20 @@ end
                     @test_throws r"^AssertionError: verify_structure failed" verify_structure(
                         _SwappedLorentzInertial(m), u; throw_on_failure = true
                     )
+
+                    # Asymmetric electron-inertia operator S_B must fail elliptic check
+                    sb_asym = copy(m.S_B)
+                    sb_asym[1, 2] += max(norm(m.S_B), 1.0)
+                    m_asym_sb = InertialMHD{T, typeof(m.S_B_chol)}(
+                        (fn === :S_B ? sb_asym : getfield(m, fn)
+                    for fn in fieldnames(InertialMHD))...
+                    )
+                    res_asym = verify_structure(m_asym_sb, u)
+                    @test res_asym.passed === false
+                    @test res_asym.elliptic_error > T(0.1)
+                    @test_throws r"^AssertionError: verify_structure failed" verify_structure(
+                        m_asym_sb, u; throw_on_failure = true
+                    )
                 end
 
                 # Non-divergence-free B_bar with nonzero P: pressure work subtraction preserves cross helicity
@@ -1516,6 +1530,25 @@ end
                 x, y))) <
                   T(1e-5)
             @test abs(SimpleSplines.evaluate(V1y_map, field_view(uf_map, lay_map, :by), (
+                x, y)) -
+                      by_exact(Float64(xi))) < T(1e-2)
+        end
+
+        # Unequal-aspect periodic domain [0, 4] x [-1, 5]: B = (0, B^y_M(xi)) is identically div-free
+        V0_an = BSplineBasis(UniformMesh(16, zero(T) .. T(4)), 3, Periodic()) ⊗
+                BSplineBasis(UniformMesh(16, -one(T) .. T(5)), 3, Periodic())
+        m_an = InertialMHD(V0_an; de = de)
+        u_an = reconnection_inertial_mhd(m_an)
+        @test verify_structure(m_an, u_an).passed === true
+        lay_an = layout(m_an)
+        uf_an = view(u_an, 1:length(lay_an))
+        V1x_an, V1y_an = m_an.complex.V1
+        for (x, y) in ((T(0.6), T(1.8)), (T(2.7), T(-0.3)), (T(3.4), T(2.2)))
+            xi = T(2π / 4) * (x - T(2))
+            @test abs(SimpleSplines.evaluate(V1x_an, field_view(uf_an, lay_an, :bx), (
+                x, y))) <
+                  T(1e-5)
+            @test abs(SimpleSplines.evaluate(V1y_an, field_view(uf_an, lay_an, :by), (
                 x, y)) -
                       by_exact(Float64(xi))) < T(1e-2)
         end
