@@ -2089,7 +2089,7 @@ end
     end
 
     # 16x16 blob_sno_mhd(model_clebsch) step: FGMRES strictly reduces total GMRES iterations
-    # vs unpreconditioned GMRES and matches UMFPACKFactorization under both ImplicitMidpoint and DiscreteGradient
+    # vs unpreconditioned GMRES and matches the UMFPACKFactorization reference (cast to Float32 for Float32)
     for method in (DiscreteGradient(), ImplicitMidpoint())
         # Float64 16x16
         mR64, mZ64 = _make_sno_meshes(Float64, 16, 16; graded = false)

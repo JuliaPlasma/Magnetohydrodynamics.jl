@@ -154,7 +154,7 @@ function _build_sno_pcg_workspace(
 end
 
 # ---------------------------------------------------------------------------
-# SNOMHDPotential struct and constructors
+# SNOMHDPotential and SNOMHDClebsch structs and constructors
 # ---------------------------------------------------------------------------
 
 @doc raw"""
@@ -1824,7 +1824,7 @@ function invariants(model::_AbstractSNOMHDModel{T}, u::AbstractVector) where {T}
     _apply_S_m!(w.tmp_d, model, m, phi, w; add = false)
     kinetic_energy = convert(T, inv(convert(T, 2)) * LinearAlgebra.dot(phi, w.tmp_d))
 
-    # Internal energy: dot(sigma, M_free_mu * V_hat)
+    # Internal energy: dot(sigma, V_load_mu)
     internal_energy = convert(T, LinearAlgebra.dot(sigma, model.V_load_mu))
     energy = convert(T, kinetic_energy + internal_energy)
 
@@ -1898,7 +1898,7 @@ function invariants(model::_AbstractSNOMHDModel{T}, u::AbstractVector) where {T}
 end
 
 # ---------------------------------------------------------------------------
-# verify_structure hooks for SNOMHDPotential
+# verify_structure hooks for SNOMHDPotential and SNOMHDClebsch
 # ---------------------------------------------------------------------------
 
 function _verify_jvp_scale_floor(
