@@ -263,7 +263,7 @@
 
 ### K25 · `invariants` on `SNOMHDPotential` returns `min_temperature = NaN` on a zero state
 
-- **location:** `src/models/sno_mhd.jl:1240, 1246`
+- **location:** `src/models/sno_mhd.jl:1869, 1875`
 - **evidence:** Because `invariants(model, u)` evaluates the un-clamped quadrature-grid
   temperature `tv = (sv / mv) * R_pow_2m2g_q[i]` without clamping `m` away from zero,
   calling `invariants(m, zeros(T, state_length(m)))` computes `0 / 0 = NaN` and returns
@@ -273,7 +273,7 @@
 
 ### K26 · `SNOMHDPotential` cold constructors and `init_integrator(..., DiscreteGradient(), ...)` are not `@inferred`
 
-- **location:** `src/models/sno_mhd.jl:307, 473-485`, `src/integrators/discrete_gradient.jl:160-203`
+- **location:** `src/models/sno_mhd.jl:486, 503-515`, `src/integrators/discrete_gradient.jl:160-203`
 - **evidence:** `SNOMHDPotential(mR, mZ, p; bracket)` and `SNOMHDPotential(b_free; bracket)`
   branch on the runtime keyword `bracket::Symbol` between `CyclicBracket` and `RawBracket`,
   and `init_integrator(m, DiscreteGradient(), u0, dt)` branches on runtime `linsolve` and
@@ -307,7 +307,7 @@
 
 ### K29 · `verify_structure` on `SNOMHDPotential` fails at `zeta .= floatmin(T)` due to IEEE 754 subnormal precision loss
 
-- **location:** `src/models/sno_mhd.jl:1360-1375`
+- **location:** `src/models/sno_mhd.jl:2000-2015`
 - **evidence:** When `zeta .= floatmin(T)` on `R ∈ [9.5, 10.5]` (`phi_max = 9.65e-313` in
   `Float64`, `5.10f-43` in `Float32`) or `R ∈ [0.05, 0.1]` (subnormal `b_max`),
   `project_constraints!` matches `floatmin(T) * (zeta = 1 solve)` to `0.0` relative error,
@@ -321,7 +321,7 @@
 
 ### K30 · Three extreme-parameter `SNOMHDPotential` and `SNOMHDPreconditioner` edge probes were not run in final review
 
-- **location:** `src/solvers/sno_preconditioner.jl:346-350, 398-415`, `src/models/sno_mhd.jl:1317-1510`
+- **location:** `src/solvers/sno_preconditioner.jl:404-408, 456-473`, `src/models/sno_mhd.jl:1987-2225`
 - **evidence:** Five-argument `refresh!` at `dt = floatmin(T) / 2`, `SNOMHDPreconditioner`
   on a tiny-`n_bg` model near `inv_sqrt_nR3` overflow/underflow, and `verify_structure` at
   `gamma = 1 + 1e-12` could not be executed in the second review pass after its REPL session
@@ -332,7 +332,7 @@
 
 ### K31 · `Int32` widening test for `residual!` on `Float32` `SNOMHDPotential` uses a `Float32`-exact input
 
-- **location:** `test/models/sno_mhd.jl:277-285`
+- **location:** `test/models/sno_mhd.jl:279-287`
 - **evidence:** `u_i32 = fill(Int32(10^9), n)` is exactly representable in `Float32`
   (`10^9 = 5^9 * 2^9`, 21 mantissa bits), whereas `v_i32 = Int32[Int32(10^8 + i) for i in 1:n]`
   requires more than 24 bits. The `residual!` assertion therefore checks `Float64` versus
@@ -345,7 +345,7 @@
 
 ### K32 · `SNOMHDPotential` computes `Int64` inputs into `Vector{BigFloat}` output using `Float64` scratch
 
-- **location:** `src/models/sno_mhd.jl:559-564, 574-576, 602-611`
+- **location:** `src/models/sno_mhd.jl:720-725, 735-737, 766-776`
 - **evidence:** `_sno_calc_eltype(Float64, Int64)` returns `float(Int64) === Float64`, so
   calling `residual!`, `jvp!`, `dg_residual!`, or `dg_jvp!` with `out::Vector{BigFloat}` and
   `u::Vector{Int64}` on a `Float64` `SNOMHDPotential` passes `_check_sno_out`

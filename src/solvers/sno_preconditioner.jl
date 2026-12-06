@@ -1,6 +1,6 @@
 # Coupled SNO-MHD right preconditioner (SNOMHDPreconditioner) backed by
 # PoissonSolvers.PoissonSolverSpline with congruent diagonal density scaling,
-# plus allocation-free matrix-free PCG helper for SNOMHDPotential project_constraints!.
+# plus allocation-free matrix-free PCG helper for SNO-MHD project_constraints!.
 
 # ---------------------------------------------------------------------------
 # Congruent diagonal density scaling at interior Greville nodes
@@ -64,24 +64,15 @@ function _eval_congruent_scaling!(
 end
 
 # ---------------------------------------------------------------------------
-# Allocation-free matrix-free PCG helper for SNOMHDPotential project_constraints!
+# Allocation-free matrix-free PCG core for SNO-MHD project_constraints!
 # ---------------------------------------------------------------------------
 
-function _sno_project_constraints!(u::AbstractVector{T}, model::SNOMHDPotential{T}) where {T}
-    lay = model.layout
+function _prepare_sno_elliptic!(
+        model::_AbstractSNOMHDModel{T}, m::AbstractMatrix{T}
+) where {T}
     w = model.work
     pw = model.pcg_work
     fs_f = model.space.dynamical.m
-
-    m = field_view(u, lay, :m)
-    zeta = field_view(u, lay, :zeta)
-    phi = field_view(u, lay, :phi)
-
-    # Validate zeta finiteness and m strict positivity on shared quadrature BEFORE mutating u.
-    @inbounds for idx in eachindex(zeta)
-        isfinite(zeta[idx]) || throw(ArgumentError(
-            "project_constraints!: zeta contains non-finite entries"))
-    end
 
     LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m)
     LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
@@ -104,14 +95,16 @@ function _sno_project_constraints!(u::AbstractVector{T}, model::SNOMHDPotential{
         pw.D, pw.tmp_nodes, pw.m_nodes, pw.E_R, pw.E_Z_T, pw.inv_R2_nodes,
         m, model.n_bg, density_exp, inv_sqrt_nR3, "project_constraints!"
     )
+    return nothing
+end
 
-    # RHS: b = -M_dir_mu * zeta
-    _apply_mass!(pw.rhs, w.tmp_d, model.M_R_dir_mu, model.M_Z_dir_T, zeta)
-    @inbounds for idx in eachindex(pw.rhs)
-        pw.rhs[idx] = -pw.rhs[idx]
-    end
-
+function _sno_pcg_solve!(
+        phi::AbstractMatrix{T}, model::_AbstractSNOMHDModel{T}
+) where {T}
+    w = model.work
+    pw = model.pcg_work
     b = pw.rhs
+
     b_max = zero(T)
     @inbounds for idx in eachindex(b)
         ab = abs(b[idx])
@@ -123,7 +116,7 @@ function _sno_project_constraints!(u::AbstractVector{T}, model::SNOMHDPotential{
     end
     if iszero(b_max)
         fill!(phi, zero(T))
-        return u
+        return nothing
     end
 
     # Choose initial guess: reuse phi if finite and improves residual over zero, else start at 0.
@@ -171,7 +164,7 @@ function _sno_project_constraints!(u::AbstractVector{T}, model::SNOMHDPotential{
             r0_scaled = convert(T, LinearAlgebra.norm(r))
             if isfinite(r0_scaled) && r0_scaled <= b_scaled_norm
                 if r0_scaled <= tol_scaled
-                    return u
+                    return nothing
                 end
                 use_phi = true
             end
@@ -236,6 +229,70 @@ function _sno_project_constraints!(u::AbstractVector{T}, model::SNOMHDPotential{
     @inbounds for idx in eachindex(phi, x)
         phi[idx] = x[idx] * b_max
     end
+    return nothing
+end
+
+function _sno_project_constraints!(u::AbstractVector{T}, model::SNOMHDPotential{T}) where {T}
+    lay = model.layout
+    w = model.work
+    pw = model.pcg_work
+
+    m = field_view(u, lay, :m)
+    zeta = field_view(u, lay, :zeta)
+    phi = field_view(u, lay, :phi)
+
+    # Validate zeta finiteness and m strict positivity BEFORE mutating u.
+    @inbounds for idx in eachindex(zeta)
+        isfinite(zeta[idx]) || throw(ArgumentError(
+            "project_constraints!: zeta contains non-finite entries"))
+    end
+    _prepare_sno_elliptic!(model, m)
+
+    # RHS: b = -M_dir_mu * zeta
+    _apply_mass!(pw.rhs, w.tmp_d, model.M_R_dir_mu, model.M_Z_dir_T, zeta)
+    @inbounds for idx in eachindex(pw.rhs)
+        pw.rhs[idx] = -pw.rhs[idx]
+    end
+    _sno_pcg_solve!(phi, model)
+    return u
+end
+
+function _sno_project_constraints!(u::AbstractVector{T}, model::SNOMHDClebsch{T}) where {T}
+    lay = model.layout
+    w = model.work
+    pw = model.pcg_work
+    br = model.bracket
+
+    m = field_view(u, lay, :m)
+    sigma = field_view(u, lay, :sigma)
+    alpha = field_view(u, lay, :alpha)
+    beta = field_view(u, lay, :beta)
+    phi = field_view(u, lay, :phi)
+
+    # Validate sigma, alpha, beta finiteness and m strict positivity BEFORE mutating u.
+    @inbounds for idx in eachindex(sigma)
+        isfinite(sigma[idx]) || throw(ArgumentError(
+            "project_constraints!: sigma contains non-finite entries"))
+    end
+    @inbounds for idx in eachindex(alpha)
+        isfinite(alpha[idx]) || throw(ArgumentError(
+            "project_constraints!: alpha contains non-finite entries"))
+    end
+    @inbounds for idx in eachindex(beta)
+        isfinite(beta[idx]) || throw(ArgumentError(
+            "project_constraints!: beta contains non-finite entries"))
+    end
+    _prepare_sno_elliptic!(model, m)
+
+    # RHS: b = R_dir' * (T_bar(m, alpha) + T_bar(sigma, beta))
+    bracket!(w.br_acc, br, m, alpha)
+    bracket!(w.br_out, br, sigma, beta)
+    nR_d, nZ_d = size(pw.rhs)
+    @inbounds for j in 1:nZ_d, i in 1:nR_d
+
+        pw.rhs[i, j] = w.br_acc[i + 1, j + 1] + w.br_out[i + 1, j + 1]
+    end
+    _sno_pcg_solve!(phi, model)
     return u
 end
 
@@ -255,17 +312,18 @@ struct _SNOMHDPrecondWorkspace{T, WF, WD}
 end
 
 @doc raw"""
-    SNOMHDPreconditioner(model::SNOMHDPotential{T};
+    SNOMHDPreconditioner(model::Union{SNOMHDPotential{T}, SNOMHDClebsch{T}};
                          density_exponent = convert(T, 0.15))
 
-Coupled physics-based right preconditioner for [`SNOMHDPotential`](@ref) under both
-[`ImplicitMidpoint`](@ref) and [`DiscreteGradient`](@ref) (with Jacobian scaling
-``c = \Delta t / 2``).
+Coupled physics-based right preconditioner for [`SNOMHDPotential`](@ref) and
+[`SNOMHDClebsch`](@ref) under [`ImplicitMidpoint`](@ref), [`DiscreteGradient`](@ref), and
+single-stage [`GaussLegendreRK`](@ref)`(1)` (with Jacobian scaling ``c = \Delta t / 2``).
 
 Applies exact `SimpleSplines.KroneckerMass` inverses ``\mathbb{M}_{\mu,\mathrm{free}}^{-1}``
-to ``(m, \sigma)`` and ``\mathbb{M}_{\mu,\mathrm{dir}}^{-1}`` to ``\zeta``, and inverts the
-coupled elliptic ``\Phi`` block using the symmetric positive definite congruent density-scaled
-preconditioner
+to `Free()` dynamical fields (``(m, \sigma)`` on [`SNOMHDPotential`](@ref), or
+``(m, \sigma, \alpha, \beta)`` on [`SNOMHDClebsch`](@ref)) and ``\mathbb{M}_{\mu,\mathrm{dir}}^{-1}``
+to ``\zeta`` on [`SNOMHDPotential`](@ref), and inverts the elliptic ``\Phi`` block using
+the symmetric positive definite congruent density-scaled preconditioner
 
 ```math
 P_\Phi = D\,\mathbb{K}_0^{-1}\,D, \qquad
@@ -283,7 +341,7 @@ One instance belongs to one task.
 """
 mutable struct SNOMHDPreconditioner{
     T,
-    M <: SNOMHDPotential{T},
+    M <: _AbstractSNOMHDModel{T},
     MF <: SimpleSplines.KroneckerMass{T, 2},
     MD <: SimpleSplines.KroneckerMass{T, 2},
     PS,
@@ -305,7 +363,7 @@ mutable struct SNOMHDPreconditioner{
 end
 
 function SNOMHDPreconditioner(
-        model::SNOMHDPotential{T};
+        model::_AbstractSNOMHDModel{T};
         @nospecialize(density_exponent = convert(T, 0.15))
 ) where {T}
     if !(density_exponent isa Real) || density_exponent isa Bool ||
@@ -423,8 +481,9 @@ function GeometricSolvers.refresh!(
     lay = pc.model.layout
     w = pc.work
     m_x = field_view(x, lay, :m)
-    if p isa _DiscreteGradientParams
-        # DiscreteGradient evaluates F_phi at endpoint m_next = m(x).
+    if p isa _DiscreteGradientParams || p isa _GaussRKParams{1}
+        # DiscreteGradient evaluates F_phi at endpoint m_next = m(x);
+        # single-stage GaussLegendreRK(1) solves directly for the midpoint stage U_1 = x.
         _eval_congruent_scaling!(
             w.D_trial, w.tmp_nodes, w.m_nodes, pc.E_R, pc.E_Z_T, pc.inv_R2_nodes,
             m_x, pc.model.n_bg, pc.density_exponent, pc.inv_sqrt_nR3, "refresh!"
@@ -449,7 +508,7 @@ end
 
 function _apply_sno_precond!(
         z::AbstractVector{T},
-        pc::SNOMHDPreconditioner{T},
+        pc::SNOMHDPreconditioner{T, <:SNOMHDPotential{T}},
         r::AbstractVector{T}
 ) where {T}
     lay = pc.model.layout
@@ -478,6 +537,46 @@ function _apply_sno_precond!(
     phi_sol = w.phi_sol
     @inbounds for idx in eachindex(tmp_d, D, r_z, r_p)
         tmp_d[idx] = -D[idx] * (r_z[idx] + inv_c * r_p[idx])
+    end
+    PoissonSolvers.solve!(phi_sol, pc.poisson_solver, tmp_d)
+    @inbounds for idx in eachindex(z_p, D, phi_sol)
+        z_p[idx] = D[idx] * phi_sol[idx]
+    end
+    return z
+end
+
+function _apply_sno_precond!(
+        z::AbstractVector{T},
+        pc::SNOMHDPreconditioner{T, <:SNOMHDClebsch{T}},
+        r::AbstractVector{T}
+) where {T}
+    lay = pc.model.layout
+    w = pc.work
+    inv_c = inv(pc.c)
+
+    r_m = field_view(r, lay, :m)
+    r_s = field_view(r, lay, :sigma)
+    r_a = field_view(r, lay, :alpha)
+    r_b = field_view(r, lay, :beta)
+    r_p = field_view(r, lay, :phi)
+
+    z_m = field_view(z, lay, :m)
+    z_s = field_view(z, lay, :sigma)
+    z_a = field_view(z, lay, :alpha)
+    z_b = field_view(z, lay, :beta)
+    z_p = field_view(z, lay, :phi)
+
+    SimpleSplines.mass_solve!(z_m, pc.M_free_mu, r_m, w.work_free)
+    SimpleSplines.mass_solve!(z_s, pc.M_free_mu, r_s, w.work_free)
+    SimpleSplines.mass_solve!(z_a, pc.M_free_mu, r_a, w.work_free)
+    SimpleSplines.mass_solve!(z_b, pc.M_free_mu, r_b, w.work_free)
+
+    # Diagonal elliptic block: -c * S_m * z_phi = r_phi => z_phi = -D * K0^(-1) * D * (r_phi / c).
+    D = pc.D
+    tmp_d = w.tmp_d
+    phi_sol = w.phi_sol
+    @inbounds for idx in eachindex(tmp_d, D, r_p)
+        tmp_d[idx] = -D[idx] * (inv_c * r_p[idx])
     end
     PoissonSolvers.solve!(phi_sol, pc.poisson_solver, tmp_d)
     @inbounds for idx in eachindex(z_p, D, phi_sol)

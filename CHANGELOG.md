@@ -21,6 +21,21 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### New Features
 
+- **Canonical Clebsch SNO-MHD, weak momentum-map projection, symplectic integration, and
+  preconditioner support (`SNOMHDClebsch`, `momentum_map`, `SNOMHDPreconditioner`, and
+  `blob_sno_mhd`).** Added `SNOMHDClebsch` implementing `AbstractFieldModel` on
+  `Free()`/`Dirichlet()` scalar B-spline spaces with measure $d\mu = dR\,dZ / R$ and coupled
+  flat state $(m, \sigma, \alpha, \beta, \Phi)$, featuring purely quadratic residuals with
+  zero nested linear solves, exact analytic `jvp!`, polarized discrete-gradient hooks
+  (`dg_residual!`, `dg_jvp!`), allocation-free hot paths in `Float64` and `Float32` on uniform
+  and graded meshes, matrix-free PCG `project_constraints!`, shared `GeometricBase.invariants`
+  diagnostics, `verify_structure` hooks, and `blob_sno_mhd(::SNOMHDClebsch)` with optional
+  `alpha0`/`beta0` Clebsch perturbations. Added exported `momentum_map(model, u)` computing
+  $\hat{\varpi}_h = \mathbb{M}_{\mu,\mathrm{dir}}^{-1} R_{\mathrm{dir}}^\top(\bar{T}(m, \alpha) + \bar{T}(\sigma, \beta))$
+  with $O(h^{p+1})$ mesh-refinement equivalence to $-\hat{\zeta}$ of `SNOMHDPotential`.
+  Extended `SNOMHDPreconditioner` to support `SNOMHDClebsch` (including single-stage
+  `GaussLegendreRK(1)` stage evaluation in five-argument `refresh!` and zero-allocation
+  `apply_preconditioner!` on `Vector` and `SubArray` views).
 - **Ideal axisymmetric potential-form SNO-MHD, polarized discrete-gradient integrator, and
   congruent density-scaled preconditioner (`SNOMHDPotential`, `DiscreteGradient`,
   `SNOMHDPreconditioner`, and `blob_sno_mhd`).** Added `SNOMHDPotential` implementing

@@ -8,7 +8,8 @@ CurrentModule = Magnetohydrodynamics
 symplectic and discrete-gradient time integrators, physics-based preconditioners, benchmark
 initial conditions, HDF5 checkpoint/restart I/O, and diagnostic plotting for two-dimensional
 Ideal and Inertial Reduced Magnetohydrodynamics (RMHD), primitive-variable Ideal and Inertial
-Magnetohydrodynamics (MHD), and axisymmetric toroidal potential-form SNO-MHD.
+Magnetohydrodynamics (MHD), and axisymmetric toroidal potential-form and canonical Clebsch
+SNO-MHD.
 
 ## Architecture
 
@@ -24,8 +25,10 @@ The package is organized into four decoupled layers:
    [`IdealMHD`](@ref) in primitive differential-form variables ``(V, B, P)`` and
    [`InertialMHD`](@ref) in coupled primitive variables ``(V, \bar{B}, B, P)`` for electron
    skin depth ``d_e \ge 0`` on `SimpleSplines.DeRhamComplex`, [`SNOMHDPotential`](@ref) for
-   ideal axisymmetric toroidal potential-form SNO-MHD ``(m, \sigma, \zeta, \Phi)`` on
-   `Free()`/`Dirichlet()` B-spline spaces with measure ``dR\,dZ / R``, optional
+   ideal axisymmetric toroidal potential-form SNO-MHD ``(m, \sigma, \zeta, \Phi)`` and
+   [`SNOMHDClebsch`](@ref) for canonical Clebsch SNO-MHD ``(m, \sigma, \alpha, \beta, \Phi)``
+   on `Free()`/`Dirichlet()` B-spline spaces with measure ``dR\,dZ / R``, weak momentum-map
+   projection [`momentum_map`](@ref), optional
    Casimir-preserving [`DoubleBracketDissipation`](@ref), weak magnetic potential
    reconstruction [`reconstruct_potential`](@ref), discrete [`invariants`](@ref), and
    pre-flight [`verify_structure`](@ref).

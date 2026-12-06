@@ -1,11 +1,14 @@
-# Ideal axisymmetric toroidal potential-form SNO-MHD model (SNOMHDPotential) and
-# single/multi-blob benchmark initial condition constructor (blob_sno_mhd).
+# Ideal axisymmetric toroidal SNO-MHD models (SNOMHDPotential and SNOMHDClebsch),
+# weak momentum-map projection (momentum_map), and single/multi-blob benchmark
+# initial condition constructor (blob_sno_mhd).
+
+abstract type _AbstractSNOMHDModel{T} <: AbstractFieldModel end
 
 # ---------------------------------------------------------------------------
 # Preallocated workspaces for 0-byte hot paths and generic Dual/wider scratch
 # ---------------------------------------------------------------------------
 
-struct _SNOMHDPotentialWorkspace{T, WF, WD}
+struct _SNOMHDWorkspace{T, WF, WD}
     tmp_f::Matrix{T}
     tmp_f2::Matrix{T}
     tmp_d::Matrix{T}
@@ -35,7 +38,7 @@ struct _SNOMHDPotentialWorkspace{T, WF, WD}
     work_dir::WD
 end
 
-function _SNOMHDPotentialWorkspace(
+function _SNOMHDWorkspace(
         ::Type{R},
         nR_f::Int, nZ_f::Int,
         nR_d::Int, nZ_d::Int,
@@ -45,7 +48,7 @@ function _SNOMHDPotentialWorkspace(
 ) where {R}
     wf = SimpleSplines.mass_workspace(M_free_mu, R)
     wd = SimpleSplines.mass_workspace(M_dir_mu, R)
-    return _SNOMHDPotentialWorkspace{R, typeof(wf), typeof(wd)}(
+    return _SNOMHDWorkspace{R, typeof(wf), typeof(wd)}(
         Matrix{R}(undef, nR_f, nZ_f),
         Matrix{R}(undef, nR_f, nZ_f),
         Matrix{R}(undef, nR_d, nZ_d),
@@ -195,9 +198,9 @@ struct SNOMHDPotential{
     BR <: AbstractBracket{T},
     MF <: SimpleSplines.KroneckerMass{T, 2},
     MD <: SimpleSplines.KroneckerMass{T, 2},
-    WK <: _SNOMHDPotentialWorkspace{T},
+    WK <: _SNOMHDWorkspace{T},
     PCW <: _SNOPCGWorkspace{T}
-} <: AbstractFieldModel
+} <: _AbstractSNOMHDModel{T}
     space::MFS
     layout::LAY
     bracket::BR
@@ -229,11 +232,11 @@ struct SNOMHDPotential{
     pcg_work::PCW
 end
 
-function _validate_sno_degree(p)
+function _validate_sno_degree(name::String, p)
     if p isa Integer
         if p isa Bool || p < 1 || p > typemax(Int)
             throw(ArgumentError(
-                "SNOMHDPotential: p must be a positive Integer or 2-tuple of positive Integers (not Bool), got $(repr(p))"))
+                "$name: p must be a positive Integer or 2-tuple of positive Integers (not Bool), got $(repr(p))"))
         end
         pi = Int(p)
         return (pi, pi)
@@ -242,16 +245,16 @@ function _validate_sno_degree(p)
         if !(pR isa Integer) || pR isa Bool || pR < 1 || pR > typemax(Int) ||
            !(pZ isa Integer) || pZ isa Bool || pZ < 1 || pZ > typemax(Int)
             throw(ArgumentError(
-                "SNOMHDPotential: p must be a positive Integer or 2-tuple of positive Integers (not Bool), got $(repr(p))"))
+                "$name: p must be a positive Integer or 2-tuple of positive Integers (not Bool), got $(repr(p))"))
         end
         return (Int(pR), Int(pZ))
     else
         throw(ArgumentError(
-            "SNOMHDPotential: p must be a positive Integer or 2-tuple of positive Integers (not Bool), got $(repr(p))"))
+            "$name: p must be a positive Integer or 2-tuple of positive Integers (not Bool), got $(repr(p))"))
     end
 end
 
-function _validate_sno_nq(nq, pR::Int, pZ::Int)
+function _validate_sno_nq(name::String, nq, pR::Int, pZ::Int)
     if nq === nothing
         return (
             max(pR, SimpleSplines.quadrature_order(pR)),
@@ -260,7 +263,7 @@ function _validate_sno_nq(nq, pR::Int, pZ::Int)
     elseif nq isa Integer
         if nq isa Bool || nq < 1 || nq > typemax(Int)
             throw(ArgumentError(
-                "SNOMHDPotential: nq must be nothing, a positive Integer, or a 2-tuple of positive Integers (not Bool), got $(repr(nq))"))
+                "$name: nq must be nothing, a positive Integer, or a 2-tuple of positive Integers (not Bool), got $(repr(nq))"))
         end
         ni = Int(nq)
         return (ni, ni)
@@ -269,42 +272,45 @@ function _validate_sno_nq(nq, pR::Int, pZ::Int)
         if !(nR isa Integer) || nR isa Bool || nR < 1 || nR > typemax(Int) ||
            !(nZ isa Integer) || nZ isa Bool || nZ < 1 || nZ > typemax(Int)
             throw(ArgumentError(
-                "SNOMHDPotential: nq must be nothing, a positive Integer, or a 2-tuple of positive Integers (not Bool), got $(repr(nq))"))
+                "$name: nq must be nothing, a positive Integer, or a 2-tuple of positive Integers (not Bool), got $(repr(nq))"))
         end
         return (Int(nR), Int(nZ))
     else
         throw(ArgumentError(
-            "SNOMHDPotential: nq must be nothing, a positive Integer, or a 2-tuple of positive Integers (not Bool), got $(repr(nq))"))
+            "$name: nq must be nothing, a positive Integer, or a 2-tuple of positive Integers (not Bool), got $(repr(nq))"))
     end
 end
 
-function _validate_sno_pos_real(name::String, @nospecialize(val), ::Type{T}) where {T}
+function _validate_sno_pos_real(
+        model_name::String, arg_name::String, @nospecialize(val), ::Type{T}
+) where {T}
     if !(val isa Real) || val isa Bool || !isfinite(val) || val <= 0
         throw(ArgumentError(
-            "SNOMHDPotential: $name must be a finite positive Real representable in $T (not Bool), got $(repr(val))"))
+            "$model_name: $arg_name must be a finite positive Real representable in $T (not Bool), got $(repr(val))"))
     end
     v = convert(T, val)
     if !isfinite(v) || v <= zero(T)
         throw(ArgumentError(
-            "SNOMHDPotential: $name must be a finite positive Real representable in $T (not Bool), got $(repr(val))"))
+            "$model_name: $arg_name must be a finite positive Real representable in $T (not Bool), got $(repr(val))"))
     end
     return v
 end
 
-function _validate_sno_gamma(@nospecialize(val), ::Type{T}) where {T}
+function _validate_sno_gamma(model_name::String, @nospecialize(val), ::Type{T}) where {T}
     if !(val isa Real) || val isa Bool || !isfinite(val) || val <= 1
         throw(ArgumentError(
-            "SNOMHDPotential: gamma must be a finite Real > 1 representable in $T (not Bool), got $(repr(val))"))
+            "$model_name: gamma must be a finite Real > 1 representable in $T (not Bool), got $(repr(val))"))
     end
     g = convert(T, val)
     if !isfinite(g) || g <= one(T) || !isfinite(inv(g - one(T)))
         throw(ArgumentError(
-            "SNOMHDPotential: gamma must be a finite Real > 1 representable in $T (not Bool), got $(repr(val))"))
+            "$model_name: gamma must be a finite Real > 1 representable in $T (not Bool), got $(repr(val))"))
     end
     return g
 end
 
-function SNOMHDPotential(
+function _build_sno_common(
+        model_name::String,
         mR::SimpleSplines.Mesh{T},
         mZ::SimpleSplines.Mesh{T},
         p::Union{Integer, Tuple{Integer, Integer}};
@@ -318,22 +324,22 @@ function SNOMHDPotential(
     bpZ = SimpleSplines.breakpoints(mZ)
     if isempty(bpR) || !all(isfinite, bpR) || first(bpR) <= zero(T)
         throw(ArgumentError(
-            "SNOMHDPotential: mR must satisfy R_min > 0 with finite breakpoints, got R_min = $(isempty(bpR) ? nothing : first(bpR))"))
+            "$model_name: mR must satisfy R_min > 0 with finite breakpoints, got R_min = $(isempty(bpR) ? nothing : first(bpR))"))
     end
     if isempty(bpZ) || !all(isfinite, bpZ)
         throw(ArgumentError(
-            "SNOMHDPotential: mZ must have finite breakpoints"))
+            "$model_name: mZ must have finite breakpoints"))
     end
 
-    pR, pZ = _validate_sno_degree(p)
-    gamma_T = _validate_sno_gamma(gamma, T)
-    n_bg_T = _validate_sno_pos_real("n_bg", n_bg, T)
-    T_bg_T = _validate_sno_pos_real("T_bg", T_bg, T)
-    nq_tuple = _validate_sno_nq(nq, pR, pZ)
+    pR, pZ = _validate_sno_degree(model_name, p)
+    gamma_T = _validate_sno_gamma(model_name, gamma, T)
+    n_bg_T = _validate_sno_pos_real(model_name, "n_bg", n_bg, T)
+    T_bg_T = _validate_sno_pos_real(model_name, "T_bg", T_bg, T)
+    nq_tuple = _validate_sno_nq(model_name, nq, pR, pZ)
 
     if bracket !== :cyclic && bracket !== :raw
         throw(ArgumentError(
-            "SNOMHDPotential: bracket must be :cyclic or :raw, got $(repr(bracket))"))
+            "$model_name: bracket must be :cyclic or :raw, got $(repr(bracket))"))
     end
 
     bR_free = SimpleSplines.BSplineBasis(mR, pR, SimpleSplines.Free())
@@ -342,7 +348,7 @@ function SNOMHDPotential(
     bZ_dir = SimpleSplines.BSplineBasis(mZ, pZ, SimpleSplines.Dirichlet())
     if SimpleSplines.nbasis(bR_dir) < 1 || SimpleSplines.nbasis(bZ_dir) < 1
         throw(ArgumentError(
-            "SNOMHDPotential: Dirichlet space must have at least one interior basis function per axis"))
+            "$model_name: Dirichlet space must have at least one interior basis function per axis"))
     end
     nR_free = SimpleSplines.nbasis(bR_free)
     nZ_free = SimpleSplines.nbasis(bZ_free)
@@ -350,7 +356,7 @@ function SNOMHDPotential(
     Q_Z_chk = nq_tuple[2] * (length(bpZ) - 1)
     if Q_R_chk < nR_free || Q_Z_chk < nZ_free
         throw(ArgumentError(
-            "SNOMHDPotential: quadrature order nq = $nq_tuple yields fewer quadrature points " *
+            "$model_name: quadrature order nq = $nq_tuple yields fewer quadrature points " *
             "($Q_R_chk, $Q_Z_chk) than Free() basis functions ($nR_free, $nZ_free)"))
     end
 
@@ -401,7 +407,7 @@ function SNOMHDPotential(
     p_bg = n_bg_T * T_bg_T
     if !(isfinite(p_bg) && p_bg > zero(T))
         throw(ArgumentError(
-            "SNOMHDPotential: background pressure n_bg * T_bg overflows or underflows $T"))
+            "$model_name: background pressure n_bg * T_bg overflows or underflows $T"))
     end
     for j in 1:Q_Z, i in 1:Q_R
 
@@ -412,7 +418,7 @@ function SNOMHDPotential(
         if !(isfinite(m_val) && m_val > zero(T) &&
              isfinite(s_val) && s_val > zero(T) && isfinite(v_val))
             throw(ArgumentError(
-                "SNOMHDPotential: background or potential overflows or underflows $T on the given domain"))
+                "$model_name: background or potential overflows or underflows $T on the given domain"))
         end
         m_bg_q[i, j] = m_val * W_w[i, j]
         sigma_bg_q[i, j] = s_val * W_w[i, j]
@@ -436,9 +442,6 @@ function SNOMHDPotential(
     fs_m = FieldSpace(b_free; nq = nq_tuple, dmax = 1, lift = m_bg_mat, weight = weight_fn)
     fs_sigma = FieldSpace(
         b_free; nq = nq_tuple, dmax = 1, lift = sigma_bg_mat, weight = weight_fn)
-
-    mfs = MultiFieldSpace((; m = fs_m, sigma = fs_sigma, zeta = fs_dir), (; phi = fs_dir))
-    lay = FieldLayout(mfs)
     br = bracket === :cyclic ? CyclicBracket(fs_m; weighted = false) :
          RawBracket(fs_m; weighted = false)
 
@@ -466,22 +469,49 @@ function SNOMHDPotential(
     Z_max = last(bpZ)
     R0 = half * (R_min + R_max)
 
-    work = _SNOMHDPotentialWorkspace(
+    work = _SNOMHDWorkspace(
         T, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, M_free_mu, M_dir_mu)
     pcg_work = _build_sno_pcg_workspace(b_free, b_dir)
 
-    return SNOMHDPotential{
-        T, typeof(mfs), typeof(lay), typeof(br),
-        typeof(M_free_mu), typeof(M_dir_mu), typeof(work), typeof(pcg_work)
-    }(
-        mfs, lay, br, gamma_T, n_bg_T, T_bg_T,
-        R_min, R_max, Z_min, Z_max, R0,
+    return (;
+        fs_free_base, fs_m, fs_sigma, fs_dir, br,
+        gamma_T, n_bg_T, T_bg_T, R_min, R_max, Z_min, Z_max, R0,
         M_R_free_mu, M_Z_free_T, M_R_dir_mu, M_Z_dir_T,
-        M_free_mu, M_dir_mu,
-        V_hat, V_load_mu, iota_free_mu,
-        R_q, Z_q, inv_R2_q, R_pow_2m2g_q,
-        RW_u, half_R2_W_w, R2_W_w,
+        M_free_mu, M_dir_mu, V_hat, V_load_mu, iota_free_mu,
+        R_q, Z_q, inv_R2_q, R_pow_2m2g_q, RW_u, half_R2_W_w, R2_W_w,
         work, pcg_work
+    )
+end
+
+function SNOMHDPotential(
+        mR::SimpleSplines.Mesh{T},
+        mZ::SimpleSplines.Mesh{T},
+        p::Union{Integer, Tuple{Integer, Integer}};
+        gamma = convert(T, 5) / convert(T, 3),
+        n_bg = convert(T, 0.1),
+        T_bg = one(T),
+        nq = nothing,
+        bracket = :cyclic
+) where {T <: AbstractFloat}
+    c = _build_sno_common(
+        "SNOMHDPotential", mR, mZ, p;
+        gamma = gamma, n_bg = n_bg, T_bg = T_bg, nq = nq, bracket = bracket)
+    mfs = MultiFieldSpace(
+        (; m = c.fs_m, sigma = c.fs_sigma, zeta = c.fs_dir), (; phi = c.fs_dir))
+    lay = FieldLayout(mfs)
+
+    return SNOMHDPotential{
+        T, typeof(mfs), typeof(lay), typeof(c.br),
+        typeof(c.M_free_mu), typeof(c.M_dir_mu), typeof(c.work), typeof(c.pcg_work)
+    }(
+        mfs, lay, c.br, c.gamma_T, c.n_bg_T, c.T_bg_T,
+        c.R_min, c.R_max, c.Z_min, c.Z_max, c.R0,
+        c.M_R_free_mu, c.M_Z_free_T, c.M_R_dir_mu, c.M_Z_dir_T,
+        c.M_free_mu, c.M_dir_mu,
+        c.V_hat, c.V_load_mu, c.iota_free_mu,
+        c.R_q, c.Z_q, c.inv_R2_q, c.R_pow_2m2g_q,
+        c.RW_u, c.half_R2_W_w, c.R2_W_w,
+        c.work, c.pcg_work
     )
 end
 
@@ -507,12 +537,143 @@ function SNOMHDPotential(
         mR, mZ, p; gamma = gamma, n_bg = n_bg, T_bg = T_bg, nq = nq, bracket = bracket)
 end
 
-Base.eltype(::SNOMHDPotential{T}) where {T} = T
-Base.eltype(::Type{<:SNOMHDPotential{T}}) where {T} = T
-field_space(model::SNOMHDPotential) = model.space
-layout(model::SNOMHDPotential) = model.layout
-has_gauge(::SNOMHDPotential) = false
+@doc raw"""
+    SNOMHDClebsch(mR::SimpleSplines.Mesh{T},
+                  mZ::SimpleSplines.Mesh{T},
+                  p::Union{Integer, Tuple{Integer, Integer}};
+                  gamma = convert(T, 5) / convert(T, 3),
+                  n_bg = convert(T, 0.1),
+                  T_bg = one(T),
+                  nq = nothing,
+                  bracket = :cyclic)
+    SNOMHDClebsch(b_free::SimpleSplines.TensorProductBasis{T, 2};
+                  gamma = convert(T, 5) / convert(T, 3),
+                  n_bg = convert(T, 0.1),
+                  T_bg = one(T),
+                  nq = nothing,
+                  bracket = :cyclic)
+
+Ideal axisymmetric toroidal canonical Clebsch SNO-MHD model in coupled flat state
+``(m, \sigma, \alpha, \beta, \Phi)`` on `Free()`/`Dirichlet()` scalar B-spline spaces
+with geometric measure ``d\mu = dR\,dZ / R``.
+
+Dynamical fields ``(m, \sigma, \alpha, \beta)`` live on `Free()` ``V^0_{\mathrm{Free}}``
+(with background ``L^2(\Omega, \mu)`` lifts ``m_{\mathrm{bg}}(R) = n_{\mathrm{bg}} R^2``
+and ``\sigma_{\mathrm{bg}}(R) = n_{\mathrm{bg}} T_{\mathrm{bg}} R^{2\gamma}`` stored in
+`FieldSpace.lift` on `:m` and `:sigma`, and `lift === nothing` on `:alpha` and `:beta`),
+and algebraic streamfunction ``\Phi`` lives on homogeneous `Dirichlet()` ``V^0_0``.
+All weak operators share one Gauss–Legendre quadrature grid, with purely quadratic
+residuals, zero nested linear solves in [`residual!`](@ref) and [`jvp!`](@ref), and
+allocation-free hot paths on matching `Vector{T}` buffers.
+
+Supports symplectic [`ImplicitMidpoint`](@ref) and [`GaussLegendreRK`](@ref)
+(``s \in \{1, 2, 3\}``) as well as the exact-energy polarized [`DiscreteGradient`](@ref)
+integrator, and exposes the weak momentum-map projection [`momentum_map`](@ref).
+One model instance belongs to one task.
+"""
+struct SNOMHDClebsch{
+    T,
+    MFS <: MultiFieldSpace{T},
+    LAY <: FieldLayout,
+    BR <: AbstractBracket{T},
+    MF <: SimpleSplines.KroneckerMass{T, 2},
+    MD <: SimpleSplines.KroneckerMass{T, 2},
+    WK <: _SNOMHDWorkspace{T},
+    PCW <: _SNOPCGWorkspace{T}
+} <: _AbstractSNOMHDModel{T}
+    space::MFS
+    layout::LAY
+    bracket::BR
+    gamma::T
+    n_bg::T
+    T_bg::T
+    R_min::T
+    R_max::T
+    Z_min::T
+    Z_max::T
+    R0::T
+    M_R_free_mu::SparseArrays.SparseMatrixCSC{T, Int}
+    M_Z_free_T::SparseArrays.SparseMatrixCSC{T, Int}
+    M_R_dir_mu::SparseArrays.SparseMatrixCSC{T, Int}
+    M_Z_dir_T::SparseArrays.SparseMatrixCSC{T, Int}
+    M_free_mu::MF
+    M_dir_mu::MD
+    V_load_mu::Matrix{T}
+    iota_free_mu::Matrix{T}
+    R_q::Vector{T}
+    Z_q::Vector{T}
+    inv_R2_q::Vector{T}
+    R_pow_2m2g_q::Vector{T}
+    RW_u::Matrix{T}
+    half_R2_W_w::Matrix{T}
+    R2_W_w::Matrix{T}
+    work::WK
+    pcg_work::PCW
+end
+
+function SNOMHDClebsch(
+        mR::SimpleSplines.Mesh{T},
+        mZ::SimpleSplines.Mesh{T},
+        p::Union{Integer, Tuple{Integer, Integer}};
+        gamma = convert(T, 5) / convert(T, 3),
+        n_bg = convert(T, 0.1),
+        T_bg = one(T),
+        nq = nothing,
+        bracket = :cyclic
+) where {T <: AbstractFloat}
+    c = _build_sno_common(
+        "SNOMHDClebsch", mR, mZ, p;
+        gamma = gamma, n_bg = n_bg, T_bg = T_bg, nq = nq, bracket = bracket)
+    mfs = MultiFieldSpace(
+        (; m = c.fs_m, sigma = c.fs_sigma, alpha = c.fs_free_base, beta = c.fs_free_base),
+        (; phi = c.fs_dir)
+    )
+    lay = FieldLayout(mfs)
+
+    return SNOMHDClebsch{
+        T, typeof(mfs), typeof(lay), typeof(c.br),
+        typeof(c.M_free_mu), typeof(c.M_dir_mu), typeof(c.work), typeof(c.pcg_work)
+    }(
+        mfs, lay, c.br, c.gamma_T, c.n_bg_T, c.T_bg_T,
+        c.R_min, c.R_max, c.Z_min, c.Z_max, c.R0,
+        c.M_R_free_mu, c.M_Z_free_T, c.M_R_dir_mu, c.M_Z_dir_T,
+        c.M_free_mu, c.M_dir_mu,
+        c.V_load_mu, c.iota_free_mu,
+        c.R_q, c.Z_q, c.inv_R2_q, c.R_pow_2m2g_q,
+        c.RW_u, c.half_R2_W_w, c.R2_W_w,
+        c.work, c.pcg_work
+    )
+end
+
+function SNOMHDClebsch(
+        b_free::SimpleSplines.TensorProductBasis{T, 2};
+        gamma = convert(T, 5) / convert(T, 3),
+        n_bg = convert(T, 0.1),
+        T_bg = one(T),
+        nq = nothing,
+        bracket = :cyclic
+) where {T}
+    bR, bZ = SimpleSplines.bases(b_free)
+    free_bc = (SimpleSplines.Free(), SimpleSplines.Free())
+    if SimpleSplines.boundary(bR) != free_bc || SimpleSplines.boundary(bZ) != free_bc
+        throw(ArgumentError(
+            "SNOMHDClebsch: b_free must have Free() boundary conditions on both axes, " *
+            "got $(SimpleSplines.boundary(b_free))"))
+    end
+    mR = SimpleSplines.mesh(bR)
+    mZ = SimpleSplines.mesh(bZ)
+    p = SimpleSplines.degree(b_free)
+    return SNOMHDClebsch(
+        mR, mZ, p; gamma = gamma, n_bg = n_bg, T_bg = T_bg, nq = nq, bracket = bracket)
+end
+
+Base.eltype(::_AbstractSNOMHDModel{T}) where {T} = T
+Base.eltype(::Type{<:_AbstractSNOMHDModel{T}}) where {T} = T
+field_space(model::_AbstractSNOMHDModel) = model.space
+layout(model::_AbstractSNOMHDModel) = model.layout
+has_gauge(::_AbstractSNOMHDModel) = false
 _is_cubic_residual(::SNOMHDPotential) = true
+_is_cubic_residual(::SNOMHDClebsch) = false
 
 # ---------------------------------------------------------------------------
 # Vector and precision guards
@@ -599,14 +760,17 @@ end
     return nothing
 end
 
-@inline function _get_sno_scratch(model::SNOMHDPotential{T}, ::Type{R}) where {T, R}
+@inline _promote_sno_vec(v::AbstractVector, ::Type{R}) where {R} = eltype(v) === R ? v :
+                                                                   collect(R, v)
+
+@inline function _get_sno_scratch(model::_AbstractSNOMHDModel{T}, ::Type{R}) where {T, R}
     if R === T
         return model.work
     else
         nR_f, nZ_f = size(model.space.dynamical.m)
         nR_d, nZ_d = size(model.space.algebraic.phi)
         Q_R, Q_Z = size(model.RW_u)
-        return _SNOMHDPotentialWorkspace(
+        return _SNOMHDWorkspace(
             R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, model.M_free_mu, model.M_dir_mu)
     end
 end
@@ -661,10 +825,10 @@ end
 # (S_m phi)_I = \int m R (\nabla psi_I . \nabla phi) dR dZ.
 function _apply_S_m!(
         out::AbstractMatrix,
-        model::SNOMHDPotential{T},
+        model::_AbstractSNOMHDModel{T},
         m_mat::AbstractMatrix,
         phi_mat::AbstractMatrix,
-        w::_SNOMHDPotentialWorkspace{R};
+        w::_SNOMHDWorkspace{R};
         add::Bool = false
 ) where {T, R}
     fs_f = model.space.dynamical.m
@@ -684,9 +848,9 @@ end
 # Evaluate S_m * phi when coeff_q = m_q * R * W_u is already precomputed in w.coeff_q.
 function _apply_S_m_precomputed!(
         out::AbstractMatrix,
-        model::SNOMHDPotential{T},
+        model::_AbstractSNOMHDModel{T},
         phi_mat::AbstractMatrix,
-        w::_SNOMHDPotentialWorkspace{R};
+        w::_SNOMHDWorkspace{R};
         add::Bool = false
 ) where {T, R}
     fs_d = model.space.algebraic.phi
@@ -716,14 +880,14 @@ function _apply_S_m_precomputed!(
     return out
 end
 
-# Compute k_hat = M_free_mu \ load_mu(scale * R^2 * (grad phi1 . grad phi2))
-# where scale = 1/2 (!doubled) or scale = 1 (doubled).
-function _compute_k_hat!(
-        k_hat::Matrix{R},
-        model::SNOMHDPotential{T},
+# Compute load_k = load_mu(scale * R^2 * (grad phi1 . grad phi2))
+# where scale = 1/2 (!doubled) or scale = 1 (doubled), with zero mass solves.
+function _compute_k_load!(
+        load_k::Matrix{R},
+        model::_AbstractSNOMHDModel{T},
         phi1_mat::AbstractMatrix,
         phi2_mat::AbstractMatrix,
-        w::_SNOMHDPotentialWorkspace{R},
+        w::_SNOMHDWorkspace{R},
         doubled::Bool
 ) where {T, R}
     fs_f = model.space.dynamical.m
@@ -757,7 +921,20 @@ function _compute_k_hat!(
     end
 
     LinearAlgebra.mul!(w.tmp_qR_f, k_q, fs_f.Y0T)
-    LinearAlgebra.mul!(w.load_k, fs_f.X0, w.tmp_qR_f)
+    LinearAlgebra.mul!(load_k, fs_f.X0, w.tmp_qR_f)
+    return load_k
+end
+
+# Compute k_hat = M_free_mu \ load_mu(scale * R^2 * (grad phi1 . grad phi2)).
+function _compute_k_hat!(
+        k_hat::Matrix{R},
+        model::SNOMHDPotential{T},
+        phi1_mat::AbstractMatrix,
+        phi2_mat::AbstractMatrix,
+        w::_SNOMHDWorkspace{R},
+        doubled::Bool
+) where {T, R}
+    _compute_k_load!(w.load_k, model, phi1_mat, phi2_mat, w, doubled)
     SimpleSplines.mass_solve!(k_hat, model.M_free_mu, w.load_k, w.work_free)
     return k_hat
 end
@@ -1160,10 +1337,462 @@ function dg_jvp!(
 end
 
 # ---------------------------------------------------------------------------
+# SNOMHDClebsch core: mass_apply!, residual!, jvp!, dg_residual!, dg_jvp!, momentum_map
+# ---------------------------------------------------------------------------
+
+function mass_apply!(
+        out::AbstractVector, model::SNOMHDClebsch{T}, u::AbstractVector
+) where {T}
+    n = state_length(model)
+    _check_sno_vec("mass_apply!", "u", u, n)
+    R = _sno_calc_eltype(T, eltype(u))
+    _check_sno_out("mass_apply!", "out", out, n, R, eltype(u))
+    _arrays_alias(out, u) && _throw_sno_alias("mass_apply!", "u")
+
+    lay = model.layout
+    w = _get_sno_scratch(model, R)
+
+    m_in = field_view(u, lay, :m)
+    s_in = field_view(u, lay, :sigma)
+    a_in = field_view(u, lay, :alpha)
+    b_in = field_view(u, lay, :beta)
+
+    m_out = field_view(out, lay, :m)
+    s_out = field_view(out, lay, :sigma)
+    a_out = field_view(out, lay, :alpha)
+    b_out = field_view(out, lay, :beta)
+    p_out = field_view(out, lay, :phi)
+
+    _apply_mass!(m_out, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, m_in)
+    _apply_mass!(s_out, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, s_in)
+    _apply_mass!(a_out, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, a_in)
+    _apply_mass!(b_out, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, b_in)
+    fill!(p_out, zero(eltype(out)))
+    return out
+end
+
+function residual!(
+        r::AbstractVector, model::SNOMHDClebsch{T}, u::AbstractVector
+) where {T}
+    n = state_length(model)
+    _check_sno_vec("residual!", "u", u, n)
+    R = _sno_calc_eltype(T, eltype(u))
+    _check_sno_out("residual!", "r", r, n, R, eltype(u))
+    _arrays_alias(r, u) && _throw_sno_alias("residual!", "u")
+
+    lay = model.layout
+    w = _get_sno_scratch(model, R)
+    br = model.bracket
+    u_R = _promote_sno_vec(u, R)
+
+    m = field_view(u_R, lay, :m)
+    sigma = field_view(u_R, lay, :sigma)
+    alpha = field_view(u_R, lay, :alpha)
+    beta = field_view(u_R, lay, :beta)
+    phi = field_view(u_R, lay, :phi)
+
+    r_m = field_view(r, lay, :m)
+    r_s = field_view(r, lay, :sigma)
+    r_a = field_view(r, lay, :alpha)
+    r_b = field_view(r, lay, :beta)
+    r_p = field_view(r, lay, :phi)
+
+    _pad_dirichlet!(w.phi_pad, phi)
+
+    # r_m = -T_bar(m, phi_pad)
+    bracket!(w.br_out, br, m, w.phi_pad)
+    @inbounds for idx in eachindex(r_m, w.br_out)
+        r_m[idx] = -w.br_out[idx]
+    end
+
+    # r_sigma = -T_bar(sigma, phi_pad)
+    bracket!(w.br_out, br, sigma, w.phi_pad)
+    @inbounds for idx in eachindex(r_s, w.br_out)
+        r_s[idx] = -w.br_out[idx]
+    end
+
+    # r_alpha = -T_bar(alpha, phi_pad) + load_mu(1/2 * R^2 * |grad phi|^2)
+    _compute_k_load!(w.load_k, model, phi, phi, w, false)
+    bracket!(w.br_out, br, alpha, w.phi_pad)
+    @inbounds for idx in eachindex(r_a, w.br_out, w.load_k)
+        r_a[idx] = -w.br_out[idx] + w.load_k[idx]
+    end
+
+    # r_beta = -T_bar(beta, phi_pad) - V_load_mu
+    bracket!(w.br_out, br, beta, w.phi_pad)
+    V_load = model.V_load_mu
+    @inbounds for idx in eachindex(r_b, w.br_out, V_load)
+        r_b[idx] = -w.br_out[idx] - V_load[idx]
+    end
+
+    # r_phi = S_m * phi - R_dir' * (T_bar(m, alpha) + T_bar(sigma, beta))
+    _apply_S_m!(r_p, model, m, phi, w; add = false)
+    bracket!(w.br_acc, br, m, alpha)
+    bracket!(w.br_out, br, sigma, beta)
+    nR_d, nZ_d = size(r_p)
+    @inbounds for j in 1:nZ_d, i in 1:nR_d
+
+        r_p[i, j] -= (w.br_acc[i + 1, j + 1] + w.br_out[i + 1, j + 1])
+    end
+
+    return r
+end
+
+function jvp!(
+        Jv::AbstractVector,
+        model::SNOMHDClebsch{T},
+        u::AbstractVector,
+        v::AbstractVector
+) where {T}
+    n = state_length(model)
+    _check_sno_vec("jvp!", "u", u, n)
+    _check_sno_vec("jvp!", "v", v, n)
+    R = promote_type(_sno_calc_eltype(T, eltype(u)), _sno_calc_eltype(T, eltype(v)))
+    _check_sno_out("jvp!", "Jv", Jv, n, R, eltype(u), eltype(v))
+    _arrays_alias(Jv, u) && _throw_sno_alias("jvp!", "u")
+    _arrays_alias(Jv, v) && _throw_sno_alias("jvp!", "v")
+
+    lay = model.layout
+    w = _get_sno_scratch(model, R)
+    br = model.bracket
+    u_R = _promote_sno_vec(u, R)
+    v_R = _promote_sno_vec(v, R)
+
+    m = field_view(u_R, lay, :m)
+    sigma = field_view(u_R, lay, :sigma)
+    alpha = field_view(u_R, lay, :alpha)
+    beta = field_view(u_R, lay, :beta)
+    phi = field_view(u_R, lay, :phi)
+
+    dm = field_view(v_R, lay, :m)
+    ds = field_view(v_R, lay, :sigma)
+    da = field_view(v_R, lay, :alpha)
+    db = field_view(v_R, lay, :beta)
+    dp = field_view(v_R, lay, :phi)
+
+    Jv_m = field_view(Jv, lay, :m)
+    Jv_s = field_view(Jv, lay, :sigma)
+    Jv_a = field_view(Jv, lay, :alpha)
+    Jv_b = field_view(Jv, lay, :beta)
+    Jv_p = field_view(Jv, lay, :phi)
+
+    _pad_dirichlet!(w.phi_pad, phi)
+    _pad_dirichlet!(w.dphi_pad, dp)
+
+    # Jv_m = -bracket_jvp(m, phi_pad, dm, dphi_pad)
+    bracket_jvp!(w.br_out, br, m, w.phi_pad, dm, w.dphi_pad)
+    @inbounds for idx in eachindex(Jv_m, w.br_out)
+        Jv_m[idx] = -w.br_out[idx]
+    end
+
+    # Jv_sigma = -bracket_jvp(sigma, phi_pad, dsigma, dphi_pad)
+    bracket_jvp!(w.br_out, br, sigma, w.phi_pad, ds, w.dphi_pad)
+    @inbounds for idx in eachindex(Jv_s, w.br_out)
+        Jv_s[idx] = -w.br_out[idx]
+    end
+
+    # Jv_alpha = -bracket_jvp(alpha, phi_pad, dalpha, dphi_pad) + load_mu(R^2 * (grad phi . grad dphi))
+    _compute_k_load!(w.load_k, model, phi, dp, w, true)
+    bracket_jvp!(w.br_out, br, alpha, w.phi_pad, da, w.dphi_pad)
+    @inbounds for idx in eachindex(Jv_a, w.br_out, w.load_k)
+        Jv_a[idx] = -w.br_out[idx] + w.load_k[idx]
+    end
+
+    # Jv_beta = -bracket_jvp(beta, phi_pad, dbeta, dphi_pad)
+    bracket_jvp!(w.br_out, br, beta, w.phi_pad, db, w.dphi_pad)
+    @inbounds for idx in eachindex(Jv_b, w.br_out)
+        Jv_b[idx] = -w.br_out[idx]
+    end
+
+    # Jv_phi = S_dm * phi + S_m * dphi - R_dir' * (bracket_jvp(m, alpha, dm, da) + bracket_jvp(sigma, beta, ds, db))
+    _apply_S_m!(Jv_p, model, dm, phi, w; add = false)
+    _apply_S_m!(Jv_p, model, m, dp, w; add = true)
+    bracket_jvp!(w.br_acc, br, m, alpha, dm, da)
+    bracket_jvp!(w.br_out, br, sigma, beta, ds, db)
+    nR_d, nZ_d = size(Jv_p)
+    @inbounds for j in 1:nZ_d, i in 1:nR_d
+
+        Jv_p[i, j] -= (w.br_acc[i + 1, j + 1] + w.br_out[i + 1, j + 1])
+    end
+
+    return Jv
+end
+
+function dg_residual!(
+        F::AbstractVector,
+        model::SNOMHDClebsch{T},
+        u_prev::AbstractVector,
+        u_next::AbstractVector,
+        dt::Real
+) where {T}
+    n = state_length(model)
+    _check_sno_vec("dg_residual!", "u_prev", u_prev, n)
+    _check_sno_vec("dg_residual!", "u_next", u_next, n)
+    _check_dg_dt("dg_residual!", dt)
+    R = promote_type(
+        _sno_calc_eltype(T, eltype(u_prev)),
+        _sno_calc_eltype(T, eltype(u_next)),
+        _sno_calc_eltype(T, typeof(dt)))
+    _check_sno_out("dg_residual!", "F", F, n, R, eltype(u_prev), eltype(u_next))
+    _arrays_alias(F, u_prev) && _throw_sno_alias("dg_residual!", "u_prev")
+    _arrays_alias(F, u_next) && _throw_sno_alias("dg_residual!", "u_next")
+
+    lay = model.layout
+    w = _get_sno_scratch(model, R)
+    br = model.bracket
+    half = inv(convert(R, 2))
+    dt_R = convert(R, dt)
+    c = half * dt_R
+    up_R = _promote_sno_vec(u_prev, R)
+    un_R = _promote_sno_vec(u_next, R)
+
+    m_prev = field_view(up_R, lay, :m)
+    s_prev = field_view(up_R, lay, :sigma)
+    a_prev = field_view(up_R, lay, :alpha)
+    b_prev = field_view(up_R, lay, :beta)
+    p_prev = field_view(up_R, lay, :phi)
+
+    m_next = field_view(un_R, lay, :m)
+    s_next = field_view(un_R, lay, :sigma)
+    a_next = field_view(un_R, lay, :alpha)
+    b_next = field_view(un_R, lay, :beta)
+    p_next = field_view(un_R, lay, :phi)
+
+    F_m = field_view(F, lay, :m)
+    F_s = field_view(F, lay, :sigma)
+    F_a = field_view(F, lay, :alpha)
+    F_b = field_view(F, lay, :beta)
+    F_p = field_view(F, lay, :phi)
+
+    _pad_dirichlet_mid!(w.phi_pad, p_prev, p_next)
+
+    # F_m = M_free_mu * (m_next - m_prev) + dt * T_bar(m_mid, phi_mid_pad)
+    @inbounds for idx in eachindex(w.m_mid, m_prev, m_next)
+        w.m_mid[idx] = half * convert(R, m_prev[idx]) + half * convert(R, m_next[idx])
+        w.tmp_f[idx] = convert(R, m_next[idx]) - convert(R, m_prev[idx])
+    end
+    _apply_mass!(F_m, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
+    bracket!(w.br_out, br, w.m_mid, w.phi_pad)
+    @inbounds for idx in eachindex(F_m, w.br_out)
+        F_m[idx] += dt_R * w.br_out[idx]
+    end
+
+    # F_sigma = M_free_mu * (sigma_next - sigma_prev) + dt * T_bar(sigma_mid, phi_mid_pad)
+    @inbounds for idx in eachindex(w.sigma_mid, s_prev, s_next)
+        w.sigma_mid[idx] = half * convert(R, s_prev[idx]) + half * convert(R, s_next[idx])
+        w.tmp_f[idx] = convert(R, s_next[idx]) - convert(R, s_prev[idx])
+    end
+    _apply_mass!(F_s, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
+    bracket!(w.br_out, br, w.sigma_mid, w.phi_pad)
+    @inbounds for idx in eachindex(F_s, w.br_out)
+        F_s[idx] += dt_R * w.br_out[idx]
+    end
+
+    # F_alpha = M_free_mu * (alpha_next - alpha_prev) + dt * (T_bar(alpha_mid, phi_mid_pad) - load_mu(k_DG))
+    @inbounds for idx in eachindex(w.m_mid, a_prev, a_next)
+        w.m_mid[idx] = half * convert(R, a_prev[idx]) + half * convert(R, a_next[idx])
+        w.tmp_f[idx] = convert(R, a_next[idx]) - convert(R, a_prev[idx])
+    end
+    _apply_mass!(F_a, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
+    _compute_k_load!(w.load_k, model, p_prev, p_next, w, false)
+    bracket!(w.br_out, br, w.m_mid, w.phi_pad)
+    @inbounds for idx in eachindex(F_a, w.br_out, w.load_k)
+        F_a[idx] += dt_R * (w.br_out[idx] - w.load_k[idx])
+    end
+
+    # F_beta = M_free_mu * (beta_next - beta_prev) + dt * (T_bar(beta_mid, phi_mid_pad) + V_load_mu)
+    @inbounds for idx in eachindex(w.sigma_mid, b_prev, b_next)
+        w.sigma_mid[idx] = half * convert(R, b_prev[idx]) + half * convert(R, b_next[idx])
+        w.tmp_f[idx] = convert(R, b_next[idx]) - convert(R, b_prev[idx])
+    end
+    _apply_mass!(F_b, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
+    bracket!(w.br_out, br, w.sigma_mid, w.phi_pad)
+    V_load = model.V_load_mu
+    @inbounds for idx in eachindex(F_b, w.br_out, V_load)
+        F_b[idx] += dt_R * (w.br_out[idx] + V_load[idx])
+    end
+
+    # F_phi = -(dt / 2) * (S_{m_next} * phi_next - R_dir' * (T_bar(m_next, alpha_next) + T_bar(sigma_next, beta_next)))
+    _apply_S_m!(F_p, model, m_next, p_next, w; add = false)
+    bracket!(w.br_acc, br, m_next, a_next)
+    bracket!(w.br_out, br, s_next, b_next)
+    nR_d, nZ_d = size(F_p)
+    @inbounds for j in 1:nZ_d, i in 1:nR_d
+
+        F_p[i, j] = -c * (F_p[i, j] - (w.br_acc[i + 1, j + 1] + w.br_out[i + 1, j + 1]))
+    end
+
+    return F
+end
+
+function dg_jvp!(
+        Jv::AbstractVector,
+        model::SNOMHDClebsch{T},
+        u_prev::AbstractVector,
+        u_next::AbstractVector,
+        v::AbstractVector,
+        dt::Real
+) where {T}
+    n = state_length(model)
+    _check_sno_vec("dg_jvp!", "u_prev", u_prev, n)
+    _check_sno_vec("dg_jvp!", "u_next", u_next, n)
+    _check_sno_vec("dg_jvp!", "v", v, n)
+    _check_dg_dt("dg_jvp!", dt)
+    R = promote_type(
+        _sno_calc_eltype(T, eltype(u_prev)),
+        _sno_calc_eltype(T, eltype(u_next)),
+        _sno_calc_eltype(T, eltype(v)),
+        _sno_calc_eltype(T, typeof(dt)))
+    _check_sno_out("dg_jvp!", "Jv", Jv, n, R, eltype(u_prev), eltype(u_next), eltype(v))
+    _arrays_alias(Jv, u_prev) && _throw_sno_alias("dg_jvp!", "u_prev")
+    _arrays_alias(Jv, u_next) && _throw_sno_alias("dg_jvp!", "u_next")
+    _arrays_alias(Jv, v) && _throw_sno_alias("dg_jvp!", "v")
+
+    lay = model.layout
+    w = _get_sno_scratch(model, R)
+    br = model.bracket
+    half = inv(convert(R, 2))
+    dt_R = convert(R, dt)
+    c = half * dt_R
+    up_R = _promote_sno_vec(u_prev, R)
+    un_R = _promote_sno_vec(u_next, R)
+    v_R = _promote_sno_vec(v, R)
+
+    m_prev = field_view(up_R, lay, :m)
+    s_prev = field_view(up_R, lay, :sigma)
+    a_prev = field_view(up_R, lay, :alpha)
+    b_prev = field_view(up_R, lay, :beta)
+    p_prev = field_view(up_R, lay, :phi)
+
+    m_next = field_view(un_R, lay, :m)
+    s_next = field_view(un_R, lay, :sigma)
+    a_next = field_view(un_R, lay, :alpha)
+    b_next = field_view(un_R, lay, :beta)
+    p_next = field_view(un_R, lay, :phi)
+
+    dm = field_view(v_R, lay, :m)
+    ds = field_view(v_R, lay, :sigma)
+    da = field_view(v_R, lay, :alpha)
+    db = field_view(v_R, lay, :beta)
+    dp = field_view(v_R, lay, :phi)
+
+    Jv_m = field_view(Jv, lay, :m)
+    Jv_s = field_view(Jv, lay, :sigma)
+    Jv_a = field_view(Jv, lay, :alpha)
+    Jv_b = field_view(Jv, lay, :beta)
+    Jv_p = field_view(Jv, lay, :phi)
+
+    _pad_dirichlet_mid!(w.phi_pad, p_prev, p_next)
+    _pad_dirichlet!(w.dphi_pad, dp)
+
+    # Jv_m = M_free_mu * dm + (dt / 2) * bracket_jvp(m_mid, phi_mid_pad, dm, dphi_pad)
+    @inbounds for idx in eachindex(w.m_mid, m_prev, m_next)
+        w.m_mid[idx] = half * convert(R, m_prev[idx]) + half * convert(R, m_next[idx])
+    end
+    _apply_mass!(Jv_m, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, dm)
+    bracket_jvp!(w.br_out, br, w.m_mid, w.phi_pad, dm, w.dphi_pad)
+    @inbounds for idx in eachindex(Jv_m, w.br_out)
+        Jv_m[idx] += c * w.br_out[idx]
+    end
+
+    # Jv_sigma = M_free_mu * dsigma + (dt / 2) * bracket_jvp(sigma_mid, phi_mid_pad, dsigma, dphi_pad)
+    @inbounds for idx in eachindex(w.sigma_mid, s_prev, s_next)
+        w.sigma_mid[idx] = half * convert(R, s_prev[idx]) + half * convert(R, s_next[idx])
+    end
+    _apply_mass!(Jv_s, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, ds)
+    bracket_jvp!(w.br_out, br, w.sigma_mid, w.phi_pad, ds, w.dphi_pad)
+    @inbounds for idx in eachindex(Jv_s, w.br_out)
+        Jv_s[idx] += c * w.br_out[idx]
+    end
+
+    # Jv_alpha = M_free_mu * dalpha + (dt / 2) * bracket_jvp(alpha_mid, phi_mid_pad, dalpha, dphi_pad)
+    #            - dt * load_mu(1/2 * R^2 * (grad phi_prev . grad dphi))
+    @inbounds for idx in eachindex(w.m_mid, a_prev, a_next)
+        w.m_mid[idx] = half * convert(R, a_prev[idx]) + half * convert(R, a_next[idx])
+    end
+    _apply_mass!(Jv_a, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, da)
+    _compute_k_load!(w.load_k, model, p_prev, dp, w, false)
+    bracket_jvp!(w.br_out, br, w.m_mid, w.phi_pad, da, w.dphi_pad)
+    @inbounds for idx in eachindex(Jv_a, w.br_out, w.load_k)
+        Jv_a[idx] += c * w.br_out[idx] - dt_R * w.load_k[idx]
+    end
+
+    # Jv_beta = M_free_mu * dbeta + (dt / 2) * bracket_jvp(beta_mid, phi_mid_pad, dbeta, dphi_pad)
+    @inbounds for idx in eachindex(w.sigma_mid, b_prev, b_next)
+        w.sigma_mid[idx] = half * convert(R, b_prev[idx]) + half * convert(R, b_next[idx])
+    end
+    _apply_mass!(Jv_b, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, db)
+    bracket_jvp!(w.br_out, br, w.sigma_mid, w.phi_pad, db, w.dphi_pad)
+    @inbounds for idx in eachindex(Jv_b, w.br_out)
+        Jv_b[idx] += c * w.br_out[idx]
+    end
+
+    # Jv_phi = -(dt / 2) * (S_dm * phi_next + S_{m_next} * dphi
+    #                       - R_dir' * (bracket_jvp(m_next, alpha_next, dm, da)
+    #                                   + bracket_jvp(sigma_next, beta_next, ds, db)))
+    _apply_S_m!(Jv_p, model, dm, p_next, w; add = false)
+    _apply_S_m!(Jv_p, model, m_next, dp, w; add = true)
+    bracket_jvp!(w.br_acc, br, m_next, a_next, dm, da)
+    bracket_jvp!(w.br_out, br, s_next, b_next, ds, db)
+    nR_d, nZ_d = size(Jv_p)
+    @inbounds for j in 1:nZ_d, i in 1:nR_d
+
+        Jv_p[i, j] = -c * (Jv_p[i, j] - (w.br_acc[i + 1, j + 1] + w.br_out[i + 1, j + 1]))
+    end
+
+    return Jv
+end
+
+@doc raw"""
+    momentum_map(model::SNOMHDClebsch{T}, u::AbstractVector) -> Matrix{T}
+
+Compute the weak `Dirichlet()` momentum-map (canonical vorticity) coefficients
+
+```math
+\hat{\varpi}_h = \mathbb{M}_{\mu,\mathrm{dir}}^{-1}\,
+R_{\mathrm{dir}}^\top\bigl(\bar{T}(m, \alpha) + \bar{T}(\sigma, \beta)\bigr)
+```
+
+from a [`SNOMHDClebsch`](@ref) state vector `u`, so that ``-\hat{\varpi}_h`` corresponds
+to the vorticity ``\hat{\zeta}`` of [`SNOMHDPotential`](@ref). Input `u` must have length
+`state_length(model)`, 1-based indexing, and real element type representable in `T` without
+narrowing.
+"""
+function momentum_map(model::SNOMHDClebsch{T}, u::AbstractVector) where {T}
+    n = state_length(model)
+    Base.has_offset_axes(u) && _throw_sno_offset("momentum_map", "u")
+    length(u) == n || _throw_sno_length("momentum_map", "u", length(u), n)
+    V = eltype(u)
+    if !_can_store_without_narrowing(T, V)
+        _throw_sno_precision("momentum_map", "u", V, T)
+    end
+
+    lay = model.layout
+    w = model.work
+    br = model.bracket
+
+    m = field_view(u, lay, :m)
+    sigma = field_view(u, lay, :sigma)
+    alpha = field_view(u, lay, :alpha)
+    beta = field_view(u, lay, :beta)
+
+    bracket!(w.br_acc, br, m, alpha)
+    bracket!(w.br_out, br, sigma, beta)
+    nR_d, nZ_d = size(w.tmp_d)
+    @inbounds for j in 1:nZ_d, i in 1:nR_d
+
+        w.tmp_d[i, j] = w.br_acc[i + 1, j + 1] + w.br_out[i + 1, j + 1]
+    end
+    varpi = Matrix{T}(undef, nR_d, nZ_d)
+    SimpleSplines.mass_solve!(varpi, model.M_dir_mu, w.tmp_d, w.work_dir)
+    return varpi
+end
+
+# ---------------------------------------------------------------------------
 # project_constraints! (delegates to allocation-free PCG helper in sno_preconditioner.jl)
 # ---------------------------------------------------------------------------
 
-function project_constraints!(u::AbstractVector, model::SNOMHDPotential{T}) where {T}
+function project_constraints!(u::AbstractVector, model::_AbstractSNOMHDModel{T}) where {T}
     n = state_length(model)
     Base.has_offset_axes(u) && _throw_sno_offset("project_constraints!", "u")
     length(u) == n || _throw_sno_length("project_constraints!", "u", length(u), n)
@@ -1175,7 +1804,7 @@ end
 # GeometricBase.invariants
 # ---------------------------------------------------------------------------
 
-function invariants(model::SNOMHDPotential{T}, u::AbstractVector) where {T}
+function invariants(model::_AbstractSNOMHDModel{T}, u::AbstractVector) where {T}
     n = state_length(model)
     Base.has_offset_axes(u) && _throw_sno_offset("invariants", "u")
     length(u) == n || _throw_sno_length("invariants", "u", length(u), n)
@@ -1279,7 +1908,7 @@ function _verify_jvp_scale_floor(
     return convert(T, _bracket_abs_bound(model.bracket, dsigma, model.V_hat))
 end
 
-function _verify_bracket(model::SNOMHDPotential{T}, atol::T, rtol::T) where {T}
+function _verify_bracket(model::_AbstractSNOMHDModel{T}, atol::T, rtol::T) where {T}
     br = model.bracket
     sz_f = size(model.space.dynamical.m)
     sz_d = size(model.space.algebraic.phi)
@@ -1314,17 +1943,12 @@ function _verify_bracket(model::SNOMHDPotential{T}, atol::T, rtol::T) where {T}
     return ok, convert(T, rel)
 end
 
-function _verify_elliptic(
-        model::SNOMHDPotential{T}, u::Vector{T}, atol::T, rtol::T
+function _verify_sno_elliptic_ops(
+        model::_AbstractSNOMHDModel{T}, m::AbstractMatrix, atol::T, rtol::T
 ) where {T}
-    lay = model.layout
     fs_d = model.space.algebraic.phi
     sz_d = size(fs_d)
     w = model.work
-
-    m = field_view(u, lay, :m)
-    zeta = field_view(u, lay, :zeta)
-    phi = field_view(u, lay, :phi)
 
     # 1. Symmetry of S_m on deterministic Dirichlet fields
     a = Matrix{T}(undef, sz_d...)
@@ -1357,6 +1981,22 @@ function _verify_elliptic(
     md_ok = _check_tol(md_abs, md_scale, atol, rtol)
     md_rel = md_abs / md_scale
 
+    return sym_ok && md_ok, convert(T, max(sym_rel, md_rel))
+end
+
+function _verify_elliptic(
+        model::SNOMHDPotential{T}, u::Vector{T}, atol::T, rtol::T
+) where {T}
+    lay = model.layout
+    sz_d = size(model.space.algebraic.phi)
+    w = model.work
+
+    m = field_view(u, lay, :m)
+    zeta = field_view(u, lay, :zeta)
+    phi = field_view(u, lay, :phi)
+
+    ops_ok, ops_rel = _verify_sno_elliptic_ops(model, m, atol, rtol)
+
     # 3. Elliptic constraint residual ||S_m * phi + M_dir_mu * zeta||
     Sphi = Matrix{T}(undef, sz_d...)
     Mzeta = Matrix{T}(undef, sz_d...)
@@ -1371,26 +2011,58 @@ function _verify_elliptic(
                 _check_tol(constr_abs, constr_scale, atol, rtol)
     constr_rel = iszero(constr_scale) ? constr_abs : constr_abs / constr_scale
 
-    ok = sym_ok && md_ok && constr_ok
-    return ok, convert(T, max(sym_rel, md_rel, constr_rel))
+    return ops_ok && constr_ok, convert(T, max(ops_rel, constr_rel))
 end
 
-function _verify_invariants(
-        model::SNOMHDPotential{T}, u::Vector{T}, atol::T, rtol::T
+function _verify_elliptic(
+        model::SNOMHDClebsch{T}, u::Vector{T}, atol::T, rtol::T
+) where {T}
+    lay = model.layout
+    sz_d = size(model.space.algebraic.phi)
+    w = model.work
+    br = model.bracket
+
+    m = field_view(u, lay, :m)
+    sigma = field_view(u, lay, :sigma)
+    alpha = field_view(u, lay, :alpha)
+    beta = field_view(u, lay, :beta)
+    phi = field_view(u, lay, :phi)
+
+    ops_ok, ops_rel = _verify_sno_elliptic_ops(model, m, atol, rtol)
+
+    # 3. Elliptic constraint residual ||S_m * phi - R_dir' * (T_bar(m, alpha) + T_bar(sigma, beta))||
+    Sphi = Matrix{T}(undef, sz_d...)
+    _apply_S_m!(Sphi, model, m, phi, w; add = false)
+    bracket!(w.br_acc, br, m, alpha)
+    bracket!(w.br_out, br, sigma, beta)
+    rhs_dir = Matrix{T}(undef, sz_d...)
+    nR_d, nZ_d = sz_d
+    @inbounds for j in 1:nZ_d, i in 1:nR_d
+
+        rhs_dir[i, j] = w.br_acc[i + 1, j + 1] + w.br_out[i + 1, j + 1]
+    end
+    constr_abs = convert(T, LinearAlgebra.norm(Sphi .- rhs_dir))
+    constr_scale = max(
+        convert(T, LinearAlgebra.norm(Sphi)),
+        convert(T, LinearAlgebra.norm(rhs_dir))
+    )
+    constr_ok = iszero(constr_scale) ? iszero(constr_abs) :
+                _check_tol(constr_abs, constr_scale, atol, rtol)
+    constr_rel = iszero(constr_scale) ? constr_abs : constr_abs / constr_scale
+
+    return ops_ok && constr_ok, convert(T, max(ops_rel, constr_rel))
+end
+
+function _verify_sno_invariants_quad(
+        model::_AbstractSNOMHDModel{T}, u::Vector{T}, atol::T, rtol::T
 ) where {T}
     lay = model.layout
     fs_f = model.space.dynamical.m
     fs_d = model.space.algebraic.phi
-    sz_f = size(fs_f)
-    sz_d = size(fs_d)
-    n = state_length(model)
-    w = model.work
-
     m = field_view(u, lay, :m)
     sigma = field_view(u, lay, :sigma)
     phi = field_view(u, lay, :phi)
 
-    # 1. Operator consistency against shared quadrature with 1/R measure and R-weighted S_m
     iu = invariants(model, u)
     m_q = fs_f.X0T * m * fs_f.Y0
     s_q = fs_f.X0T * sigma * fs_f.Y0
@@ -1405,7 +2077,7 @@ function _verify_invariants(
     ms_quad = convert(T, sum(W_w .* (m_q .* s_q)))
     ke_quad = convert(
         T, inv(convert(T, 2)) * sum(m_q .* model.RW_u .* (p_R .* p_R .+ p_Z .* p_Z)))
-    # Check kinetic energy against both quadrature R*m*|grad phi|^2 and M_free_mu mass consistency
+
     ke_cons_abs = abs(iu.kinetic_energy - ke_quad)
     ke_cons_scale = max(abs(iu.kinetic_energy), abs(ke_quad))
     ke_cons_ok = iszero(ke_cons_scale) ? iszero(ke_cons_abs) :
@@ -1423,7 +2095,94 @@ function _verify_invariants(
     ms_cons_abs = abs(iu.m_sigma_cross - ms_quad)
     ms_cons_scale = max(abs(iu.m_sigma_cross), abs(ms_quad), one(T))
 
-    # 2. Semi-discrete rates from residual!(r, model, u)
+    quad_ok = ke_cons_ok &&
+              _check_tol(m_cons_abs, m_cons_scale, atol, rtol) &&
+              _check_tol(s_cons_abs, s_cons_scale, atol, rtol) &&
+              _check_tol(ml2_cons_abs, ml2_cons_scale, atol, rtol) &&
+              _check_tol(sl2_cons_abs, sl2_cons_scale, atol, rtol) &&
+              _check_tol(ms_cons_abs, ms_cons_scale, atol, rtol)
+
+    return quad_ok,
+    (;
+        ke = convert(T, ke_cons_rel),
+        m = convert(T, m_cons_abs / m_cons_scale),
+        s = convert(T, s_cons_abs / s_cons_scale),
+        ml2 = convert(T, ml2_cons_abs / ml2_cons_scale),
+        sl2 = convert(T, sl2_cons_abs / sl2_cons_scale),
+        ms = convert(T, ms_cons_abs / ms_cons_scale)
+    )
+end
+
+function _verify_sno_casimir_rates(
+        model::_AbstractSNOMHDModel{T},
+        m::AbstractMatrix, sigma::AbstractMatrix,
+        r_m::AbstractMatrix, r_s::AbstractMatrix,
+        m_dot::Matrix{T}, s_dot::Matrix{T},
+        atol::T, rtol::T
+) where {T}
+    m_rate = abs(convert(T, LinearAlgebra.dot(model.iota_free_mu, m_dot)))
+    m_scale = max(
+        convert(T, LinearAlgebra.norm(model.iota_free_mu) * LinearAlgebra.norm(m_dot)),
+        convert(T, LinearAlgebra.norm(r_m))
+    )
+    m_rate_ok = iszero(m_scale) ? iszero(m_rate) : _check_tol(m_rate, m_scale, atol, rtol)
+    m_rate_rel = iszero(m_scale) ? m_rate : m_rate / m_scale
+
+    s_rate = abs(convert(T, LinearAlgebra.dot(model.iota_free_mu, s_dot)))
+    s_scale = max(
+        convert(T, LinearAlgebra.norm(model.iota_free_mu) * LinearAlgebra.norm(s_dot)),
+        convert(T, LinearAlgebra.norm(r_s))
+    )
+    s_rate_ok = iszero(s_scale) ? iszero(s_rate) : _check_tol(s_rate, s_scale, atol, rtol)
+    s_rate_rel = iszero(s_scale) ? s_rate : s_rate / s_scale
+
+    two = convert(T, 2)
+    ml2_rate = two * abs(convert(T, LinearAlgebra.dot(m, r_m)))
+    ml2_scale = two * convert(T, LinearAlgebra.norm(m) * LinearAlgebra.norm(r_m))
+    ml2_rate_ok = iszero(ml2_scale) ? iszero(ml2_rate) :
+                  _check_tol(ml2_rate, ml2_scale, atol, rtol)
+    ml2_rate_rel = iszero(ml2_scale) ? ml2_rate : ml2_rate / ml2_scale
+
+    sl2_rate = two * abs(convert(T, LinearAlgebra.dot(sigma, r_s)))
+    sl2_scale = two * convert(T, LinearAlgebra.norm(sigma) * LinearAlgebra.norm(r_s))
+    sl2_rate_ok = iszero(sl2_scale) ? iszero(sl2_rate) :
+                  _check_tol(sl2_rate, sl2_scale, atol, rtol)
+    sl2_rate_rel = iszero(sl2_scale) ? sl2_rate : sl2_rate / sl2_scale
+
+    ms_rate = abs(convert(T, LinearAlgebra.dot(sigma, r_m) + LinearAlgebra.dot(m, r_s)))
+    ms_scale = convert(T,
+        LinearAlgebra.norm(sigma) * LinearAlgebra.norm(r_m) +
+        LinearAlgebra.norm(m) * LinearAlgebra.norm(r_s))
+    ms_rate_ok = iszero(ms_scale) ? iszero(ms_rate) :
+                 _check_tol(ms_rate, ms_scale, atol, rtol)
+    ms_rate_rel = iszero(ms_scale) ? ms_rate : ms_rate / ms_scale
+
+    ok = m_rate_ok && s_rate_ok && ml2_rate_ok && sl2_rate_ok && ms_rate_ok
+    return ok,
+    (;
+        m = convert(T, m_rate_rel),
+        s = convert(T, s_rate_rel),
+        ml2 = convert(T, ml2_rate_rel),
+        sl2 = convert(T, sl2_rate_rel),
+        ms = convert(T, ms_rate_rel)
+    )
+end
+
+function _verify_invariants(
+        model::SNOMHDPotential{T}, u::Vector{T}, atol::T, rtol::T
+) where {T}
+    lay = model.layout
+    sz_f = size(model.space.dynamical.m)
+    sz_d = size(model.space.algebraic.phi)
+    n = state_length(model)
+    w = model.work
+
+    m = field_view(u, lay, :m)
+    sigma = field_view(u, lay, :sigma)
+    phi = field_view(u, lay, :phi)
+
+    quad_ok, q_rel = _verify_sno_invariants_quad(model, u, atol, rtol)
+
     r = Vector{T}(undef, n)
     residual!(r, model, u)
     r_m = field_view(r, lay, :m)
@@ -1450,61 +2209,88 @@ function _verify_invariants(
     e_rate_ok = iszero(e_scale) ? iszero(e_rate) : _check_tol(e_rate, e_scale, atol, rtol)
     e_rate_rel = iszero(e_scale) ? e_rate : e_rate / e_scale
 
-    # Mass and sigma_integral rates using iota_free_mu (catches 1/R drop in M_free_mu)
-    m_rate = abs(convert(T, LinearAlgebra.dot(model.iota_free_mu, m_dot)))
-    m_scale = max(
-        convert(T, LinearAlgebra.norm(model.iota_free_mu) * LinearAlgebra.norm(m_dot)),
-        convert(T, LinearAlgebra.norm(r_m))
-    )
-    m_rate_ok = iszero(m_scale) ? iszero(m_rate) : _check_tol(m_rate, m_scale, atol, rtol)
-    m_rate_rel = iszero(m_scale) ? m_rate : m_rate / m_scale
+    cas_ok, c_rel = _verify_sno_casimir_rates(
+        model, m, sigma, r_m, r_s, m_dot, s_dot, atol, rtol)
 
-    s_rate = abs(convert(T, LinearAlgebra.dot(model.iota_free_mu, s_dot)))
-    s_scale = max(
-        convert(T, LinearAlgebra.norm(model.iota_free_mu) * LinearAlgebra.norm(s_dot)),
-        convert(T, LinearAlgebra.norm(r_s))
-    )
-    s_rate_ok = iszero(s_scale) ? iszero(s_rate) : _check_tol(s_rate, s_scale, atol, rtol)
-    s_rate_rel = iszero(s_scale) ? s_rate : s_rate / s_scale
-
-    # Quadratic Casimir rates
-    two = convert(T, 2)
-    ml2_rate = two * abs(convert(T, LinearAlgebra.dot(m, r_m)))
-    ml2_scale = two * convert(T, LinearAlgebra.norm(m) * LinearAlgebra.norm(r_m))
-    ml2_rate_ok = iszero(ml2_scale) ? iszero(ml2_rate) :
-                  _check_tol(ml2_rate, ml2_scale, atol, rtol)
-    ml2_rate_rel = iszero(ml2_scale) ? ml2_rate : ml2_rate / ml2_scale
-
-    sl2_rate = two * abs(convert(T, LinearAlgebra.dot(sigma, r_s)))
-    sl2_scale = two * convert(T, LinearAlgebra.norm(sigma) * LinearAlgebra.norm(r_s))
-    sl2_rate_ok = iszero(sl2_scale) ? iszero(sl2_rate) :
-                  _check_tol(sl2_rate, sl2_scale, atol, rtol)
-    sl2_rate_rel = iszero(sl2_scale) ? sl2_rate : sl2_rate / sl2_scale
-
-    ms_rate = abs(convert(T, LinearAlgebra.dot(sigma, r_m) + LinearAlgebra.dot(m, r_s)))
-    ms_scale = convert(T,
-        LinearAlgebra.norm(sigma) * LinearAlgebra.norm(r_m) +
-        LinearAlgebra.norm(m) * LinearAlgebra.norm(r_s))
-    ms_rate_ok = iszero(ms_scale) ? iszero(ms_rate) :
-                 _check_tol(ms_rate, ms_scale, atol, rtol)
-    ms_rate_rel = iszero(ms_scale) ? ms_rate : ms_rate / ms_scale
-
-    all_ok = ke_cons_ok &&
-             _check_tol(m_cons_abs, m_cons_scale, atol, rtol) &&
-             _check_tol(s_cons_abs, s_cons_scale, atol, rtol) &&
-             _check_tol(ml2_cons_abs, ml2_cons_scale, atol, rtol) &&
-             _check_tol(sl2_cons_abs, sl2_cons_scale, atol, rtol) &&
-             _check_tol(ms_cons_abs, ms_cons_scale, atol, rtol) &&
-             e_rate_ok && m_rate_ok && s_rate_ok &&
-             ml2_rate_ok && sl2_rate_ok && ms_rate_ok
-
+    all_ok = quad_ok && e_rate_ok && cas_ok
     errs = (;
-        energy = convert(T, max(ke_cons_rel, e_rate_rel)),
-        mass = convert(T, max(m_cons_abs / m_cons_scale, m_rate_rel)),
-        sigma_integral = convert(T, max(s_cons_abs / s_cons_scale, s_rate_rel)),
-        m_l2 = convert(T, max(ml2_cons_abs / ml2_cons_scale, ml2_rate_rel)),
-        sigma_l2 = convert(T, max(sl2_cons_abs / sl2_cons_scale, sl2_rate_rel)),
-        m_sigma_cross = convert(T, max(ms_cons_abs / ms_cons_scale, ms_rate_rel))
+        energy = convert(T, max(q_rel.ke, e_rate_rel)),
+        mass = convert(T, max(q_rel.m, c_rel.m)),
+        sigma_integral = convert(T, max(q_rel.s, c_rel.s)),
+        m_l2 = convert(T, max(q_rel.ml2, c_rel.ml2)),
+        sigma_l2 = convert(T, max(q_rel.sl2, c_rel.sl2)),
+        m_sigma_cross = convert(T, max(q_rel.ms, c_rel.ms))
+    )
+    return all_ok, errs
+end
+
+function _verify_invariants(
+        model::SNOMHDClebsch{T}, u::Vector{T}, atol::T, rtol::T
+) where {T}
+    lay = model.layout
+    sz_f = size(model.space.dynamical.m)
+    sz_d = size(model.space.algebraic.phi)
+    n = state_length(model)
+    w = model.work
+
+    m = field_view(u, lay, :m)
+    sigma = field_view(u, lay, :sigma)
+    phi = field_view(u, lay, :phi)
+
+    quad_ok, q_rel = _verify_sno_invariants_quad(model, u, atol, rtol)
+
+    r = Vector{T}(undef, n)
+    residual!(r, model, u)
+    r_m = field_view(r, lay, :m)
+    r_s = field_view(r, lay, :sigma)
+    r_a = field_view(r, lay, :alpha)
+    r_b = field_view(r, lay, :beta)
+
+    m_dot = Matrix{T}(undef, sz_f...)
+    s_dot = Matrix{T}(undef, sz_f...)
+    a_dot = Matrix{T}(undef, sz_f...)
+    b_dot = Matrix{T}(undef, sz_f...)
+    SimpleSplines.mass_solve!(m_dot, model.M_free_mu, r_m, w.work_free)
+    SimpleSplines.mass_solve!(s_dot, model.M_free_mu, r_s, w.work_free)
+    SimpleSplines.mass_solve!(a_dot, model.M_free_mu, r_a, w.work_free)
+    SimpleSplines.mass_solve!(b_dot, model.M_free_mu, r_b, w.work_free)
+
+    # Differentiating r_phi(u) = 0 along u_dot gives S_m * phi_dot = -jv_phi(u_dot_dyn),
+    # so dH/dt = (-phi' * jv_phi + 1/2 * phi' * S_{m_dot} * phi) + s_dot' * V_load_mu.
+    u_dot_dyn = zeros(T, n)
+    copyto!(field_view(u_dot_dyn, lay, :m), m_dot)
+    copyto!(field_view(u_dot_dyn, lay, :sigma), s_dot)
+    copyto!(field_view(u_dot_dyn, lay, :alpha), a_dot)
+    copyto!(field_view(u_dot_dyn, lay, :beta), b_dot)
+    jv = Vector{T}(undef, n)
+    jvp!(jv, model, u, u_dot_dyn)
+    jv_phi = field_view(jv, lay, :phi)
+
+    S_mdot_phi = Matrix{T}(undef, sz_d...)
+    _apply_S_m!(S_mdot_phi, model, m_dot, phi, w; add = false)
+    term_p = convert(T, -LinearAlgebra.dot(phi, jv_phi))
+    term_k = convert(T, inv(convert(T, 2)) * LinearAlgebra.dot(phi, S_mdot_phi))
+    term_u = convert(T, LinearAlgebra.dot(s_dot, model.V_load_mu))
+    e_rate = abs(term_p + term_k + term_u)
+    e_scale = max(
+        abs(term_p) + abs(term_k) + abs(term_u),
+        convert(T, LinearAlgebra.norm(phi) * LinearAlgebra.norm(jv_phi)),
+        convert(T, LinearAlgebra.norm(s_dot) * LinearAlgebra.norm(model.V_load_mu))
+    )
+    e_rate_ok = iszero(e_scale) ? iszero(e_rate) : _check_tol(e_rate, e_scale, atol, rtol)
+    e_rate_rel = iszero(e_scale) ? e_rate : e_rate / e_scale
+
+    cas_ok, c_rel = _verify_sno_casimir_rates(
+        model, m, sigma, r_m, r_s, m_dot, s_dot, atol, rtol)
+
+    all_ok = quad_ok && e_rate_ok && cas_ok
+    errs = (;
+        energy = convert(T, max(q_rel.ke, e_rate_rel)),
+        mass = convert(T, max(q_rel.m, c_rel.m)),
+        sigma_integral = convert(T, max(q_rel.s, c_rel.s)),
+        m_l2 = convert(T, max(q_rel.ml2, c_rel.ml2)),
+        sigma_l2 = convert(T, max(q_rel.sl2, c_rel.sl2)),
+        m_sigma_cross = convert(T, max(q_rel.ms, c_rel.ms))
     )
     return all_ok, errs
 end
@@ -1550,44 +2336,13 @@ function _parse_sno_blobs(blobs, ::Type{T}) where {T}
     return parsed
 end
 
-@doc raw"""
-    blob_sno_mhd(model::SNOMHDPotential{T};
-                 blobs = ((convert(T, 9.85), zero(T), convert(T, 0.08), one(T), convert(T, 20.0)),),
-                 phi0 = zero(T)) -> Vector{T}
-
-Construct a flat initial state vector for [`SNOMHDPotential`](@ref) representing one or more
-Gaussian density and temperature blobs above the background `(n_bg, T_bg)`:
-
-```math
-n(R, Z) = n_{\mathrm{bg}} + \sum_k A_{n,k} \exp\!\Bigl(-\frac{(R - R_k)^2 + (Z - Z_k)^2}{2 w_k^2}\Bigr),
-\quad
-T(R, Z) = T_{\mathrm{bg}} + \sum_k A_{T,k} \exp\!\Bigl(-\frac{(R - R_k)^2 + (Z - Z_k)^2}{2 w_k^2}\Bigr),
-```
-
-with ``p = n T``, ``m = n R^2``, and ``\sigma = p R^{2\gamma}`` projected in
-``L^2(\Omega, \mu)`` onto the `Free()` spline space, optional smooth interior streamfunction
-perturbation `phi0` vanishing on ``\partial\Omega``, consistent vorticity
-``\zeta = -\mathbb{M}_{\mu,\mathrm{dir}}^{-1}\mathbb{S}_m\hat{\Phi}``, and final elliptic
-constraint enforcement via [`project_constraints!`](@ref).
-"""
-function blob_sno_mhd(
-        model::SNOMHDPotential{T};
-        blobs = ((
-            convert(T, 9.85), zero(T), convert(T, 0.08), one(T), convert(T, 20.0)),),
-        phi0 = zero(T)
+function _project_sno_blobs!(
+        m_c::AbstractMatrix{T},
+        s_c::AbstractMatrix{T},
+        model::_AbstractSNOMHDModel{T},
+        parsed::Vector{NTuple{5, T}}
 ) where {T}
-    parsed = _parse_sno_blobs(blobs, T)
-    if !(phi0 isa Real) || phi0 isa Bool || !isfinite(phi0)
-        throw(ArgumentError(
-            "blob_sno_mhd: phi0 must be a finite Real (not Bool), got $(repr(phi0))"))
-    end
-    phi0_T = convert(T, phi0)
-    isfinite(phi0_T) || throw(ArgumentError(
-        "blob_sno_mhd: phi0 must be a finite Real representable in $T, got $(repr(phi0))"))
-
     fs_f = model.space.dynamical.m
-    fs_d = model.space.algebraic.phi
-    lay = model.layout
     w = model.work
     R_q = model.R_q
     Z_q = model.Z_q
@@ -1631,16 +2386,72 @@ function blob_sno_mhd(
         s_load_q[i, j] = s_val * W_w[i, j]
     end
 
+    SimpleSplines.mass_solve!(
+        m_c, model.M_free_mu, fs_f.X0 * m_load_q * fs_f.Y0T, w.work_free)
+    SimpleSplines.mass_solve!(
+        s_c, model.M_free_mu, fs_f.X0 * s_load_q * fs_f.Y0T, w.work_free)
+    return nothing
+end
+
+@doc raw"""
+    blob_sno_mhd(model::SNOMHDPotential{T};
+                 blobs = ((convert(T, 9.85), zero(T), convert(T, 0.08), one(T), convert(T, 20.0)),),
+                 phi0 = zero(T)) -> Vector{T}
+    blob_sno_mhd(model::SNOMHDClebsch{T};
+                 blobs = ((convert(T, 9.85), zero(T), convert(T, 0.08), one(T), convert(T, 20.0)),),
+                 alpha0 = zero(T),
+                 beta0 = zero(T)) -> Vector{T}
+
+Construct a flat initial state vector for [`SNOMHDPotential`](@ref) or [`SNOMHDClebsch`](@ref)
+representing one or more Gaussian density and temperature blobs above the background
+`(n_bg, T_bg)`:
+
+```math
+n(R, Z) = n_{\mathrm{bg}} + \sum_k A_{n,k} \exp\!\Bigl(-\frac{(R - R_k)^2 + (Z - Z_k)^2}{2 w_k^2}\Bigr),
+\quad
+T(R, Z) = T_{\mathrm{bg}} + \sum_k A_{T,k} \exp\!\Bigl(-\frac{(R - R_k)^2 + (Z - Z_k)^2}{2 w_k^2}\Bigr),
+```
+
+with ``p = n T``, ``m = n R^2``, and ``\sigma = p R^{2\gamma}`` projected in
+``L^2(\Omega, \mu)`` onto the `Free()` spline space, and final elliptic constraint
+enforcement via [`project_constraints!`](@ref).
+
+For [`SNOMHDPotential`](@ref), an optional smooth interior streamfunction perturbation `phi0`
+vanishing on ``\partial\Omega`` sets consistent vorticity
+``\zeta = -\mathbb{M}_{\mu,\mathrm{dir}}^{-1}\mathbb{S}_m\hat{\Phi}``. For
+[`SNOMHDClebsch`](@ref), optional smooth `Free()` Clebsch potential perturbations scaled by
+`alpha0` and `beta0` initialize ``(\alpha, \beta)`` (exact zeros with exact ``\Phi = 0``
+when `alpha0 = beta0 = 0`).
+"""
+function blob_sno_mhd(
+        model::SNOMHDPotential{T};
+        blobs = ((
+            convert(T, 9.85), zero(T), convert(T, 0.08), one(T), convert(T, 20.0)),),
+        phi0 = zero(T)
+) where {T}
+    parsed = _parse_sno_blobs(blobs, T)
+    if !(phi0 isa Real) || phi0 isa Bool || !isfinite(phi0)
+        throw(ArgumentError(
+            "blob_sno_mhd: phi0 must be a finite Real (not Bool), got $(repr(phi0))"))
+    end
+    phi0_T = convert(T, phi0)
+    isfinite(phi0_T) || throw(ArgumentError(
+        "blob_sno_mhd: phi0 must be a finite Real representable in $T, got $(repr(phi0))"))
+
+    fs_d = model.space.algebraic.phi
+    lay = model.layout
+    w = model.work
+    R_q = model.R_q
+    Z_q = model.Z_q
+    Q_R, Q_Z = length(R_q), length(Z_q)
+
     u = zeros(T, state_length(model))
     m_c = field_view(u, lay, :m)
     s_c = field_view(u, lay, :sigma)
     z_c = field_view(u, lay, :zeta)
     p_c = field_view(u, lay, :phi)
 
-    SimpleSplines.mass_solve!(
-        m_c, model.M_free_mu, fs_f.X0 * m_load_q * fs_f.Y0T, w.work_free)
-    SimpleSplines.mass_solve!(
-        s_c, model.M_free_mu, fs_f.X0 * s_load_q * fs_f.Y0T, w.work_free)
+    _project_sno_blobs!(m_c, s_c, model, parsed)
 
     if !iszero(phi0_T)
         L_R = model.R_max - model.R_min
@@ -1659,6 +2470,77 @@ function blob_sno_mhd(
         _apply_S_m!(w.tmp_d, model, m_c, p_c, w; add = false)
         @. w.tmp_d = -w.tmp_d
         SimpleSplines.mass_solve!(z_c, model.M_dir_mu, w.tmp_d, w.work_dir)
+    end
+
+    project_constraints!(u, model)
+    return u
+end
+
+function blob_sno_mhd(
+        model::SNOMHDClebsch{T};
+        blobs = ((
+            convert(T, 9.85), zero(T), convert(T, 0.08), one(T), convert(T, 20.0)),),
+        alpha0 = zero(T),
+        beta0 = zero(T)
+) where {T}
+    parsed = _parse_sno_blobs(blobs, T)
+    if !(alpha0 isa Real) || alpha0 isa Bool || !isfinite(alpha0)
+        throw(ArgumentError(
+            "blob_sno_mhd: alpha0 must be a finite Real (not Bool), got $(repr(alpha0))"))
+    end
+    alpha0_T = convert(T, alpha0)
+    isfinite(alpha0_T) || throw(ArgumentError(
+        "blob_sno_mhd: alpha0 must be a finite Real representable in $T, got $(repr(alpha0))"))
+    if !(beta0 isa Real) || beta0 isa Bool || !isfinite(beta0)
+        throw(ArgumentError(
+            "blob_sno_mhd: beta0 must be a finite Real (not Bool), got $(repr(beta0))"))
+    end
+    beta0_T = convert(T, beta0)
+    isfinite(beta0_T) || throw(ArgumentError(
+        "blob_sno_mhd: beta0 must be a finite Real representable in $T, got $(repr(beta0))"))
+
+    fs_f = model.space.dynamical.m
+    lay = model.layout
+    w = model.work
+    R_q = model.R_q
+    Z_q = model.Z_q
+    W_w = fs_f.W_weighted
+    Q_R, Q_Z = length(R_q), length(Z_q)
+
+    u = zeros(T, state_length(model))
+    m_c = field_view(u, lay, :m)
+    s_c = field_view(u, lay, :sigma)
+    a_c = field_view(u, lay, :alpha)
+    b_c = field_view(u, lay, :beta)
+
+    _project_sno_blobs!(m_c, s_c, model, parsed)
+
+    if !iszero(alpha0_T) || !iszero(beta0_T)
+        L_R = model.R_max - model.R_min
+        L_Z = model.Z_max - model.Z_min
+        pi_T = convert(T, π)
+        if !iszero(alpha0_T)
+            a_load_q = Matrix{T}(undef, Q_R, Q_Z)
+            for j in 1:Q_Z, i in 1:Q_R
+
+                sR = sin(pi_T * (R_q[i] - model.R_min) / L_R)
+                cZ = cos(pi_T * (Z_q[j] - model.Z_min) / L_Z)
+                a_load_q[i, j] = (alpha0_T * sR * cZ) * W_w[i, j]
+            end
+            SimpleSplines.mass_solve!(
+                a_c, model.M_free_mu, fs_f.X0 * a_load_q * fs_f.Y0T, w.work_free)
+        end
+        if !iszero(beta0_T)
+            b_load_q = Matrix{T}(undef, Q_R, Q_Z)
+            for j in 1:Q_Z, i in 1:Q_R
+
+                cR = cos(pi_T * (R_q[i] - model.R_min) / L_R)
+                sZ = sin(pi_T * (Z_q[j] - model.Z_min) / L_Z)
+                b_load_q[i, j] = (beta0_T * cR * sZ) * W_w[i, j]
+            end
+            SimpleSplines.mass_solve!(
+                b_c, model.M_free_mu, fs_f.X0 * b_load_q * fs_f.Y0T, w.work_free)
+        end
     end
 
     project_constraints!(u, model)

@@ -38,6 +38,7 @@ ReducedMHD
 IdealMHD
 InertialMHD
 SNOMHDPotential
+SNOMHDClebsch
 field_space
 layout
 state_length
@@ -47,6 +48,7 @@ residual!
 jvp!
 project_constraints!
 reconstruct_potential
+momentum_map
 invariants
 verify_structure
 ```
