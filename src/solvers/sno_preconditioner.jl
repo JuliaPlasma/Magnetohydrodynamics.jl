@@ -362,7 +362,7 @@ end
 function _build_viscous_schur_data(model::SNOMHDPotential{T}) where {T}
     dw = model.diss_work
     fs_d = model.space.algebraic.phi
-    qR_d, qZ_d = SimpleSplines.quadratures(fs_d.quadrature)
+    _, qZ_d = SimpleSplines.quadratures(fs_d.quadrature)
     M_R_r3 = Matrix{Float64}(dw.M_R_r3)
     K_R_r3 = Matrix{Float64}(dw.K_R_r3)
     M_Z = Matrix{Float64}(SimpleSplines.mass_matrix(qZ_d))
