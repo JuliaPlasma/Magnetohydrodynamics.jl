@@ -18,7 +18,7 @@ lamb_dipole
 loop_advection
 ```
 
-## Ideal, Inertial, and SNO-MHD Benchmarks
+## Ideal, Inertial, and Dissipative MHD Benchmarks
 
 ```@docs
 alfven_wave_ideal_mhd

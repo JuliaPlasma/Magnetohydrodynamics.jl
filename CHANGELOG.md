@@ -21,16 +21,32 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### New Features
 
+- **Model-organized example drivers and master runner (`scripts/`).** Added shared CLI,
+  B-spline field sampling, HDF5/CSV archiving, and `CairoMakie` snapshot/invariant/MP4
+  animation utilities (`scripts/examples_common.jl`) together with five runnable model example
+  drivers covering 20 benchmarks across all four model families:
+  `scripts/reduced_mhd_examples.jl` (eight `ReducedMHD` runs spanning hydrodynamic
+  $\psi = 0$ vorticity benchmarks, ideal/inertial RMHD, island coalescence, and
+  `DoubleBracketDissipation`), `scripts/ideal_mhd_examples.jl` (six `IdealMHD` runs),
+  `scripts/inertial_mhd_examples.jl` (two `InertialMHD` runs),
+  `scripts/dissipative_mhd_examples.jl` (four axisymmetric toroidal dissipative MHD runs with
+  `SNOMHDPotential`, `SNOMHDClebsch`, and `SNODissipation` reporting actual dissipation
+  coefficients), and `scripts/run_all_examples.jl` (master runner dispatching over
+  `reduced_mhd`, `ideal_mhd`, `inertial_mhd`, and `dissipative_mhd` and writing per-model
+  archives, figures, animations, and `all_examples_summary.md`). Documented all five drivers
+  in `README.md` and `docs/src/manual/benchmarks_io_plotting.md`, and renamed the axisymmetric
+  toroidal dissipative MHD documentation pages to `docs/src/theory/dissipative_mhd.md` and
+  `docs/src/manual/dissipative_mhd.md`.
 - **Comprehensive documentation, mathematical derivations, modular API reference, and updated
   `README.md`.** Expanded `docs/src/` into a full multi-section `Documenter` manual covering
   all three model families (`ReducedMHD`, `IdealMHD`, `InertialMHD`, `SNOMHDPotential`,
   `SNOMHDClebsch`): five mathematical formulation and derivation pages under `docs/src/theory/`
   (B-spline field spaces, matrix-free cyclic bracket antisymmetry proof, primal 2D de Rham
   complex, formal-Lagrangian RMHD and double-bracket dissipation, primitive differential-form
-  Ideal and Inertial MHD, axisymmetric toroidal SNO-MHD with polarized `DiscreteGradient`
+  Ideal and Inertial MHD, axisymmetric toroidal dissipative MHD with polarized `DiscreteGradient`
   exact energy conservation proof and viscous Schur preconditioning, and symplectic/JFNK
   integrators and preconditioners), five runnable user-manual pages under `docs/src/manual/`
-  (`getting_started.md`, `rmhd.md`, `incompressible_mhd.md`, `sno_mhd.md`,
+  (`getting_started.md`, `rmhd.md`, `incompressible_mhd.md`, `dissipative_mhd.md`,
   `benchmarks_io_plotting.md`), four modular API reference pages under `docs/src/library/`
   (`fields.md`, `models.md`, `integrators_solvers.md`, `benchmarks_io.md`, replacing the
   single-page `library/api.md` so every rendered HTML page stays below Documenter's `100 KiB`
@@ -38,10 +54,10 @@ so that a compat-only bump can be told apart from an interface change.
   `docs/src/references.md`. Updated `README.md` with Dev docs, CI, Documentation, Coverage,
   and License badges plus full capability summaries, model taxonomy table, quickstart, and
   all five verification scripts (closing `K16`, `K23`, `K27`).
-- **Axisymmetric SNO-MHD dissipation, wall-Dirichlet pinning, viscous Schur preconditioning,
-  multi-blob benchmark, verification script, and SNO-MHD manual (`SNODissipation`,
-  `SNOMHDPreconditioner`, `multi_blob_sno_mhd`, `scripts/verify_sno_mhd.jl`, and
-  `docs/src/manual/sno_mhd.md`).** Added composable `SNODissipation(D, eta, chi) <: AbstractDissipation`
+- **Axisymmetric toroidal dissipative MHD dissipation, wall-Dirichlet pinning, viscous Schur
+  preconditioning, multi-blob benchmark, verification script, and Dissipative MHD manual
+  (`SNODissipation`, `SNOMHDPreconditioner`, `multi_blob_sno_mhd`, `scripts/verify_sno_mhd.jl`,
+  and `docs/src/manual/dissipative_mhd.md`).** Added composable `SNODissipation(D, eta, chi) <: AbstractDissipation`
   attached via `SNOMHDPotential(...; dissipation)` implementing weak 1st-derivative
   axisymmetric particle diffusion ($D \Delta n$), heat conduction ($\chi \Delta T$ with
   $T = (\sigma / m) R^{2-2\gamma}$ and non-clamped non-positive $m \le 0$ propagation into
@@ -56,8 +72,8 @@ so that a compat-only bump can be told apart from an interface change.
   inversion and 1D $R^3$-weighted generalized-eigenpair viscous Schur preconditioning for
   $(\mathbb{S}_m + c\,\mathbb{B}_\eta)$ with back-substitution. Added stdlib `Random` to
   `Project.toml`, deterministic JOREK/BOUT++ `multi_blob_sno_mhd` benchmark constructor,
-  `scripts/verify_sno_mhd.jl`, and the `docs/src/manual/sno_mhd.md` manual page.
-- **Canonical Clebsch SNO-MHD, weak momentum-map projection, symplectic integration, and
+  `scripts/verify_sno_mhd.jl`, and the `docs/src/manual/dissipative_mhd.md` manual page.
+- **Canonical Clebsch dissipative MHD, weak momentum-map projection, symplectic integration, and
   preconditioner support (`SNOMHDClebsch`, `momentum_map`, `SNOMHDPreconditioner`, and
   `blob_sno_mhd`).** Added `SNOMHDClebsch` implementing `AbstractFieldModel` on
   `Free()`/`Dirichlet()` scalar B-spline spaces with measure $d\mu = dR\,dZ / R$ and coupled
@@ -72,7 +88,7 @@ so that a compat-only bump can be told apart from an interface change.
   Extended `SNOMHDPreconditioner` to support `SNOMHDClebsch` (including single-stage
   `GaussLegendreRK(1)` stage evaluation in five-argument `refresh!` and zero-allocation
   `apply_preconditioner!` on `Vector` and `SubArray` views).
-- **Ideal axisymmetric potential-form SNO-MHD, polarized discrete-gradient integrator, and
+- **Ideal axisymmetric potential-form dissipative MHD, polarized discrete-gradient integrator, and
   congruent density-scaled preconditioner (`SNOMHDPotential`, `DiscreteGradient`,
   `SNOMHDPreconditioner`, and `blob_sno_mhd`).** Added `SNOMHDPotential` implementing
   `AbstractFieldModel` on `Free()`/`Dirichlet()` scalar B-spline spaces with measure

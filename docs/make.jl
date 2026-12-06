@@ -23,14 +23,14 @@ makedocs(;
             "Field Spaces & Brackets" => "theory/field_spaces_and_brackets.md",
             "Reduced MHD" => "theory/reduced_mhd.md",
             "Ideal & Inertial MHD" => "theory/incompressible_mhd.md",
-            "Axisymmetric SNO-MHD" => "theory/sno_mhd.md",
+            "Dissipative MHD" => "theory/dissipative_mhd.md",
             "Integrators & Solvers" => "theory/integrators_and_solvers.md"
         ],
         "Manual" => [
             "Getting Started" => "manual/getting_started.md",
             "Reduced MHD" => "manual/rmhd.md",
             "Ideal & Inertial MHD" => "manual/incompressible_mhd.md",
-            "Axisymmetric SNO-MHD" => "manual/sno_mhd.md",
+            "Dissipative MHD" => "manual/dissipative_mhd.md",
             "Benchmarks, I/O & Plotting" => "manual/benchmarks_io_plotting.md"
         ],
         "Library" => [

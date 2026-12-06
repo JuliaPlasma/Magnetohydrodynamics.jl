@@ -7,19 +7,19 @@ DocTestSetup = quote
 end
 ```
 
-# [Axisymmetric SNO-MHD](@id sno-mhd-manual)
+# [Dissipative MHD](@id dissipative-mhd-manual)
 
 This manual covers practical workflows for axisymmetric toroidal potential-form and
-canonical Clebsch SNO-MHD in `Magnetohydrodynamics.jl`: spatial discretization on
+canonical Clebsch dissipative MHD in `Magnetohydrodynamics.jl`: spatial discretization on
 `Free()`/`Dirichlet()` B-spline spaces with geometric measure ``d\mu = dR\,dZ / R``,
 polarized discrete-gradient integration, composable axisymmetric dissipation with
 wall-Dirichlet pinning, viscous Schur preconditioning, and single/multi-blob benchmarks.
 For full mathematical derivations and the exact discrete energy conservation proof, see
-[Axisymmetric SNO-MHD Theory](@ref theory-sno-mhd).
+[Dissipative MHD Theory](@ref theory-dissipative-mhd).
 
 ## Potential-Form and Canonical Clebsch Formulations
 
-Two axisymmetric toroidal SNO-MHD models share the same `Free()`/`Dirichlet()` B-spline
+Two axisymmetric toroidal dissipative MHD models share the same `Free()`/`Dirichlet()` B-spline
 geometry and Gauss–Legendre quadrature grid on
 ``\Omega = [R_{\min}, R_{\max}] \times [Z_{\min}, Z_{\max}]`` with ``R_{\min} > 0``:
 
@@ -59,7 +59,7 @@ true
 
 ## Polarized Discrete-Gradient Integration
 
-Because the SNO-MHD kinetic energy
+Because the axisymmetric toroidal dissipative MHD kinetic energy
 ``K(m, \Phi) = \frac{1}{2}\hat{\Phi}^\top \mathbb{S}_m \hat{\Phi}`` is cubic in
 ``(m, \Phi)``, [`DiscreteGradient`](@ref) provides a single-stage, symmetric, second-order
 time integrator using the polarized kinetic-energy load
@@ -158,7 +158,7 @@ julia> res.converged && iv.min_density > 0 && iv.min_temperature > 0
 true
 ```
 
-## Verification Script
+## Verification and Example Scripts
 
 The reproducible verification script `scripts/verify_sno_mhd.jl` checks ideal
 [`SNOMHDPotential`](@ref) conservation, [`SNOMHDClebsch`](@ref) momentum-map equivalence,
@@ -170,4 +170,13 @@ and `--results-dir` (plus `--nr`, `--nz`, `--degree`, `--nt`, `--dt`, `--n-blobs
 ```sh
 julia --startup-file=no --project=scripts scripts/verify_sno_mhd.jl \
     --runs-dir=runs --results-dir=results
+```
+
+For full benchmark suites with diagnostic snapshot panels, invariant drift plots, and MP4
+animations across `ideal_single_blob`, `clebsch_vs_potential`, `dissipative_single_blob`,
+and `dissipative_multi_blob`, run `scripts/dissipative_mhd_examples.jl`:
+
+```sh
+julia --startup-file=no --project=scripts scripts/dissipative_mhd_examples.jl \
+    --runs-dir=runs/dissipative_mhd --results-dir=results/dissipative_mhd
 ```

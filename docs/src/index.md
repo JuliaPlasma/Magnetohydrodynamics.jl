@@ -98,13 +98,13 @@ true
   [Field Spaces & Brackets](@ref theory-fields-brackets),
   [Reduced MHD](@ref theory-rmhd),
   [Ideal & Inertial MHD](@ref theory-incompressible-mhd),
-  [Axisymmetric SNO-MHD](@ref theory-sno-mhd), and
+  [Dissipative MHD](@ref theory-dissipative-mhd), and
   [Integrators & Solvers](@ref theory-integrators-solvers).
 - **Manual:** Follow the workflow guides in
   [Getting Started](@ref manual-getting-started),
   [Reduced MHD](@ref rmhd-manual),
   [Ideal & Inertial MHD](@ref incompressible-mhd-manual),
-  [Axisymmetric SNO-MHD](@ref sno-mhd-manual), and
+  [Dissipative MHD](@ref dissipative-mhd-manual), and
   [Benchmarks, I/O & Plotting](@ref manual-benchmarks-io).
 - **Library:** Look up exact signatures and behavior in
   [Field Spaces & Brackets](@ref library-fields),
