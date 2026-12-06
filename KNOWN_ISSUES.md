@@ -430,7 +430,7 @@
 - **kind:** defect
 - **found:** 2026-12-06 (`SNODissipation` and viscous `SNOMHDPreconditioner` clauses; K26)
 
-### K39 · `_verify_sno_dissipative_jvp` fails `verify_structure` at extreme `gamma = 1 + 1e-6` with active `chi > 0`
+### K39 · `_verify_sno_dissipative_jvp` fails `verify_structure` under extreme `gamma`, negative-excess, or tiny-`R` scaling with active `chi > 0`
 
 - **location:** `src/models/sno_mhd.jl:2227-2318`
 - **evidence:** Under `chi > 0`, `_verify_sno_dissipative_jvp` shrinks the finite-difference
@@ -440,7 +440,9 @@
   amplified by `1 / h` in `(r_plus - r_minus) / (2 * h)`, yielding `jvp_error = 4.24e-12`
   (`Float64`, `6×5` uniform `p = 2` on `[9.5, 10.5] × [-0.5, 0.5]`, `D = chi = 2e-4`,
   `eta = 5e-4`) and `passed === false` even though `jvp!` agrees with `ForwardDiff` to
-  `2.25e-16` (`1.01 * eps(Float64)`).
+  `2.25e-16` (`1.01 * eps(Float64)`). The same finite-difference perturbation and tolerance
+  scaling also fails `verify_structure` on extreme negative-excess `Float64` states and on
+  tiny-`R` `Float32` domains (`R ∈ [1.0f-11, 2.0f-11]`) with active `chi > 0`.
 - **kind:** found late
 - **found:** 2026-12-06 (`SNODissipation` `verify_structure` clause)
 
@@ -453,3 +455,36 @@
   `size_threshold_warn` clears the warning.
 - **kind:** docs
 - **found:** 2026-12-06 (`SNO-MHD` documentation clause)
+
+### K41 · `_build_sno_dissipation_workspace` checks `inv_R_q`/`inv_R3_q` redundantly before the `M_R_r3`/`K_R_r3` guard
+
+- **location:** `src/models/sno_dissipation.jl:219-223`
+- **evidence:** The `inv_R_q`/`inv_R3_q` positivity and finiteness guard at
+  `src/models/sno_dissipation.jl:219-223` is redundant with the `M_R_r3`/`K_R_r3` guard at
+  `src/models/sno_dissipation.jl:251-256`: `R ∈ [1.0f-13, 2.0f-13]` trips both guards,
+  whereas `1.0f10 .. 2.0f10`, `1.0f-12 .. 2.0f-12`, `1.0e80 .. 2.0e80`, and
+  `1.0e-90 .. 2.0e-90` trip only the `M_R_r3`/`K_R_r3` guard, so deleting lines 219-223
+  still passes all `R^3` overflow and underflow tests.
+- **kind:** dead code
+- **found:** 2026-12-06 (`SNODissipation` domain-guard clause)
+
+### K42 · `_project_sno_blobs_positive!` allocates four load matrices unconditionally and inherits `FieldSpace.lift` ringing on extreme coarse high-degree aspect ratios
+
+- **location:** `src/models/sno_mhd.jl:2881-2945`
+- **evidence:** `_project_sno_blobs_positive!` allocates both `(m_load_q, s_load_q)` and
+  `(dm_load_q, ds_load_q)` unconditionally per call even when `nonneg_excess` remains `true`,
+  and on extreme wide-aspect-ratio coarse `p >= 3` grids (`6×6` `p = 3, 4`, `R = 0.01 .. 100.0`)
+  the consistent `L^2(Ω, μ)` background `FieldSpace.lift` `(m_bg, sigma_bg)` exhibits negative
+  ringing inherited from `SNOMHDPotential` background projection.
+- **kind:** found late
+- **found:** 2026-12-06 (`multi_blob_sno_mhd` positivity clause)
+
+### K43 · `_project_sno_blobs_positive!` and `_project_sno_blobs!` form `0 / 0 = NaN` at extreme `wk` and underflow `s_val` for subnormal `Float32` pressure
+
+- **location:** `src/models/sno_mhd.jl:2895, 2914`
+- **evidence:** Shared with `_project_sno_blobs!` (`src/models/sno_mhd.jl:2654, 2667`),
+  `exp(-d2 / (two * wk * wk))` forms `0 / 0 = NaN` at `wk = floatmin(T)` or `Rk = 1.0f20`,
+  `wk = 1.0f20` in `Float32`, and `s_val = p_val * r2g` underflows to `0.0f0` for subnormal
+  pressure (`n_bg = 1.0f-10`, `T_bg = 1.0f-28`).
+- **kind:** found late
+- **found:** 2026-12-06 (`multi_blob_sno_mhd` domain-positivity clause)
