@@ -441,6 +441,8 @@ end
                 d1, _WrongDiss())
             @test_throws r"^ArgumentError: CompositeDissipation: all elements must be nothing or AbstractMetriplecticDissipation" CompositeDissipation(
                 42)
+            @test_throws r"^ArgumentError: CompositeDissipation: all elements must be nothing or AbstractMetriplecticDissipation" CompositeDissipation((
+                d1, d0))
 
             # Empty CompositeDissipation attaches cleanly
             mod_c = MetriplecticMHDPotential(mR, mZ, 2; dissipation = c_empty)
@@ -958,7 +960,7 @@ end
             @test sym_err <= convert(T, 64) * eps(T) * sym_scale
 
             # 0-byte apply_preconditioner! on Vector and SubArray (skipped where --check-bounds=yes)
-            V = randn(rng, T, n, 2)
+            V = convert.(T, randn(rng, n, 2))
             r_sub = @view V[:, 2]
             z_sub = @view V[:, 1]
             if Base.JLOptions().check_bounds != 1

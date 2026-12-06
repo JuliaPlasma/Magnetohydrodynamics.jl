@@ -18,6 +18,8 @@ abstract type AbstractMetriplecticDissipation <: AbstractDissipation end
 @inline _has_active_metriplectic_dissipation(::Nothing) = false
 @inline _has_active_metriplectic_dissipation(::AbstractMetriplecticDissipation) = true
 
+struct _RawCompositeOps end
+
 """
     CompositeDissipation(ops...)
 
@@ -31,7 +33,8 @@ with an `ArgumentError`.
 struct CompositeDissipation{OPS <: Tuple{Vararg{AbstractMetriplecticDissipation}}} <:
        AbstractMetriplecticDissipation
     operators::OPS
-    function CompositeDissipation(ops::Tuple{Vararg{AbstractMetriplecticDissipation}})
+    function CompositeDissipation(
+            ::_RawCompositeOps, ops::Tuple{Vararg{AbstractMetriplecticDissipation}})
         return new{typeof(ops)}(ops)
     end
 end
@@ -61,7 +64,7 @@ function CompositeDissipation(ops...)
     for op in ops
         _collect_composite_ops!(acc, op)
     end
-    return CompositeDissipation(Tuple(acc))
+    return CompositeDissipation(_RawCompositeOps(), Tuple(acc))
 end
 
 @inline _has_active_metriplectic_dissipation(c::CompositeDissipation) = !isempty(c.operators)
