@@ -286,7 +286,7 @@ axisymmetric toroidal blob model to [`SNOMHDPotential`](@ref):
    ```math
    \mathbb{B}_\eta = \eta\,\mathbb{S}_1\,\mathbb{M}_{R^3,\mathrm{dir}}^{-1}\,\mathbb{S}_1,
    ```
-   where ``\mathbb{S}_1`` is the ``m \equiv 1`` (``n = R^{-2}``) stiffness operator with
+   where ``\mathbb{S}_1`` is the ``n \equiv 1`` (``m = R^2``) stiffness operator with
    weight ``R^3`` and ``\mathbb{M}_{R^3,\mathrm{dir}}`` is the ``R^3``-weighted `Dirichlet()`
    mass matrix. Testing with ``-\Phi`` proves non-positive viscous kinetic-energy dissipation:
    ```math
@@ -336,5 +336,7 @@ P_{\mathrm{visc}}^{-1}
   (V_R \otimes V_Z)^\top\, D_{\mathrm{sc}},
 ```
 
-with ``c = \Delta t / 2``, followed by exact back-substitution
+with ``c = \Delta t / 2`` and dimensionless density scaling
+``(D_{\mathrm{sc}})_{ij} = \bigl(n(R_i, Z_j) / n_{\mathrm{bg}}\bigr)^{-\gamma_p}``, followed
+by exact back-substitution
 ``z_\zeta = \mathbb{M}_{\mu,\mathrm{dir}}^{-1}(r_\zeta + c\,\mathbb{B}_\eta z_\Phi)``.

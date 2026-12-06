@@ -109,7 +109,7 @@ extension so the core package carries zero graphics overhead. Load `CairoMakie`
 using CairoMakie
 using Magnetohydrodynamics
 
-fig_fields = plot_fields(ckpt; snapshot = length(ckpt))
+fig_fields = plot_fields(ckpt; index = length(ckpt))
 fig_inv = plot_invariants(ckpt; relative = true)
 ```
 
