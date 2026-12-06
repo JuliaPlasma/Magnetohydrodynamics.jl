@@ -1569,7 +1569,6 @@ end
             m = SNOMHDClebsch(mR, mZ, 2)
             u0 = blob_sno_mhd(m; blobs = _smooth_blobs(T),
                 alpha0 = convert(T, 0.03), beta0 = convert(T, 0.02))
-            inv0 = invariants(m, u0)
 
             for method in (ImplicitMidpoint(), GaussLegendreRK(1),
                 GaussLegendreRK(2), GaussLegendreRK(3))
