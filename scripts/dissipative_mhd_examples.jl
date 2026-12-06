@@ -108,7 +108,9 @@ function _run_dissipative_clebsch_vs_potential(opts)
     min_n_vec[1] = min(ivp0.min_density, ivc0.min_density)
     min_T_vec[1] = min(ivp0.min_temperature, ivc0.min_temperature)
     phi_diff_vec[1] = 0.0
-    n_diff_vec[1] = norm(sc0.n .- sp0.n) / max(norm(sp0.n), 1e-15)
+    m_p0 = field_view(u_pot0, layout(m_pot), :m)
+    m_c0 = field_view(u_cl0, layout(m_cl), :m)
+    n_diff_vec[1] = norm(m_c0 .- m_p0) / max(norm(m_p0), 1e-15)
 
     push!(frame_times, 0.0)
     push!(n_pot_frames, sp0.n)

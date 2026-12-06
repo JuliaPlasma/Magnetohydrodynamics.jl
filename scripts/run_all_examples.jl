@@ -138,9 +138,9 @@ function run_all_examples(opts)
         println(io, "|:--|:--|:--|:--|:--|:--|:--|:--|:--|")
         for row in all_rows
             r = row.result
-            anim_str = r.mp4_path === nothing ? "—" : basename(r.mp4_path)
+            anim_str = r.mp4_path === nothing ? "—" : "`$(basename(r.mp4_path))`"
             @printf(io,
-                "| `%s` | `%s` | %s | %.4g | %d | %.2f | %.2f | %.2e | `%s` |\n",
+                "| `%s` | `%s` | %s | %.4g | %d | %.2f | %.2f | %.2e | %s |\n",
                 row.model, r.name, r.grid, r.dt, r.nt, r.T_end, r.elapsed, r.drift_E,
                 anim_str)
         end
