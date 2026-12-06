@@ -157,15 +157,6 @@
 - **kind:** defect
 - **found:** 2026-12-04 (`IdealMHD` and `IdealMHDPreconditioner` clause)
 
-### K16 · `README.md` omits `IdealMHD`, `IdealMHDPreconditioner`, `reconstruct_potential`, and the four Ideal MHD benchmarks
-
-- **location:** `README.md:5, 15-26`
-- **evidence:** `README.md` describes only `ReducedMHD`, `ChaconPreconditioner`, and the seven
-  RMHD benchmark constructors; `README.md` awaits a top-level summary update covering the
-  primitive differential-form Ideal MHD API.
-- **kind:** docs
-- **found:** 2026-12-04 (`IdealMHD` documentation clause)
-
 ### K17 · `_verify_elliptic` pressure-gauge scale floor fails `verify_structure` on pure-pressure or extreme `P0 / ‖V, B‖` states
 
 - **location:** `src/models/ideal_mhd.jl:785-791`
@@ -236,16 +227,6 @@
 - **kind:** found late
 - **found:** 2026-12-05 (`reconnection_inertial_mhd` clause)
 
-### K23 · `README.md` omits `InertialMHD`, `InertialMHDPreconditioner`, and `reconnection_inertial_mhd`
-
-- **location:** `README.md:5, 15-26`
-- **evidence:** `README.md` lists only `ReducedMHD`, `ChaconPreconditioner`, and the seven RMHD
-  benchmark constructors; `README.md` awaits a top-level summary update covering the primitive
-  differential-form Ideal and Inertial MHD APIs (while `docs/src/index.md` and
-  `docs/src/library/api.md` document them).
-- **kind:** docs
-- **found:** 2026-12-05 (`InertialMHD` documentation clause; K16)
-
 ### K24 · `reconnection_inertial_mhd` unequal-aspect test checks only `B`, leaving `sy` scaling unguarded against `sy = two_pi / (xmax - xmin)`
 
 - **location:** `test/models/inertial_mhd.jl:1509-1554`, `src/models/inertial_mhd.jl:1507`
@@ -286,16 +267,6 @@
   pass `JET.report_opt`, and allocate 0 bytes where specified.
 - **kind:** defect
 - **found:** 2026-12-05 (`SNOMHDPotential`, `SNOMHDClebsch`, and `DiscreteGradient` clauses)
-
-### K27 · `README.md` omits `SNOMHDPotential`, `DiscreteGradient`, `SNOMHDPreconditioner`, and `blob_sno_mhd`
-
-- **location:** `README.md:5, 15-26`
-- **evidence:** `README.md` lists only `ReducedMHD`, `ChaconPreconditioner`, and the seven
-  RMHD benchmark constructors; `README.md` awaits a top-level summary update covering the
-  SNO-MHD and `DiscreteGradient` APIs (while `docs/src/index.md` and
-  `docs/src/library/api.md` document them).
-- **kind:** docs
-- **found:** 2026-12-05 (`SNOMHDPotential` documentation clause; K16, K23)
 
 ### K28 · `AbstractTimeIntegrator` docstring omits `DiscreteGradient`
 
@@ -445,16 +416,6 @@
   tiny-`R` `Float32` domains (`R ∈ [1.0f-11, 2.0f-11]`) with active `chi > 0`.
 - **kind:** found late
 - **found:** 2026-12-06 (`SNODissipation` `verify_structure` clause)
-
-### K40 · `Documenter.HTML` build prints a non-fatal `size_threshold_warn` warning on `docs/src/library/api.md`
-
-- **location:** `docs/src/library/api.md`, `docs/make.jl:14-19`
-- **evidence:** The single-page API reference `docs/src/library/api.md` renders to `118.69 KiB`,
-  exceeding Documenter's default non-fatal `size_threshold_warn = 100.0 KiB` (below the
-  `200.0 KiB` hard limit). Splitting `library/api.md` into per-model pages or configuring
-  `size_threshold_warn` clears the warning.
-- **kind:** docs
-- **found:** 2026-12-06 (`SNO-MHD` documentation clause)
 
 ### K41 · `_build_sno_dissipation_workspace` checks `inv_R_q`/`inv_R3_q` redundantly before the `M_R_r3`/`K_R_r3` guard
 

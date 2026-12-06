@@ -7,18 +7,21 @@ DocTestSetup = quote
 end
 ```
 
-# [SNO-MHD](@id sno-mhd-manual)
+# [Axisymmetric SNO-MHD](@id sno-mhd-manual)
 
-This manual covers axisymmetric toroidal potential-form and canonical Clebsch SNO-MHD in
-`Magnetohydrodynamics.jl`: spatial discretization on `Free()`/`Dirichlet()` B-spline spaces
-with geometric measure ``d\mu = dR\,dZ / R``, polarized discrete-gradient integration,
-composable axisymmetric dissipation with wall-Dirichlet pinning, viscous Schur
-preconditioning, and the multi-blob interchange benchmark.
+This manual covers practical workflows for axisymmetric toroidal potential-form and
+canonical Clebsch SNO-MHD in `Magnetohydrodynamics.jl`: spatial discretization on
+`Free()`/`Dirichlet()` B-spline spaces with geometric measure ``d\mu = dR\,dZ / R``,
+polarized discrete-gradient integration, composable axisymmetric dissipation with
+wall-Dirichlet pinning, viscous Schur preconditioning, and single/multi-blob benchmarks.
+For full mathematical derivations and the exact discrete energy conservation proof, see
+[Axisymmetric SNO-MHD Theory](@ref theory-sno-mhd).
 
 ## Potential-Form and Canonical Clebsch Formulations
 
-Two axisymmetric toroidal SNO-MHD formulations share the same `Free()`/`Dirichlet()`
-B-spline geometry and Gauss–Legendre quadrature grid on ``\Omega = [R_{\min}, R_{\max}] \times [Z_{\min}, Z_{\max}]`` with ``R_{\min} > 0``:
+Two axisymmetric toroidal SNO-MHD models share the same `Free()`/`Dirichlet()` B-spline
+geometry and Gauss–Legendre quadrature grid on
+``\Omega = [R_{\min}, R_{\max}] \times [Z_{\min}, Z_{\max}]`` with ``R_{\min} > 0``:
 
 - [`SNOMHDPotential`](@ref): coupled flat state ``(m, \sigma, \zeta, \Phi)`` with dynamical
   fields ``(m, \sigma) \in V^0_{\mathrm{Free}}`` (carrying ``L^2(\Omega, \mu)`` background
@@ -27,11 +30,13 @@ B-spline geometry and Gauss–Legendre quadrature grid on ``\Omega = [R_{\min}, 
   `FieldSpace.lift`) and vorticity/streamfunction ``(\zeta, \Phi) \in V^0_0`` coupled
   through ``\mathbb{S}_m \hat{\Phi} + \mathbb{M}_{\mu,\mathrm{dir}} \hat{\zeta} = 0``.
 - [`SNOMHDClebsch`](@ref): canonical Hamiltonian Clebsch formulation in coupled flat state
-  ``(m, \sigma, \alpha, \beta, \Phi)`` with dynamical fields ``(m, \sigma, \alpha, \beta) \in V^0_{\mathrm{Free}}``
-  and algebraic ``\Phi \in V^0_0`` satisfying
+  ``(m, \sigma, \alpha, \beta, \Phi)`` with dynamical fields
+  ``(m, \sigma, \alpha, \beta) \in V^0_{\mathrm{Free}}`` and algebraic ``\Phi \in V^0_0``
+  satisfying
   ``\mathbb{S}_m \hat{\Phi} = R_{\mathrm{dir}}^\top(\bar{T}(m, \alpha) + \bar{T}(\sigma, \beta))``.
   The weak momentum-map projection [`momentum_map`](@ref) maps a Clebsch state to canonical
-  vorticity ``\hat{\varpi}_h``, matching ``-\hat{\zeta}`` of [`SNOMHDPotential`](@ref).
+  vorticity ``\hat{\varpi}_h``, matching ``-\hat{\zeta}`` of [`SNOMHDPotential`](@ref) at
+  ``O(h^{p+1})`` accuracy under mesh refinement.
 
 ```jldoctest sno_models
 julia> mR = UniformMesh(8, 9.5 .. 10.5);
@@ -54,9 +59,10 @@ true
 
 ## Polarized Discrete-Gradient Integration
 
-Because the SNO-MHD kinetic energy ``K(m, \Phi) = \frac{1}{2}\hat{\Phi}^\top \mathbb{S}_m \hat{\Phi}``
-is cubic in ``(m, \Phi)``, [`DiscreteGradient`](@ref) provides a single-stage, symmetric,
-second-order time integrator using the polarized kinetic-energy load
+Because the SNO-MHD kinetic energy
+``K(m, \Phi) = \frac{1}{2}\hat{\Phi}^\top \mathbb{S}_m \hat{\Phi}`` is cubic in
+``(m, \Phi)``, [`DiscreteGradient`](@ref) provides a single-stage, symmetric, second-order
+time integrator using the polarized kinetic-energy load
 ``k_{\mathrm{DG}} = \frac{1}{2} R^2 (\nabla\Phi^n \cdot \nabla\Phi^{n+1})``. On ideal
 [`SNOMHDPotential`](@ref) and [`SNOMHDClebsch`](@ref), [`DiscreteGradient`](@ref)
 conserves total energy ``H = K + U``, mass, and quadratic Casimirs to solver tolerance
@@ -78,7 +84,8 @@ julia> res = integrate!(cache, 3);
 julia> iv0, iv1 = invariants(pot, u0), invariants(pot, cache.u);
 
 julia> res.converged && abs(iv1.energy - iv0.energy) / abs(iv0.energy) < 1e-11 &&
-       abs(iv1.mass - iv0.mass) / abs(iv0.mass) < 1e-11
+       abs(iv1.mass - iv0.mass) / abs(iv0.mass) < 1e-11 &&
+       abs(iv1.m_l2 - iv0.m_l2) / abs(iv0.m_l2) < 1e-11
 true
 ```
 
@@ -89,8 +96,8 @@ true
 (``\chi \ge 0``) to [`SNOMHDPotential`](@ref):
 
 - When ``D > 0``, boundary DOFs of ``m`` are pinned to `model.space.dynamical.m.lift`,
-  interior DOFs carry weak ``-D \int R(\nabla\psi_I \cdot \nabla n)\,dR\,dZ`` (``n = m R^{-2}``),
-  and the vorticity equation includes the momentum correction
+  interior DOFs carry weak ``-D \int R(\nabla\psi_I \cdot \nabla n)\,dR\,dZ``
+  (``n = m R^{-2}``), and the vorticity equation includes the momentum correction
   ``-\mathbb{S}_{\hat{\dot{m}}_{\mathrm{diff}}} \hat{\Phi}`` so pure particle diffusion
   leaves ``\dot{\Phi}_{\mathrm{diff}} = 0``.
 - When ``\chi > 0``, boundary DOFs of ``\sigma`` are pinned to
@@ -116,7 +123,10 @@ back-substitutes ``z_\zeta = \mathbb{M}_{\mu,\mathrm{dir}}^{-1}(r_\zeta + c\,\ma
 
 [`blob_sno_mhd`](@ref) constructs single- or custom-blob initial conditions, and
 [`multi_blob_sno_mhd`](@ref) deterministically samples JOREK/BOUT++ multi-blob interchange
-configurations seeded by `MersenneTwister(seed)`.
+configurations seeded by `MersenneTwister(seed)`. Calling [`invariants`](@ref) returns
+`energy`, `kinetic_energy`, `internal_energy`, `mass`, `sigma_integral`, `excess_mass`,
+`excess_energy`, `m_l2`, `sigma_l2`, `m_sigma_cross`, plus non-clamped quadrature-grid
+positivity diagnostics `min_density`, `min_temperature`, `min_m`, and `min_sigma`.
 
 ```jldoctest sno_dissipation_precond
 julia> mR = UniformMesh(16, 9.5 .. 10.5);
@@ -153,10 +163,11 @@ true
 The reproducible verification script `scripts/verify_sno_mhd.jl` checks ideal
 [`SNOMHDPotential`](@ref) conservation, [`SNOMHDClebsch`](@ref) momentum-map equivalence,
 and dissipative multi-blob evolution with positivity diagnostics. It accepts `--runs-dir`
-and `--results-dir` (plus grid, step, and dissipation flags), writes CSV and HDF5 outputs
-to `--runs-dir`, and saves a `CairoMakie` summary figure and markdown report to
-`--results-dir`:
+and `--results-dir` (plus `--nr`, `--nz`, `--degree`, `--nt`, `--dt`, `--n-blobs`,
+`--seed`, `--D`, `--eta`, `--chi`), writes CSV and HDF5 outputs to `--runs-dir`, and saves a
+`CairoMakie` summary figure and markdown report to `--results-dir`:
 
-```bash
-julia --project=scripts scripts/verify_sno_mhd.jl --runs-dir runs --results-dir results
+```sh
+julia --startup-file=no --project=scripts scripts/verify_sno_mhd.jl \
+    --runs-dir=runs --results-dir=results
 ```

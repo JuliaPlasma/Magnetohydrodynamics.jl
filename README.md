@@ -1,37 +1,114 @@
 # Magnetohydrodynamics
 
-Structure-preserving B-spline Galerkin models, symplectic time integrators, physics-based
-preconditioners, benchmark initial conditions, HDF5 checkpoint/restart I/O, and diagnostic
-plotting for two-dimensional Ideal and Inertial Reduced Magnetohydrodynamics (RMHD) in Julia.
+[![Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://JuliaPlasma.github.io/Magnetohydrodynamics.jl/dev/)
+[![Build Status](https://github.com/JuliaPlasma/Magnetohydrodynamics.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/JuliaPlasma/Magnetohydrodynamics.jl/actions/workflows/CI.yml?query=branch%3Amain)
+[![Documentation](https://github.com/JuliaPlasma/Magnetohydrodynamics.jl/actions/workflows/Documenter.yml/badge.svg?branch=main)](https://github.com/JuliaPlasma/Magnetohydrodynamics.jl/actions/workflows/Documenter.yml?query=branch%3Amain)
+[![Coverage](https://codecov.io/gh/JuliaPlasma/Magnetohydrodynamics.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/JuliaPlasma/Magnetohydrodynamics.jl)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE.md)
 
-**Status.** Pre-1.0 (`0.1.0-DEV`). See [CHANGELOG.md](CHANGELOG.md) for changes and
-[KNOWN_ISSUES.md](KNOWN_ISSUES.md) for current limitations.
+Structure-preserving B-spline Galerkin discretizations, symplectic and discrete-gradient time
+integrators, physics-based preconditioners, canonical benchmarks, HDF5 checkpoint/restart I/O,
+and diagnostic plotting for two-dimensional and axisymmetric magnetohydrodynamics in Julia.
+
+**Status.** Pre-1.0 (`0.1.0-DEV`). Minor releases may change the interface; see
+[CHANGELOG.md](CHANGELOG.md) for changes and [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for current
+limitations.
+
+## Overview
+
+`Magnetohydrodynamics.jl` implements three families of geometric magnetohydrodynamics (MHD)
+models behind a single decoupled `AbstractFieldModel` interface, paired with matrix-free
+Jacobian-free Newton–Krylov (JFNK) solvers from
+[GeometricSolvers.jl](https://github.com/JuliaGNI/GeometricSolvers.jl), B-spline finite-element
+and de Rham spaces from [SimpleSplines.jl](https://github.com/JuliaDEC/SimpleSplines.jl), and
+fast 2D tensor-product elliptic solvers from
+[PoissonSolvers.jl](https://github.com/JuliaDEC/PoissonSolvers.jl):
+
+| Model | Geometry & Spaces | State Variables | Preserved Structure (Ideal) | Preconditioner |
+|:--|:--|:--|:--|:--|
+| `ReducedMHD` (`:reduced` / `:coupled`) | 2D Periodic or Dirichlet `FieldSpace` | $(\omega, \bar{\psi})$ or $(\omega, \psi, \phi, j[, \lambda])$ | Energy $E$, $C_{\mathrm{MH}}$, $C_{L^2}$, $C_{\mathrm{CH}}$, circulation | `ChaconPreconditioner` |
+| `IdealMHD` | 2D Periodic or Dirichlet `DeRhamComplex` | $(V, B, P[, \lambda]) \in V^1_h \times V^1_h \times V^0_h$ | Energy $E$, $C_{\mathrm{CH}}$, weak $\nabla \cdot V = \nabla \cdot B = 0$, fluxes | `IdealMHDPreconditioner` |
+| `InertialMHD` ($d_e \ge 0$) | 2D Periodic or Dirichlet `DeRhamComplex` | $(V, \bar{B}, B, P[, \lambda])$ | Energy $\bar{E}$, $\bar{C}_{\mathrm{CH}}$, weak $\nabla \cdot V = \nabla \cdot \bar{B} = \nabla \cdot B = 0$, fluxes | `InertialMHDPreconditioner` |
+| `SNOMHDPotential` | Axisymmetric $(R, Z)$ `Free()`/`Dirichlet()`, $d\mu = dR\,dZ / R$ | $(m, \sigma, \zeta, \Phi)$ | Energy $H = K + U$ (via `DiscreteGradient`), mass, quadratic Casimirs | `SNOMHDPreconditioner` |
+| `SNOMHDClebsch` | Axisymmetric $(R, Z)$ `Free()`/`Dirichlet()`, $d\mu = dR\,dZ / R$ | $(m, \sigma, \alpha, \beta, \Phi)$ | Canonical symplectic structure, energy $H$ (`DiscreteGradient`), weak `momentum_map` | `SNOMHDPreconditioner` |
 
 ## Capabilities
 
-- **Field spaces and brackets:** `FieldSpace`, `MultiFieldSpace`, `FieldLayout`,
-  `field_view`, and the totally antisymmetric matrix-free `CyclicBracket` (plus
-  non-conservative `RawBracket` as a control) on 2D `SimpleSplines.TensorProductBasis` grids.
-- **Reduced MHD models and dissipation:** `ReducedMHD` in reduced 2-field
-  `(:omega, :psi_bar)` and coupled 4-field `(:omega, :psi, :phi, :j)` formulations for
-  arbitrary electron skin depth $d_e \ge 0$, optional Casimir-preserving
-  `DoubleBracketDissipation`, exact discrete `invariants`, and pre-flight `verify_structure`.
-- **Time integrators and preconditioners:** `ImplicitMidpoint`, `GaussLegendreRK`
-  ($s \in \{1, 2, 3\}$), warm-start predictors (`PreviousState`, `LinearExtrapolation`,
-  `HermiteExtrapolation`), and `ChaconPreconditioner` for mesh-independent flexible `GMRES`.
-- **Benchmarks, HDF5 I/O, and plotting:** seven canonical RMHD initial conditions
-  (`orszag_tang`, `alfven_wave`, `island_coalescence`, `current_sheet`,
-  `collisionless_reconnection`, `lamb_dipole`, `loop_advection`), self-contained
-  `RMHDCheckpoint` HDF5 serialization (`h5save` / `h5load`), and weak-dependency
+- **Field spaces and brackets:** `FieldSpace`, `MultiFieldSpace`, `FieldLayout`, `field_view`,
+  and the totally antisymmetric matrix-free `CyclicBracket` (plus non-conservative `RawBracket`
+  as a control) on 2D `SimpleSplines.TensorProductBasis` grids with optional geometric weights
+  and background `lift` fields.
+- **2D Ideal and Inertial Reduced MHD:** `ReducedMHD` in reduced 2-field `(:omega, :psi_bar)`
+  and coupled 4-field `(:omega, :psi, :phi, :j)` formulations for arbitrary electron skin depth
+  $d_e \ge 0$, composable Casimir-preserving `DoubleBracketDissipation`, exact discrete
+  `invariants`, and pre-flight `verify_structure`.
+- **2D Primitive Ideal and Inertial Incompressible MHD:** `IdealMHD` and `InertialMHD` ($d_e \ge 0$)
+  in compatible B-spline differential-form spaces $V^0_h \xrightarrow{\nabla} V^1_h \xrightarrow{\mathrm{rot}} V^2_h$
+  (`SimpleSplines.DeRhamComplex(V0; form = :curl)`), keeping $(V, \bar{B}, B, P)$ coupled with
+  zero nested linear solves in `residual!`, weak magnetic potential reconstruction
+  `reconstruct_potential`, and block-diagonal/block-triangular `IdealMHDPreconditioner` and
+  `InertialMHDPreconditioner`.
+- **Axisymmetric Toroidal SNO-MHD:** `SNOMHDPotential` and canonical `SNOMHDClebsch` on
+  `Free()`/`Dirichlet()` spaces with geometric measure $d\mu = dR\,dZ / R$, weak momentum-map
+  projection `momentum_map`, composable axisymmetric `SNODissipation(D, eta, chi)` with
+  wall-Dirichlet pinning, momentum correction, and symmetric positive-semidefinite 4th-order
+  viscosity $\mathbb{B}_\eta$, and `SNOMHDPreconditioner` with congruent density scaling and
+  1D $R^3$-weighted viscous Schur preconditioning.
+- **Structure-preserving time integrators and predictors:** `ImplicitMidpoint`, $s$-stage
+  symplectic `GaussLegendreRK` ($s \in \{1, 2, 3\}$), polarized two-point `DiscreteGradient`
+  for exact conservation of non-quadratic energy, warm-start predictors (`PreviousState`,
+  `LinearExtrapolation`, `HermiteExtrapolation`), and zero-allocation warm stepping via
+  `init_integrator`, `step!`, `integrate!`, and `reset!` backed by `GeometricSolvers.Newton`
+  with analytic `JVPFunction`, `GMRES`, `UMFPACKFactorization`, or `LUFactorization`.
+- **Physics-based preconditioners:** `ChaconPreconditioner`, `IdealMHDPreconditioner`,
+  `InertialMHDPreconditioner`, and `SNOMHDPreconditioner` extending
+  `GeometricSolvers.refresh!` and `GeometricSolvers.apply_preconditioner!` for mesh-independent
+  flexible `GMRES`.
+- **Benchmarks, HDF5 I/O, and plotting:** seven RMHD benchmarks (`orszag_tang`, `alfven_wave`,
+  `island_coalescence`, `current_sheet`, `collisionless_reconnection`, `lamb_dipole`,
+  `loop_advection`), four primitive Ideal MHD benchmarks (`alfven_wave_ideal_mhd`,
+  `orszag_tang_ideal_mhd`, `loop_advection_ideal_mhd`, `current_sheet_ideal_mhd`), the
+  primitive Inertial MHD reconnection benchmark (`reconnection_inertial_mhd`), the axisymmetric
+  SNO-MHD single- and multi-blob benchmarks (`blob_sno_mhd`, `multi_blob_sno_mhd`),
+  self-contained `RMHDCheckpoint` HDF5 serialization (`h5save` / `h5load`), and weak-dependency
   `CairoMakie` plotting (`plot_fields`, `plot_invariants`, `plot_reconnection_growth`).
+
+## Quickstart
+
+```julia
+using GeometricSolvers
+using Magnetohydrodynamics
+using SimpleSplines
+
+B = BSplineBasis(UniformMesh(16, 0.0 .. 2π), 2, Periodic()) ⊗
+    BSplineBasis(UniformMesh(16, 0.0 .. 2π), 2, Periodic())
+
+model = ReducedMHD(FieldSpace(B); de = 0.2, formulation = :reduced)
+u0 = orszag_tang(model)
+pc = ChaconPreconditioner(model)
+ls = GMRES(; maxiter = 100, restart = 50, flexible = true,
+    forcing = EisenstatWalkerChoice2(), preconditioner = pc)
+
+cache = init_integrator(model, ImplicitMidpoint(), u0, 0.05;
+    predictor = LinearExtrapolation(), linsolve = ls, f_abstol = 1e-12)
+res = integrate!(cache, 10)
+```
 
 ## Documentation
 
-The `Documenter` manual lives under `docs/` (`docs/src/index.md`, `docs/src/manual/rmhd.md`,
-`docs/src/library/api.md`) with shared doctest imports in `docs/doctestsetup.jl` and strict
-`:doctest`, `:cross_references`, and `:missing_docs` enforcement in `docs/make.jl`.
+The full [documentation](https://JuliaPlasma.github.io/Magnetohydrodynamics.jl/dev/) covers:
 
-Build the manual from the repository root:
+- **Mathematical Formulation:** 2D B-spline Galerkin spaces, the factored matrix-free cyclic
+  bracket, the primal 2D B-spline de Rham complex, formal action principles and conservation
+  proofs for `ReducedMHD`, `IdealMHD`, `InertialMHD`, and axisymmetric `SNOMHDPotential` /
+  `SNOMHDClebsch`, polarized discrete-gradient energy conservation, dissipation operators, and
+  physics-based preconditioning.
+- **User Manual:** runnable tutorials for getting started, Reduced MHD, Ideal and Inertial MHD,
+  Axisymmetric SNO-MHD, benchmarks, HDF5 checkpoint/restart I/O, and `CairoMakie` plotting.
+- **Library Reference & Bibliography:** modular API reference pages for every exported type and
+  function, plus verified literature references.
+
+Build the manual locally from the repository root:
 
 ```sh
 julia --startup-file=no --project=docs docs/make.jl
@@ -39,8 +116,8 @@ julia --startup-file=no --project=docs docs/make.jl
 
 ## Verification and Benchmark Scripts
 
-Reproducible physics verification and solver scaling drivers live in `scripts/` with their
-own `scripts/Project.toml`:
+Reproducible physics verification and solver scaling drivers live in `scripts/` with their own
+`scripts/Project.toml`:
 
 - `scripts/verify_alfven_dispersion.jl`: linear Alfvén-wave phase speed convergence across
   $p \in \{1, 2, 3, 4\}$ and dynamic 2D periodic `ReducedMHD` conservation.
@@ -50,9 +127,12 @@ own `scripts/Project.toml`:
   $p \in \{1, 2, 3, 4\}$.
 - `scripts/benchmark_preconditioner.jl`: `ChaconPreconditioner` + flexible `GMRES` scaling
   against unpreconditioned `GMRES` and `UMFPACKFactorization`.
+- `scripts/verify_sno_mhd.jl`: ideal `SNOMHDPotential` conservation under `DiscreteGradient`,
+  `SNOMHDClebsch` momentum-map equivalence, and dissipative multi-blob evolution with
+  `SNOMHDPreconditioner` and positivity diagnostics.
 
-Each script accepts `--runs-dir` and `--results-dir` (either `--flag value` or
-`--flag=value`) so data artifacts go under `--runs-dir` and figures/reports under
+Each script accepts `--runs-dir` and `--results-dir` (either `--flag value` or `--flag=value`)
+so numerical data goes under `--runs-dir` and rendered figures and markdown reports go under
 `--results-dir`:
 
 ```sh
@@ -69,7 +149,7 @@ julia --startup-file=no --project=. -e 'using Pkg; Pkg.test()'
 ```
 
 Format modified Julia files according to `.JuliaFormatter.toml` (`style = "sciml"`), and enable
-the shared git hooks once installed into `.githooks`:
+the shared git hooks once per clone:
 
 ```sh
 git config core.hooksPath .githooks
