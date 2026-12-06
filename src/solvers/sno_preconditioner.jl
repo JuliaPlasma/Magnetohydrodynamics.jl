@@ -243,7 +243,7 @@ function _sno_project_constraints!(u::AbstractVector{T}, model::SNOMHDPotential{
     zeta = field_view(u, lay, :zeta)
     phi = field_view(u, lay, :phi)
 
-    # Validate zeta finiteness and m strict positivity BEFORE mutating u.
+    # Validate zeta finiteness, m strict positivity, and pinned inputs BEFORE mutating u.
     @inbounds for idx in eachindex(zeta)
         isfinite(zeta[idx]) || throw(ArgumentError(
             "project_constraints!: zeta contains non-finite entries"))

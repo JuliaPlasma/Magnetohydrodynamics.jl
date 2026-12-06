@@ -2583,7 +2583,7 @@ function _verify_invariants(
 end
 
 # ---------------------------------------------------------------------------
-# Ideal single/multi-blob benchmark constructor (blob_sno_mhd)
+# Single- and multi-blob benchmark constructors (blob_sno_mhd, multi_blob_sno_mhd)
 # ---------------------------------------------------------------------------
 
 function _parse_sno_blobs(blobs, ::Type{T}; fn::String = "blob_sno_mhd") where {T}
