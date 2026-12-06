@@ -18,7 +18,7 @@ function parse_sno_args(args::AbstractVector{<:AbstractString})
     nz = 16
     degree = 2
     nt = 10
-    dt = 0.01
+    dt = 0.005
     n_blobs = 3
     seed = 42
     D = 2e-4

@@ -217,6 +217,11 @@ end
     m_b = SNOMHDPotential(b_free; dissipation = SNODissipation(1.0f-3, 2.0f-3, 3.0f-3))
     @test m_b.dissipation isa SNODissipation{Float32}
     @test m_b.diss_work !== nothing
+
+    # Extreme-R Float32 domain where R^3 operator overflows must throw anchored ArgumentError
+    @test_throws r"^ArgumentError: SNOMHDPotential: dissipative R\^3 operators overflow or underflow Float32" SNOMHDPotential(
+        UniformMesh(5, 1.0f10 .. 2.0f10), UniformMesh(5, -0.5f0 .. 0.5f0), 2;
+        dissipation = SNODissipation(1.0f-3, 1.0f-3, 1.0f-3))
 end
 
 @testset "Zero-dissipation SNODissipation(0, 0, 0) reduces bit-for-bit to ideal SNOMHDPotential" begin
@@ -318,13 +323,13 @@ end
             jvp!(Jv, m, u1, v)
             Jv_ad = _diss_forwarddiff_jvp(m, u1, v)
             @test eltype(Jv) === T
-            @test norm(Jv .- Jv_ad) <= 16 * eps(T) * max(norm(Jv_ad), one(T))
+            @test norm(Jv .- Jv_ad) <= 8 * eps(T) * max(norm(Jv_ad), one(T))
 
             dgJv = similar(u1)
             Magnetohydrodynamics.dg_jvp!(dgJv, m, u1, u2, v, dt)
             dgJv_ad = _diss_forwarddiff_dg_jvp(m, u1, u2, v, dt)
             @test eltype(dgJv) === T
-            @test norm(dgJv .- dgJv_ad) <= 16 * eps(T) * max(norm(dgJv_ad), one(T))
+            @test norm(dgJv .- dgJv_ad) <= 8 * eps(T) * max(norm(dgJv_ad), one(T))
         end
     end
 
@@ -346,7 +351,7 @@ end
         Jv = similar(u)
         jvp!(Jv, m, u, v)
         Jv_ad = _diss_forwarddiff_jvp(m, u, v)
-        @test norm(Jv .- Jv_ad) <= 16 * eps(T) * max(norm(Jv_ad), one(T))
+        @test norm(Jv .- Jv_ad) <= 8 * eps(T) * max(norm(Jv_ad), one(T))
 
         # Verify pure-dm tangent in chi > 0 is nonzero
         v_dm_only = zeros(T, n)
@@ -356,7 +361,7 @@ end
         jvp!(Jv_dm, m, u, v_dm_only)
         Jv_dm_ad = _diss_forwarddiff_jvp(m, u, v_dm_only)
         @test norm(field_view(Jv_dm, lay, :sigma)) > zero(T)
-        @test norm(Jv_dm .- Jv_dm_ad) <= 16 * eps(T) * max(norm(Jv_dm_ad), one(T))
+        @test norm(Jv_dm .- Jv_dm_ad) <= 8 * eps(T) * max(norm(Jv_dm_ad), one(T))
     end
 end
 
@@ -640,6 +645,26 @@ end
             @test !all(isfinite, field_view(r, lay, :sigma))
             @test u_bad == u_snapshot
 
+            # jvp! and dg_jvp! propagate NaN on interior sigma matching residual! and ForwardDiff
+            v_ones = ones(T, state_length(m_cond))
+            jv_bad = similar(u_bad)
+            jvp!(jv_bad, m_cond, u_bad, v_ones)
+            dg_r_bad = similar(u_bad)
+            Magnetohydrodynamics.dg_residual!(
+                dg_r_bad, m_cond, u_bad, u_bad, convert(T, 0.02))
+            dg_jv_bad = similar(u_bad)
+            Magnetohydrodynamics.dg_jvp!(
+                dg_jv_bad, m_cond, u_bad, u_bad, v_ones, convert(T, 0.02))
+            if bad_kind === :zero_m
+                @test all(isnan, field_view(r, lay, :sigma)[2:(end - 1), 2:(end - 1)])
+                @test all(isnan, field_view(jv_bad, lay, :sigma)[2:(end - 1), 2:(end - 1)])
+                @test all(isnan, field_view(dg_r_bad, lay, :sigma)[2:(end - 1), 2:(end - 1)])
+                @test all(isnan, field_view(dg_jv_bad, lay, :sigma)[2:(end - 1), 2:(end - 1)])
+            else
+                @test any(isnan, field_view(jv_bad, lay, :sigma)[2:(end - 1), 2:(end - 1)])
+                @test any(isnan, field_view(dg_jv_bad, lay, :sigma)[2:(end - 1), 2:(end - 1)])
+            end
+
             # step! under DiscreteGradient and ImplicitMidpoint returns NONFINITE without mutating u
             for method in (DiscreteGradient(), ImplicitMidpoint())
                 cache = init_integrator(m_cond, method, u0, convert(T, 0.02))
@@ -648,6 +673,20 @@ end
                 @test u_bad == u_snapshot
             end
         end
+
+        # Uniformly negative m matches ForwardDiff NaN parity across residual!/jvp!/dg_jvp!
+        u_neg = copy(u0)
+        fill!(field_view(u_neg, lay, :m), -one(T))
+        v_neg = ones(T, state_length(m_cond))
+        jv_neg = similar(u_neg)
+        jvp!(jv_neg, m_cond, u_neg, v_neg)
+        dg_jv_neg = similar(u_neg)
+        Magnetohydrodynamics.dg_jvp!(
+            dg_jv_neg, m_cond, u_neg, u_neg, v_neg, convert(T, 0.01))
+        jv_neg_ad = _diss_forwarddiff_jvp(m_cond, u_neg, v_neg)
+        @test all(isnan, field_view(jv_neg_ad, lay, :sigma)[2:(end - 1), 2:(end - 1)])
+        @test all(isnan, field_view(jv_neg, lay, :sigma)[2:(end - 1), 2:(end - 1)])
+        @test all(isnan, field_view(dg_jv_neg, lay, :sigma)[2:(end - 1), 2:(end - 1)])
     end
 end
 
@@ -777,6 +816,14 @@ end
         z_sub = similar(r)
         GeometricSolvers.apply_preconditioner!(z_sub, pc, @view V[:, 2])
         @test z_sub == z
+
+        # Extreme small valid c = floatmin(T) keeps viscous back-substitution finite
+        if !graded
+            GeometricSolvers.refresh!(pc, u_bg, floatmin(T))
+            z_fm = similar(r)
+            GeometricSolvers.apply_preconditioner!(z_fm, pc, ones(T, n))
+            @test all(isfinite, z_fm)
+        end
     end
 
     # 2. Guard checks on viscous SNOMHDPreconditioner
@@ -846,14 +893,19 @@ end
         linsolve = ls_pc32, f_abstol = 2.0f-6)
     c_un32 = init_integrator(m32, DiscreteGradient(), u0_32, dt32;
         linsolve = ls_un32, f_abstol = 2.0f-6)
+    c_lu32 = init_integrator(m32, DiscreteGradient(), u0_32, dt32;
+        linsolve = LUFactorization(), f_abstol = 2.0f-6)
     r_pc32 = integrate!(c_pc32, 1)
     r_un32 = integrate!(c_un32, 1)
+    r_lu32 = integrate!(c_lu32, 1)
     @test r_pc32.converged
     @test r_un32.converged
+    @test r_lu32.converged
     @test eltype(c_pc32.u) === Float32
     @test r_pc32.total_jvp_calls < r_un32.total_jvp_calls
     @test norm(c_pc32.u .- Float32.(c_umf64.u)) <=
           1.0f-4 * max(norm(Float32.(c_umf64.u)), 1.0f0)
+    @test norm(c_pc32.u .- c_lu32.u) <= 1.0f-5 * max(norm(c_lu32.u), 1.0f0)
 end
 
 @testset "multi_blob_sno_mhd determinism, validation, positivity, and dissipative evolution" begin
@@ -909,7 +961,7 @@ end
         @test _boundary_max_err(field_view(cache.u, lay, :sigma), field_space(m_diss)[:sigma].lift) <=
               32 * eps(T) * norm(field_space(m_diss)[:sigma].lift)
 
-        # Custom domain scaling
+        # Custom domain scaling (verifies blobs actually land inside [4, 6] x [-2, 2])
         mR_sc = UniformMesh(16, convert(T, 4.0) .. convert(T, 6.0))
         mZ_sc = UniformMesh(16, convert(T, -2.0) .. convert(T, 2.0))
         m_sc = SNOMHDPotential(mR_sc, mZ_sc, 2)
@@ -917,13 +969,102 @@ end
         iv_sc = invariants(m_sc, u_sc)
         @test iv_sc.min_density > zero(T)
         @test iv_sc.min_temperature > zero(T)
+        @test iv_sc.excess_mass > zero(T)
+        @test maximum(abs, field_view(u_sc, layout(m_sc), :m) .-
+                           field_space(m_sc)[:m].lift) >
+              zero(T)
         @test verify_structure(m_sc, u_sc).passed
 
-        # Explicit blobs override
+        # Unclamped width sampling on 16x16 spans w_k < 0.09 across seeds
+        sampled_ws = T[]
+        for sd in 1:10
+            sb = Magnetohydrodynamics._sample_sno_multi_blobs(m_ideal, 3, sd)
+            for b in sb
+                push!(sampled_ws, b[3])
+            end
+        end
+        @test any(w -> w < convert(T, 0.09), sampled_ws)
+        @test all(w -> convert(T, 0.02) <= w <= convert(T, 0.10), sampled_ws)
+        sb42 = Magnetohydrodynamics._sample_sno_multi_blobs(m_ideal, 3, 42)
+        @test multi_blob_sno_mhd(m_ideal; n_blobs = 3, seed = 42) ==
+              multi_blob_sno_mhd(m_ideal; blobs = sb42)
+
+        # Coarse, anisotropic, graded, and high-degree meshes preserve strict positivity
+        for (nr, nz, Rdom, Zdom, p, nb, sd) in (
+            (
+            6, 6, convert(T, 9.5) .. convert(T, 10.5), convert(T, -0.5) .. convert(T, 0.5),
+            2, 3, 42),
+            (
+            8, 8, convert(T, 9.5) .. convert(T, 10.5), convert(T, -0.5) .. convert(T, 0.5),
+            2, 3, 42),
+            (10, 10, convert(T, 9.5) .. convert(T, 10.5),
+            convert(T, -0.5) .. convert(T, 0.5),
+            2, 3, 42),
+            (12, 12, convert(T, 9.5) .. convert(T, 10.5),
+            convert(T, -0.5) .. convert(T, 0.5),
+            2, 3, 42),
+            (6, 8, convert(T, 1.0) .. convert(T, 2.0), convert(T, -5.0) .. convert(T, 5.0),
+            2, 3, 42),
+            (16, 16, convert(T, 9.5) .. convert(T, 10.5),
+            convert(T, -0.5) .. convert(T, 0.5),
+            4, 1, 1),
+            (16, 16, convert(T, 9.5) .. convert(T, 10.5),
+            convert(T, -0.5) .. convert(T, 0.5),
+            4, 1, 3)
+        )
+            m_pos = SNOMHDPotential(UniformMesh(nr, Rdom), UniformMesh(nz, Zdom), p;
+                dissipation = SNODissipation(
+                    convert(T, 2e-4), convert(T, 5e-4), convert(T, 2e-4)))
+            u_pos = multi_blob_sno_mhd(m_pos; n_blobs = nb, seed = sd)
+            iv_pos = invariants(m_pos, u_pos)
+            @test iv_pos.min_density > zero(T)
+            @test iv_pos.min_temperature > zero(T)
+        end
+
+        # Sharp JOREK/BOUT++ blob (w = 0.02, AT = 72) stays positive on 16x16 p = 2
+        sharp = ((convert(T, 9.85), zero(T), convert(T, 0.02),
+            convert(T, 2.0), convert(T, 72.0)),)
+        u_sharp = multi_blob_sno_mhd(m_diss; blobs = sharp)
+        iv_sharp = invariants(m_diss, u_sharp)
+        @test iv_sharp.min_density > zero(T)
+        @test iv_sharp.min_temperature > zero(T)
+        @test iv_sharp.excess_mass > zero(T)
+
+        # Zero-excess explicit blob reproduces exact consistent L2 FieldSpace.lift
+        m_zero_ex = SNOMHDPotential(
+            UniformMesh(6, convert(T, 9.5) .. convert(T, 10.5)),
+            UniformMesh(6, convert(T, -0.5) .. convert(T, 0.5)), 2)
+        u_zero_ex = multi_blob_sno_mhd(
+            m_zero_ex; blobs = ((convert(T, 9.85), zero(T), convert(T, 0.1),
+                zero(T), zero(T)),))
+        @test field_view(u_zero_ex, layout(m_zero_ex), :m) ==
+              field_space(m_zero_ex)[:m].lift
+        @test field_view(u_zero_ex, layout(m_zero_ex), :sigma) ==
+              field_space(m_zero_ex)[:sigma].lift
+
+        # Negative-excess explicit blob with n, T > 0 falls back to total lumped-mass positivity
+        m_neg_ex = SNOMHDPotential(
+            UniformMesh(6, convert(T, 0.05) .. convert(T, 0.5)),
+            UniformMesh(6, convert(T, -0.5) .. convert(T, 0.5)), 1)
+        u_neg_ex = multi_blob_sno_mhd(
+            m_neg_ex;
+            blobs = ((convert(T, 0.1), zero(T), convert(T, 0.2),
+                convert(T, -0.0999999), convert(T, -0.999999)),))
+        iv_neg_ex = invariants(m_neg_ex, u_neg_ex)
+        @test iv_neg_ex.min_density > zero(T)
+        @test iv_neg_ex.min_temperature > zero(T)
+
+        # Explicit blobs override preserves positivity, total mass, and structure
         custom = ((
             convert(T, 9.85), zero(T), convert(T, 0.12), convert(T, 1.5), convert(T, 15.0)),)
         u_cust = multi_blob_sno_mhd(m_ideal; blobs = custom)
-        @test u_cust == blob_sno_mhd(m_ideal; blobs = custom)
+        iv_cust = invariants(m_ideal, u_cust)
+        iv_blob = invariants(m_ideal, blob_sno_mhd(m_ideal; blobs = custom))
+        @test iv_cust.min_density > zero(T)
+        @test iv_cust.min_temperature > zero(T)
+        @test iv_cust.excess_mass > zero(T)
+        @test isapprox(iv_cust.mass, iv_blob.mass; rtol = 16 * eps(T))
+        @test verify_structure(m_ideal, u_cust).passed
 
         # Parameter guards
         for bad_n in (0, -1, 11, true, false, 2.5)
@@ -955,6 +1096,7 @@ end
     opts_def = mod.parse_sno_args(String[])
     @test endswith(opts_def.runs_dir, "runs")
     @test endswith(opts_def.results_dir, "results")
+    @test opts_def.dt == 0.005
 
     mktempdir() do tmp
         rdir = joinpath(tmp, "runs_out")
@@ -978,7 +1120,15 @@ end
         @test_throws r"^ArgumentError: verify_sno_mhd: dt must be finite and > 0" mod.parse_sno_args([
             "--dt", "-0.1"])
 
-        # Fast smoke execution (with nr=16 for resolved multi-blob positivity and nt=2)
+        # Fast smoke execution on both coarse 6x6 and default 16x16 grids
+        rdir6 = joinpath(tmp, "runs_out6")
+        resdir6 = joinpath(tmp, "results_out6")
+        smoke_opts6 = mod.parse_sno_args(["--runs-dir", rdir6, "--results-dir", resdir6,
+            "--nr", "6", "--nz", "6", "--degree", "2", "--nt", "2", "--dt", "0.005"])
+        summary6 = mod.run_sno_verification(smoke_opts6)
+        @test summary6.dissipative_min_density > 0.0
+        @test summary6.dissipative_min_temperature > 0.0
+
         smoke_opts = mod.parse_sno_args(["--runs-dir", rdir, "--results-dir", resdir,
             "--nr", "16", "--nz", "16", "--degree", "2", "--nt", "2", "--dt", "0.005"])
         summary = mod.run_sno_verification(smoke_opts)

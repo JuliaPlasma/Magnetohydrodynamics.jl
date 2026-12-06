@@ -737,19 +737,19 @@ function _apply_sno_precond!(
         end
         LinearAlgebra.mul!(vd.tmp_spec, vd.VR, hat)
         LinearAlgebra.mul!(phi_sol, vd.tmp_spec, vd.VZT)
-        @inbounds for idx in eachindex(phi_sol, D, z_p)
+        @inbounds for idx in eachindex(phi_sol, D, z_p, tmp_d)
             val = D[idx] * phi_sol[idx]
-            phi_sol[idx] = val
             z_p[idx] = val
+            tmp_d[idx] = c * val
         end
 
         dw = model.diss_work
         _apply_B_eta!(
             vd.B_phi, model.dissipation.eta, dw.M_R_r3, dw.K_R_r3,
-            model.M_Z_dir_T, dw.K_Z_dir_T, dw.M_r3_dir, phi_sol,
+            model.M_Z_dir_T, dw.K_Z_dir_T, dw.M_r3_dir, tmp_d,
             vd.s1_buf, vd.tmp_d1, vd.tmp_d2, vd.work_r3)
         @inbounds for idx in eachindex(tmp_d, r_z, vd.B_phi)
-            tmp_d[idx] = r_z[idx] + c * vd.B_phi[idx]
+            tmp_d[idx] = r_z[idx] + vd.B_phi[idx]
         end
         SimpleSplines.mass_solve!(z_z, pc.M_dir_mu, tmp_d, w.work_dir)
     end

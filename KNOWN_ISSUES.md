@@ -413,3 +413,43 @@
   `LUFactorization()` `DiscreteGradient()` check agrees to `1.34e-7` relative.
 - **kind:** missing test
 - **found:** 2026-12-06 (`SNOMHDPreconditioner(::SNOMHDClebsch)` FGMRES clause)
+
+### K38 · Dissipative `SNOMHDPotential` and `SNOMHDPreconditioner` cold constructors return a small `Union` under `@inferred`
+
+- **location:** `src/models/sno_mhd.jl:517-536`, `src/solvers/sno_preconditioner.jl:557-571`
+- **evidence:** Because `SNODissipation(0, 0, 0)` and active `SNODissipation(D, eta, chi)` share
+  the concrete type `SNODissipation{T}` while zero dissipation allocates no dissipation workspace
+  or viscous Schur data to reduce bit-for-bit to ideal `SNOMHDPotential` and
+  `SNOMHDPreconditioner`, `SNOMHDPotential(...; dissipation)` branches `diss_work` between
+  `Nothing` and `_SNODissipationWorkspace` and `SNOMHDPreconditioner(::SNOMHDPotential)`
+  branches `visc_data` between `Nothing` and `_SNOViscousSchurData`. Cold constructors therefore
+  return a small `Union` under `@inferred`, while all hot paths (`mass_apply!`, `residual!`,
+  `jvp!`, `dg_residual!`, `dg_jvp!`, `project_constraints!`, `invariants`, `refresh!`,
+  `apply_preconditioner!`, `multi_blob_sno_mhd`) infer concretely, pass `JET.report_opt`, and
+  allocate 0 bytes where specified.
+- **kind:** defect
+- **found:** 2026-12-06 (`SNODissipation` and viscous `SNOMHDPreconditioner` clauses; K26)
+
+### K39 · `_verify_sno_dissipative_jvp` fails `verify_structure` at extreme `gamma = 1 + 1e-6` with active `chi > 0`
+
+- **location:** `src/models/sno_mhd.jl:2227-2318`
+- **evidence:** Under `chi > 0`, `_verify_sno_dissipative_jvp` shrinks the finite-difference
+  step `h` by `r_target = min(0.25, eps(T)^(1/4))` so `m ± h * dm > 0`. At extreme
+  `gamma = 1 + 1e-6`, the equilibrium potential `V_hat ~ 1 / (gamma - 1)` reaches
+  `norm(V_hat) ≈ 7.48e6`, so floating-point roundoff in `bracket!(..., sigma, V_hat)` is
+  amplified by `1 / h` in `(r_plus - r_minus) / (2 * h)`, yielding `jvp_error = 4.24e-12`
+  (`Float64`, `6×5` uniform `p = 2` on `[9.5, 10.5] × [-0.5, 0.5]`, `D = chi = 2e-4`,
+  `eta = 5e-4`) and `passed === false` even though `jvp!` agrees with `ForwardDiff` to
+  `2.25e-16` (`1.01 * eps(Float64)`).
+- **kind:** found late
+- **found:** 2026-12-06 (`SNODissipation` `verify_structure` clause)
+
+### K40 · `Documenter.HTML` build prints a non-fatal `size_threshold_warn` warning on `docs/src/library/api.md`
+
+- **location:** `docs/src/library/api.md`, `docs/make.jl:14-19`
+- **evidence:** The single-page API reference `docs/src/library/api.md` renders to `118.69 KiB`,
+  exceeding Documenter's default non-fatal `size_threshold_warn = 100.0 KiB` (below the
+  `200.0 KiB` hard limit). Splitting `library/api.md` into per-model pages or configuring
+  `size_threshold_warn` clears the warning.
+- **kind:** docs
+- **found:** 2026-12-06 (`SNO-MHD` documentation clause)

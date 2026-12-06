@@ -216,6 +216,11 @@ function _build_sno_dissipation_workspace(
 
     inv_R_q = T[inv(r) for r in R_q]
     inv_R3_q = T[inv_R2_q[i] * inv_R_q[i] for i in 1:Q_R]
+    if !(all(x -> isfinite(x) && x > zero(T), inv_R_q) &&
+         all(x -> isfinite(x) && x > zero(T), inv_R3_q))
+        throw(ArgumentError(
+            "SNOMHDPotential: dissipative R^3 operators overflow or underflow $T on the given domain"))
+    end
     two_gm2 = convert(T, 2) * gamma - convert(T, 2)
     exp_2gm1 = convert(T, 2) * gamma - one(T)
 
@@ -242,6 +247,13 @@ function _build_sno_dissipation_workspace(
         SimpleSplines.weighted_matrix(qR_d, r -> r * r * r, 1, 1))
     K_Z_dir = SimpleSplines.weighted_matrix(qZ_d, z -> one(T), 1, 1)
     K_Z_dir_T = SparseArrays.SparseMatrixCSC{T, Int}(transpose(K_Z_dir))
+
+    if !(all(isfinite, M_R_r3.nzval) && all(isfinite, K_R_r3.nzval) &&
+         all(isfinite, K_Z_dir_T.nzval) &&
+         all(i -> M_R_r3[i, i] > zero(T), 1:size(M_R_r3, 1)))
+        throw(ArgumentError(
+            "SNOMHDPotential: dissipative R^3 operators overflow or underflow $T on the given domain"))
+    end
 
     M_r3_dir = SimpleSplines.KroneckerMass(
         SimpleSplines.BandedMass(M_R_r3),
@@ -384,6 +396,23 @@ function _apply_B_eta!(
     return out
 end
 
+# Evaluate value and (R, Z) partial derivatives of a Free() field on shared quadrature.
+@inline function _eval_free_val_grad!(
+        val_q::Matrix{R},
+        dR_q::Matrix{R},
+        dZ_q::Matrix{R},
+        tmp_qR::Matrix{R},
+        fs_f::FieldSpace{T},
+        mat::AbstractMatrix
+) where {T, R}
+    LinearAlgebra.mul!(tmp_qR, fs_f.X0T, mat)
+    LinearAlgebra.mul!(val_q, tmp_qR, fs_f.Y0)
+    LinearAlgebra.mul!(dZ_q, tmp_qR, fs_f.Y1)
+    LinearAlgebra.mul!(tmp_qR, fs_f.X1T, mat)
+    LinearAlgebra.mul!(dR_q, tmp_qR, fs_f.Y0)
+    return nothing
+end
+
 # Compute r_m_diff(m) = -D * \int R (grad psi_I . grad n) dR dZ into ds.r_f.
 # Linear in m, so the exact same kernel evaluates the tangent on dm.
 function _compute_particle_diffusion!(
@@ -396,12 +425,7 @@ function _compute_particle_diffusion!(
         m_mat::AbstractMatrix,
         ds::_SNODissipationScratch{R}
 ) where {T, R}
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X0T, m_mat)
-    LinearAlgebra.mul!(ds.m_q, ds.tmp_qR_f, fs_f.Y0)
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X1T, m_mat)
-    LinearAlgebra.mul!(ds.mR_q, ds.tmp_qR_f, fs_f.Y0)
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X0T, m_mat)
-    LinearAlgebra.mul!(ds.mZ_q, ds.tmp_qR_f, fs_f.Y1)
+    _eval_free_val_grad!(ds.m_q, ds.mR_q, ds.mZ_q, ds.tmp_qR_f, fs_f, m_mat)
 
     m_q = ds.m_q
     mR_q = ds.mR_q
@@ -444,19 +468,8 @@ function _compute_heat_conduction_residual!(
         s_mat::AbstractMatrix,
         ds::_SNODissipationScratch{R}
 ) where {T, R}
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X0T, m_mat)
-    LinearAlgebra.mul!(ds.m_q, ds.tmp_qR_f, fs_f.Y0)
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X1T, m_mat)
-    LinearAlgebra.mul!(ds.mR_q, ds.tmp_qR_f, fs_f.Y0)
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X0T, m_mat)
-    LinearAlgebra.mul!(ds.mZ_q, ds.tmp_qR_f, fs_f.Y1)
-
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X0T, s_mat)
-    LinearAlgebra.mul!(ds.s_q, ds.tmp_qR_f, fs_f.Y0)
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X1T, s_mat)
-    LinearAlgebra.mul!(ds.sR_q, ds.tmp_qR_f, fs_f.Y0)
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X0T, s_mat)
-    LinearAlgebra.mul!(ds.sZ_q, ds.tmp_qR_f, fs_f.Y1)
+    _eval_free_val_grad!(ds.m_q, ds.mR_q, ds.mZ_q, ds.tmp_qR_f, fs_f, m_mat)
+    _eval_free_val_grad!(ds.s_q, ds.sR_q, ds.sZ_q, ds.tmp_qR_f, fs_f, s_mat)
 
     m_q = ds.m_q
     mR_q = ds.mR_q
@@ -520,33 +533,10 @@ function _compute_heat_conduction_jvp!(
         ds_mat::AbstractMatrix,
         ds::_SNODissipationScratch{R}
 ) where {T, R}
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X0T, m_mat)
-    LinearAlgebra.mul!(ds.m_q, ds.tmp_qR_f, fs_f.Y0)
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X1T, m_mat)
-    LinearAlgebra.mul!(ds.mR_q, ds.tmp_qR_f, fs_f.Y0)
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X0T, m_mat)
-    LinearAlgebra.mul!(ds.mZ_q, ds.tmp_qR_f, fs_f.Y1)
-
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X0T, s_mat)
-    LinearAlgebra.mul!(ds.s_q, ds.tmp_qR_f, fs_f.Y0)
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X1T, s_mat)
-    LinearAlgebra.mul!(ds.sR_q, ds.tmp_qR_f, fs_f.Y0)
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X0T, s_mat)
-    LinearAlgebra.mul!(ds.sZ_q, ds.tmp_qR_f, fs_f.Y1)
-
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X0T, dm_mat)
-    LinearAlgebra.mul!(ds.dm_q, ds.tmp_qR_f, fs_f.Y0)
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X1T, dm_mat)
-    LinearAlgebra.mul!(ds.dmR_q, ds.tmp_qR_f, fs_f.Y0)
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X0T, dm_mat)
-    LinearAlgebra.mul!(ds.dmZ_q, ds.tmp_qR_f, fs_f.Y1)
-
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X0T, ds_mat)
-    LinearAlgebra.mul!(ds.ds_q, ds.tmp_qR_f, fs_f.Y0)
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X1T, ds_mat)
-    LinearAlgebra.mul!(ds.dsR_q, ds.tmp_qR_f, fs_f.Y0)
-    LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X0T, ds_mat)
-    LinearAlgebra.mul!(ds.dsZ_q, ds.tmp_qR_f, fs_f.Y1)
+    _eval_free_val_grad!(ds.m_q, ds.mR_q, ds.mZ_q, ds.tmp_qR_f, fs_f, m_mat)
+    _eval_free_val_grad!(ds.s_q, ds.sR_q, ds.sZ_q, ds.tmp_qR_f, fs_f, s_mat)
+    _eval_free_val_grad!(ds.dm_q, ds.dmR_q, ds.dmZ_q, ds.tmp_qR_f, fs_f, dm_mat)
+    _eval_free_val_grad!(ds.ds_q, ds.dsR_q, ds.dsZ_q, ds.tmp_qR_f, fs_f, ds_mat)
 
     m_q = ds.m_q
     mR_q = ds.mR_q
@@ -565,10 +555,17 @@ function _compute_heat_conduction_jvp!(
     q0 = ds.q_buf3
     neg_chi = -convert(R, chi)
     neg_chi_2gm2 = neg_chi * two_gm2
+    nan_R = convert(R, NaN)
     Q_R, Q_Z = size(m_q)
     @inbounds for j in 1:Q_Z, i in 1:Q_R
 
         mv = m_q[i, j]
+        if !(mv > zero(R))
+            qR[i, j] = nan_R
+            qZ[i, j] = nan_R
+            q0[i, j] = nan_R
+            continue
+        end
         inv_m = inv(mv)
         sv = s_q[i, j]
         dmv = dm_q[i, j]

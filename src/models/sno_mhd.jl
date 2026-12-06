@@ -2836,6 +2836,118 @@ function blob_sno_mhd(
     return u
 end
 
+function _sample_sno_multi_blobs(
+        model::SNOMHDPotential{T}, n_blobs::Int, seed::Int
+) where {T}
+    rng = Random.MersenneTwister(seed)
+    L_R = Float64(model.R_max - model.R_min)
+    L_Z = Float64(model.Z_max - model.Z_min)
+    L_scale = max(L_R, L_Z)
+    w_lo = 0.02 * L_scale
+    w_hi = 0.10 * L_scale
+    R_min_f = Float64(model.R_min)
+    Z_min_f = Float64(model.Z_min)
+    sampled = Vector{NTuple{5, T}}(undef, n_blobs)
+    for k in 1:n_blobs
+        Rk = convert(T, R_min_f + (0.1 + 0.8 * rand(rng, Float64)) * L_R)
+        Zk = convert(T, Z_min_f + (0.1 + 0.8 * rand(rng, Float64)) * L_Z)
+        wk = convert(T, w_lo + (w_hi - w_lo) * rand(rng, Float64))
+        Ank = convert(T, 1.0 + 3.0 * rand(rng, Float64))
+        ATk = convert(T, 12.0 + 60.0 * rand(rng, Float64))
+        sampled[k] = (Rk, Zk, wk, Ank, ATk)
+    end
+    return sampled
+end
+
+function _project_sno_blobs_positive!(
+        m_c::AbstractMatrix{T},
+        s_c::AbstractMatrix{T},
+        model::SNOMHDPotential{T},
+        parsed::Vector{NTuple{5, T}}
+) where {T}
+    fs_m = model.space.dynamical.m
+    fs_s = model.space.dynamical.sigma
+    R_q = model.R_q
+    Z_q = model.Z_q
+    W_w = fs_m.W_weighted
+    iota = model.iota_free_mu
+    Q_R, Q_Z = length(R_q), length(Z_q)
+
+    n_bg = model.n_bg
+    T_bg = model.T_bg
+    exp_2g = convert(T, 2) * model.gamma
+    two = convert(T, 2)
+
+    m_load_q = Matrix{T}(undef, Q_R, Q_Z)
+    s_load_q = Matrix{T}(undef, Q_R, Q_Z)
+    dm_load_q = Matrix{T}(undef, Q_R, Q_Z)
+    ds_load_q = Matrix{T}(undef, Q_R, Q_Z)
+    nonneg_excess = true
+
+    for j in 1:Q_Z, i in 1:Q_R
+
+        r = R_q[i]
+        z = Z_q[j]
+        dn = zero(T)
+        dT = zero(T)
+        for (Rk, Zk, wk, Ank, ATk) in parsed
+            d2 = (r - Rk)^2 + (z - Zk)^2
+            g = exp(-d2 / (two * wk * wk))
+            dn += Ank * g
+            dT += ATk * g
+        end
+        n_val = n_bg + dn
+        T_val = T_bg + dT
+        if !(isfinite(n_val) && n_val > zero(T))
+            throw(ArgumentError(
+                "multi_blob_sno_mhd: density n(R, Z) must be strictly positive everywhere on the domain, got $n_val"))
+        end
+        if !(isfinite(T_val) && T_val > zero(T))
+            throw(ArgumentError(
+                "multi_blob_sno_mhd: temperature T(R, Z) must be strictly positive everywhere on the domain, got $T_val"))
+        end
+        p_val = n_val * T_val
+        dp = n_bg * dT + dn * T_bg + dn * dT
+        r2 = r * r
+        r2g = r^exp_2g
+        m_val = n_val * r2
+        s_val = p_val * r2g
+        dm_val = dn * r2
+        ds_val = dp * r2g
+        if !(isfinite(m_val) && isfinite(s_val) && isfinite(dm_val) && isfinite(ds_val))
+            throw(ArgumentError(
+                "multi_blob_sno_mhd: blob state overflows $T at (R, Z) = ($r, $z)"))
+        end
+        if dn < zero(T) || dp < zero(T)
+            nonneg_excess = false
+        end
+        w_ij = W_w[i, j]
+        m_load_q[i, j] = m_val * w_ij
+        s_load_q[i, j] = s_val * w_ij
+        dm_load_q[i, j] = dm_val * w_ij
+        ds_load_q[i, j] = ds_val * w_ij
+    end
+
+    if nonneg_excess
+        dm_rhs = fs_m.X0 * dm_load_q * fs_m.Y0T
+        ds_rhs = fs_m.X0 * ds_load_q * fs_m.Y0T
+        m_bg = fs_m.lift
+        s_bg = fs_s.lift
+        @inbounds for idx in eachindex(m_c, s_c, m_bg, s_bg, dm_rhs, ds_rhs, iota)
+            m_c[idx] = m_bg[idx] + dm_rhs[idx] / iota[idx]
+            s_c[idx] = s_bg[idx] + ds_rhs[idx] / iota[idx]
+        end
+    else
+        m_rhs = fs_m.X0 * m_load_q * fs_m.Y0T
+        s_rhs = fs_m.X0 * s_load_q * fs_m.Y0T
+        @inbounds for idx in eachindex(m_c, s_c, m_rhs, s_rhs, iota)
+            m_c[idx] = m_rhs[idx] / iota[idx]
+            s_c[idx] = s_rhs[idx] / iota[idx]
+        end
+    end
+    return nothing
+end
+
 @doc raw"""
     multi_blob_sno_mhd(model::SNOMHDPotential{T};
                        n_blobs = 3,
@@ -2848,17 +2960,19 @@ JOREK/BOUT++ multi-blob interchange benchmark.
 
 When `blobs === nothing`, deterministically samples `n_blobs` (an `Integer` in `1:10`)
 Gaussian blobs with `Random.MersenneTwister(seed)` inside the benchmark parameter ranges
-``R_k \in [9.6, 10.4]``, ``Z_k \in [-0.4, 0.4]``, ``w_k \in [0.02, 0.1]`` (bounded below
-within the range by grid resolution so the ``L^2(\Omega, \mu)`` projection keeps positive
-density and temperature on coarse meshes), ``A_{n,k} \in [1, 4]``, and
-``A_{T,k} \in [12, 72]``, scaled proportionally when the model domain differs from
-``[9.5, 10.5] \times [-0.5, 0.5]``. When `blobs` is supplied explicitly, validates and uses
-the caller's non-empty collection of 5-tuples `(R_k, Z_k, w_k, A_n_k, A_T_k)`.
+``R_k \in [9.6, 10.4]``, ``Z_k \in [-0.4, 0.4]``, ``w_k \in [0.02, 0.1]``,
+``A_{n,k} \in [1, 4]``, and ``A_{T,k} \in [12, 72]``, scaled proportionally when the model
+domain differs from ``[9.5, 10.5] \times [-0.5, 0.5]``. When `blobs` is supplied explicitly,
+validates and uses the caller's non-empty collection of 5-tuples `(R_k, Z_k, w_k, A_n_k, A_T_k)`.
 
-Projects ``(m, \sigma)`` in ``L^2(\Omega, \mu)``, pins boundary DOFs of ``m`` (when
-``D > 0``) and ``\sigma`` (when ``\chi > 0``) to `FieldSpace.lift`, initializes optional
-streamfunction amplitude `phi0`, and enforces the elliptic constraint via
-[`project_constraints!`](@ref).
+Keeps the consistent ``L^2(\Omega, \mu)`` background `FieldSpace.lift` ``(m_{\mathrm{bg}}, \sigma_{\mathrm{bg}})``
+and adds the positivity-preserving lumped-mass ``L^2(\Omega, \mu)`` excess projection
+``\Delta c_I = (\int_\Omega B_I \Delta f\,d\mu) / (\int_\Omega B_I\,d\mu) \ge 0`` whenever
+the excess ``(\Delta n, \Delta p)`` is non-negative (falling back to total lumped-mass
+``L^2(\Omega, \mu)`` projection if an explicit `blobs` input yields negative excess with
+``n, T > 0``). Pins boundary DOFs of ``m`` (when ``D > 0``) and ``\sigma`` (when
+``\chi > 0``) to `FieldSpace.lift`, initializes optional streamfunction amplitude `phi0`,
+and enforces the elliptic constraint via [`project_constraints!`](@ref).
 """
 function multi_blob_sno_mhd(
         model::SNOMHDPotential{T};
@@ -2884,32 +2998,7 @@ function multi_blob_sno_mhd(
         "multi_blob_sno_mhd: phi0 must be a finite Real representable in $T, got $(repr(phi0))"))
 
     parsed = if blobs === nothing
-        rng = Random.MersenneTwister(Int(seed))
-        L_R = Float64(model.R_max - model.R_min)
-        L_Z = Float64(model.Z_max - model.Z_min)
-        L_scale = max(L_R, L_Z)
-        bR_f, bZ_f = SimpleSplines.bases(SimpleSplines.basis(model.space.dynamical.m))
-        bpR = SimpleSplines.breakpoints(SimpleSplines.mesh(bR_f))
-        bpZ = SimpleSplines.breakpoints(SimpleSplines.mesh(bZ_f))
-        h_max = max(
-            Float64(maximum(diff(bpR))),
-            Float64(maximum(diff(bpZ)))
-        )
-        w_lo = clamp(1.6 * h_max, 0.02 * L_scale, 0.10 * L_scale)
-        w_hi = 0.10 * L_scale
-        R_min_f = Float64(model.R_min)
-        Z_min_f = Float64(model.Z_min)
-        nb = Int(n_blobs)
-        sampled = Vector{NTuple{5, T}}(undef, nb)
-        for k in 1:nb
-            Rk = convert(T, R_min_f + (0.1 + 0.8 * rand(rng, Float64)) * L_R)
-            Zk = convert(T, Z_min_f + (0.1 + 0.8 * rand(rng, Float64)) * L_Z)
-            wk = convert(T, w_lo + (w_hi - w_lo) * rand(rng, Float64))
-            Ank = convert(T, 1.0 + 3.0 * rand(rng, Float64))
-            ATk = convert(T, 12.0 + 60.0 * rand(rng, Float64))
-            sampled[k] = (Rk, Zk, wk, Ank, ATk)
-        end
-        sampled
+        _sample_sno_multi_blobs(model, Int(n_blobs), Int(seed))
     else
         p = _parse_sno_blobs(blobs, T; fn = "multi_blob_sno_mhd")
         isempty(p) && throw(ArgumentError(
@@ -2930,7 +3019,7 @@ function multi_blob_sno_mhd(
     z_c = field_view(u, lay, :zeta)
     p_c = field_view(u, lay, :phi)
 
-    _project_sno_blobs!(m_c, s_c, model, parsed)
+    _project_sno_blobs_positive!(m_c, s_c, model, parsed)
     _pin_m(model) && _pin_boundary!(m_c, model.space.dynamical.m.lift)
     _pin_sigma(model) && _pin_boundary!(s_c, model.space.dynamical.sigma.lift)
 
