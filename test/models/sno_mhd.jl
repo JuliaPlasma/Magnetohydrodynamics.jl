@@ -2147,3 +2147,28 @@ end
         @test norm(u_pc32 .- Float32.(u_umf)) <= 1.0f-4 * max(norm(Float32.(u_umf)), 1.0f0)
     end
 end
+
+@testset "SNOMHDPotential SNODissipation attachment and multi_blob_sno_mhd smoke check" begin
+    for T in (Float64, Float32)
+        mR, mZ = _make_sno_meshes(T, 16, 16; graded = false)
+        diss = SNODissipation(convert(T, 2e-4), convert(T, 5e-4), convert(T, 2e-4))
+        m = SNOMHDPotential(mR, mZ, 2; dissipation = diss)
+        @test m.dissipation === SNODissipation{T}(
+            convert(T, 2e-4), convert(T, 5e-4), convert(T, 2e-4))
+        u0 = multi_blob_sno_mhd(m; n_blobs = 3, seed = 42, phi0 = convert(T, 0.01))
+        @test eltype(u0) === T
+        iv0 = invariants(m, u0)
+        @test iv0.min_density > zero(T)
+        @test iv0.min_temperature > zero(T)
+        @test verify_structure(m, u0).passed
+
+        pc = SNOMHDPreconditioner(m)
+        ls = GeometricSolvers.GMRES(; maxiter = 100, restart = 50, flexible = true,
+            preconditioner = pc, forcing = GeometricSolvers.EisenstatWalkerChoice2())
+        cache = init_integrator(m, DiscreteGradient(), u0, convert(T, 0.005);
+            linsolve = ls, f_abstol = T === Float64 ? 1e-11 : 5.0f-6)
+        st = step!(cache)
+        @test st.code == GeometricSolvers.SUCCESS
+        @test norm(cache.u .- u0) > zero(T)
+    end
+end

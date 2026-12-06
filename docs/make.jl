@@ -20,7 +20,8 @@ makedocs(;
     pages = [
         "Home" => "index.md",
         "Manual" => [
-            "Reduced MHD" => "manual/rmhd.md"
+            "Reduced MHD" => "manual/rmhd.md",
+            "SNO-MHD" => "manual/sno_mhd.md"
         ],
         "Library" => [
             "API Reference" => "library/api.md"

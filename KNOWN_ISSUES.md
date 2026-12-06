@@ -263,7 +263,7 @@
 
 ### K25 · `invariants` on `SNOMHDPotential` and `SNOMHDClebsch` returns `min_temperature = NaN` on a zero state
 
-- **location:** `src/models/sno_mhd.jl:1869, 1875`
+- **location:** `src/models/sno_mhd.jl:1925, 1931`
 - **evidence:** Because shared `invariants(::_AbstractSNOMHDModel, u)` evaluates the un-clamped
   quadrature-grid temperature `tv = (sv / mv) * R_pow_2m2g_q[i]` without clamping `m` away from
   zero, calling `invariants(m, zeros(T, state_length(m)))` on `SNOMHDPotential` or
@@ -274,7 +274,7 @@
 
 ### K26 · `SNOMHDPotential`, `SNOMHDClebsch` cold constructors and `init_integrator(..., DiscreteGradient(), ...)` are not `@inferred`
 
-- **location:** `src/models/sno_mhd.jl:486, 503-515, 614, 633-645`, `src/integrators/discrete_gradient.jl:160-203`
+- **location:** `src/models/sno_mhd.jl:499, 521-536, 637, 656-668`, `src/integrators/discrete_gradient.jl:160-203`
 - **evidence:** `SNOMHDPotential(mR, mZ, p; bracket)`, `SNOMHDPotential(b_free; bracket)`,
   `SNOMHDClebsch(mR, mZ, p; bracket)`, and `SNOMHDClebsch(b_free; bracket)` branch on the
   runtime keyword `bracket::Symbol` between `CyclicBracket` and `RawBracket`, and
@@ -309,7 +309,7 @@
 
 ### K29 · `verify_structure` on `SNOMHDPotential` fails at `zeta .= floatmin(T)` due to IEEE 754 subnormal precision loss
 
-- **location:** `src/models/sno_mhd.jl:2000-2015`
+- **location:** `src/models/sno_mhd.jl:2056-2071`
 - **evidence:** When `zeta .= floatmin(T)` on `R ∈ [9.5, 10.5]` (`phi_max = 9.65e-313` in
   `Float64`, `5.10f-43` in `Float32`) or `R ∈ [0.05, 0.1]` (subnormal `b_max`),
   `project_constraints!` matches `floatmin(T) * (zeta = 1 solve)` to `0.0` relative error,
@@ -323,7 +323,7 @@
 
 ### K30 · Three extreme-parameter `SNOMHDPotential` and `SNOMHDPreconditioner` edge probes were not run in final review
 
-- **location:** `src/solvers/sno_preconditioner.jl:404-408, 456-473`, `src/models/sno_mhd.jl:1987-2225`
+- **location:** `src/solvers/sno_preconditioner.jl:548-552, 612-629`, `src/models/sno_mhd.jl:2043-2512`
 - **evidence:** Five-argument `refresh!` at `dt = floatmin(T) / 2`, `SNOMHDPreconditioner`
   on a tiny-`n_bg` model near `inv_sqrt_nR3` overflow/underflow, and `verify_structure` at
   `gamma = 1 + 1e-12` could not be executed in the second review pass after its REPL session
@@ -347,7 +347,7 @@
 
 ### K32 · `SNOMHDPotential` and `SNOMHDClebsch` compute `Int64` inputs into `Vector{BigFloat}` output using `Float64` scratch
 
-- **location:** `src/models/sno_mhd.jl:720-725, 735-737, 766-776`
+- **location:** `src/models/sno_mhd.jl:743-748, 758-760, 789-799`
 - **evidence:** `_sno_calc_eltype(Float64, Int64)` returns `float(Int64) === Float64`, so
   calling `residual!`, `jvp!`, `dg_residual!`, or `dg_jvp!` with `out::Vector{BigFloat}` and
   `u::Vector{Int64}` on a `Float64` `SNOMHDPotential` or `SNOMHDClebsch` passes
@@ -358,7 +358,7 @@
 
 ### K33 · `_eval_congruent_scaling!` overflows `inv(n_bg)` in `Float32` for subnormal `n_bg`
 
-- **location:** `src/solvers/sno_preconditioner.jl:45, 56`
+- **location:** `src/solvers/sno_preconditioner.jl:46, 57`
 - **evidence:** `_eval_congruent_scaling!` computes `inv_nbg = inv(n_bg)` and
   `((nv * inv_nbg)^neg_exp) * inv_sqrt_nR3`, overflowing `Float32` to `Inf32` for subnormal
   `n_bg < 1 / floatmax(Float32) ≈ 2.94f-39` even when `nv / n_bg` is `O(1)`. With
@@ -413,3 +413,78 @@
   `LUFactorization()` `DiscreteGradient()` check agrees to `1.34e-7` relative.
 - **kind:** missing test
 - **found:** 2026-12-06 (`SNOMHDPreconditioner(::SNOMHDClebsch)` FGMRES clause)
+
+### K38 · Dissipative `SNOMHDPotential` and `SNOMHDPreconditioner` cold constructors return a small `Union` under `@inferred`
+
+- **location:** `src/models/sno_mhd.jl:517-536`, `src/solvers/sno_preconditioner.jl:557-571`
+- **evidence:** Because `SNODissipation(0, 0, 0)` and active `SNODissipation(D, eta, chi)` share
+  the concrete type `SNODissipation{T}` while zero dissipation allocates no dissipation workspace
+  or viscous Schur data to reduce bit-for-bit to ideal `SNOMHDPotential` and
+  `SNOMHDPreconditioner`, `SNOMHDPotential(...; dissipation)` branches `diss_work` between
+  `Nothing` and `_SNODissipationWorkspace` and `SNOMHDPreconditioner(::SNOMHDPotential)`
+  branches `visc_data` between `Nothing` and `_SNOViscousSchurData`. Cold constructors therefore
+  return a small `Union` under `@inferred`, while all hot paths (`mass_apply!`, `residual!`,
+  `jvp!`, `dg_residual!`, `dg_jvp!`, `project_constraints!`, `invariants`, `refresh!`,
+  `apply_preconditioner!`, `multi_blob_sno_mhd`) infer concretely, pass `JET.report_opt`, and
+  allocate 0 bytes where specified.
+- **kind:** defect
+- **found:** 2026-12-06 (`SNODissipation` and viscous `SNOMHDPreconditioner` clauses; K26)
+
+### K39 · `_verify_sno_dissipative_jvp` fails `verify_structure` under extreme `gamma`, negative-excess, or tiny-`R` scaling with active `chi > 0`
+
+- **location:** `src/models/sno_mhd.jl:2227-2318`
+- **evidence:** Under `chi > 0`, `_verify_sno_dissipative_jvp` shrinks the finite-difference
+  step `h` by `r_target = min(0.25, eps(T)^(1/4))` so `m ± h * dm > 0`. At extreme
+  `gamma = 1 + 1e-6`, the equilibrium potential `V_hat ~ 1 / (gamma - 1)` reaches
+  `norm(V_hat) ≈ 7.48e6`, so floating-point roundoff in `bracket!(..., sigma, V_hat)` is
+  amplified by `1 / h` in `(r_plus - r_minus) / (2 * h)`, yielding `jvp_error = 4.24e-12`
+  (`Float64`, `6×5` uniform `p = 2` on `[9.5, 10.5] × [-0.5, 0.5]`, `D = chi = 2e-4`,
+  `eta = 5e-4`) and `passed === false` even though `jvp!` agrees with `ForwardDiff` to
+  `2.25e-16` (`1.01 * eps(Float64)`). The same finite-difference perturbation and tolerance
+  scaling also fails `verify_structure` on extreme negative-excess `Float64` states and on
+  tiny-`R` `Float32` domains (`R ∈ [1.0f-11, 2.0f-11]`) with active `chi > 0`.
+- **kind:** found late
+- **found:** 2026-12-06 (`SNODissipation` `verify_structure` clause)
+
+### K40 · `Documenter.HTML` build prints a non-fatal `size_threshold_warn` warning on `docs/src/library/api.md`
+
+- **location:** `docs/src/library/api.md`, `docs/make.jl:14-19`
+- **evidence:** The single-page API reference `docs/src/library/api.md` renders to `118.69 KiB`,
+  exceeding Documenter's default non-fatal `size_threshold_warn = 100.0 KiB` (below the
+  `200.0 KiB` hard limit). Splitting `library/api.md` into per-model pages or configuring
+  `size_threshold_warn` clears the warning.
+- **kind:** docs
+- **found:** 2026-12-06 (`SNO-MHD` documentation clause)
+
+### K41 · `_build_sno_dissipation_workspace` checks `inv_R_q`/`inv_R3_q` redundantly before the `M_R_r3`/`K_R_r3` guard
+
+- **location:** `src/models/sno_dissipation.jl:219-223`
+- **evidence:** The `inv_R_q`/`inv_R3_q` positivity and finiteness guard at
+  `src/models/sno_dissipation.jl:219-223` is redundant with the `M_R_r3`/`K_R_r3` guard at
+  `src/models/sno_dissipation.jl:251-256`: `R ∈ [1.0f-13, 2.0f-13]` trips both guards,
+  whereas `1.0f10 .. 2.0f10`, `1.0f-12 .. 2.0f-12`, `1.0e80 .. 2.0e80`, and
+  `1.0e-90 .. 2.0e-90` trip only the `M_R_r3`/`K_R_r3` guard, so deleting lines 219-223
+  still passes all `R^3` overflow and underflow tests.
+- **kind:** dead code
+- **found:** 2026-12-06 (`SNODissipation` domain-guard clause)
+
+### K42 · `_project_sno_blobs_positive!` allocates four load matrices unconditionally and inherits `FieldSpace.lift` ringing on extreme coarse high-degree aspect ratios
+
+- **location:** `src/models/sno_mhd.jl:2881-2945`
+- **evidence:** `_project_sno_blobs_positive!` allocates both `(m_load_q, s_load_q)` and
+  `(dm_load_q, ds_load_q)` unconditionally per call even when `nonneg_excess` remains `true`,
+  and on extreme wide-aspect-ratio coarse `p >= 3` grids (`6×6` `p = 3, 4`, `R = 0.01 .. 100.0`)
+  the consistent `L^2(Ω, μ)` background `FieldSpace.lift` `(m_bg, sigma_bg)` exhibits negative
+  ringing inherited from `SNOMHDPotential` background projection.
+- **kind:** found late
+- **found:** 2026-12-06 (`multi_blob_sno_mhd` positivity clause)
+
+### K43 · `_project_sno_blobs_positive!` and `_project_sno_blobs!` form `0 / 0 = NaN` at extreme `wk` and underflow `s_val` for subnormal `Float32` pressure
+
+- **location:** `src/models/sno_mhd.jl:2895, 2914`
+- **evidence:** Shared with `_project_sno_blobs!` (`src/models/sno_mhd.jl:2654, 2667`),
+  `exp(-d2 / (two * wk * wk))` forms `0 / 0 = NaN` at `wk = floatmin(T)` or `Rk = 1.0f20`,
+  `wk = 1.0f20` in `Float32`, and `s_val = p_val * r2g` underflows to `0.0f0` for subnormal
+  pressure (`n_bg = 1.0f-10`, `T_bg = 1.0f-28`).
+- **kind:** found late
+- **found:** 2026-12-06 (`multi_blob_sno_mhd` domain-positivity clause)
