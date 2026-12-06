@@ -218,10 +218,17 @@ end
     @test m_b.dissipation isa SNODissipation{Float32}
     @test m_b.diss_work !== nothing
 
-    # Extreme-R Float32 domain where R^3 operator overflows must throw anchored ArgumentError
-    @test_throws r"^ArgumentError: SNOMHDPotential: dissipative R\^3 operators overflow or underflow Float32" SNOMHDPotential(
-        UniformMesh(5, 1.0f10 .. 2.0f10), UniformMesh(5, -0.5f0 .. 0.5f0), 2;
-        dissipation = SNODissipation(1.0f-3, 1.0f-3, 1.0f-3))
+    # Extreme-R Float32 and Float64 domains where R^3 operators overflow or underflow must throw
+    for Rdom32 in (1.0f10 .. 2.0f10, 1.0f-12 .. 2.0f-12, 1.0f-13 .. 2.0f-13)
+        @test_throws r"^ArgumentError: SNOMHDPotential: dissipative R\^3 operators overflow or underflow Float32" SNOMHDPotential(
+            UniformMesh(5, Rdom32), UniformMesh(5, -0.5f0 .. 0.5f0), 2;
+            dissipation = SNODissipation(1.0f-3, 1.0f-3, 1.0f-3))
+    end
+    for Rdom64 in (1.0e80 .. 2.0e80, 1.0e-90 .. 2.0e-90)
+        @test_throws r"^ArgumentError: SNOMHDPotential: dissipative R\^3 operators overflow or underflow Float64" SNOMHDPotential(
+            UniformMesh(5, Rdom64), UniformMesh(5, -0.5 .. 0.5), 2;
+            dissipation = SNODissipation(1e-3, 1e-3, 1e-3))
+    end
 end
 
 @testset "Zero-dissipation SNODissipation(0, 0, 0) reduces bit-for-bit to ideal SNOMHDPotential" begin
@@ -1083,6 +1090,34 @@ end
             m_ideal; blobs = ())
         @test_throws r"^ArgumentError: multi_blob_sno_mhd: each blob must be a 5-tuple" multi_blob_sno_mhd(
             m_ideal; blobs = ((convert(T, 9.8), zero(T), convert(T, 0.1)),))
+
+        # Domain positivity guards (negative and exact-zero density and temperature) and overflow guard
+        @test_throws r"^ArgumentError: multi_blob_sno_mhd: density n\(R, Z\) must be strictly positive" multi_blob_sno_mhd(
+            m_ideal;
+            blobs = ((
+                convert(T, 9.85), zero(T), convert(T, 0.2), convert(T, -1.0), one(T)),))
+        @test_throws r"^ArgumentError: multi_blob_sno_mhd: density n\(R, Z\) must be strictly positive" multi_blob_sno_mhd(
+            m_ideal;
+            blobs = ((
+                m_ideal.R_q[1], m_ideal.Z_q[1], convert(T, 0.2), -m_ideal.n_bg, zero(T)),))
+        @test_throws r"^ArgumentError: multi_blob_sno_mhd: temperature T\(R, Z\) must be strictly positive" multi_blob_sno_mhd(
+            m_ideal;
+            blobs = ((
+                convert(T, 9.85), zero(T), convert(T, 0.2), zero(T), convert(T, -5.0)),))
+        @test_throws r"^ArgumentError: multi_blob_sno_mhd: temperature T\(R, Z\) must be strictly positive" multi_blob_sno_mhd(
+            m_ideal;
+            blobs = ((
+                m_ideal.R_q[1], m_ideal.Z_q[1], convert(T, 0.2), zero(T), -m_ideal.T_bg),))
+        ovf_blobs = ((
+            convert(T, 9.85), zero(T), convert(T, 0.5),
+            floatmax(T) / convert(T, 10), one(T)),)
+        if T === Float64
+            @test_throws r"^ArgumentError: multi_blob_sno_mhd: blob state overflows Float64" multi_blob_sno_mhd(
+                m_ideal; blobs = ovf_blobs)
+        else
+            @test_throws r"^ArgumentError: multi_blob_sno_mhd: blob state overflows Float32" multi_blob_sno_mhd(
+                m_ideal; blobs = ovf_blobs)
+        end
     end
 end
 
