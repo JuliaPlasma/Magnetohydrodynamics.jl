@@ -21,6 +21,23 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### New Features
 
+- **Comprehensive documentation, mathematical derivations, modular API reference, and updated
+  `README.md`.** Expanded `docs/src/` into a full multi-section `Documenter` manual covering
+  all three model families (`ReducedMHD`, `IdealMHD`, `InertialMHD`, `SNOMHDPotential`,
+  `SNOMHDClebsch`): five mathematical formulation and derivation pages under `docs/src/theory/`
+  (B-spline field spaces, matrix-free cyclic bracket antisymmetry proof, primal 2D de Rham
+  complex, formal-Lagrangian RMHD and double-bracket dissipation, primitive differential-form
+  Ideal and Inertial MHD, axisymmetric toroidal SNO-MHD with polarized `DiscreteGradient`
+  exact energy conservation proof and viscous Schur preconditioning, and symplectic/JFNK
+  integrators and preconditioners), five runnable user-manual pages under `docs/src/manual/`
+  (`getting_started.md`, `rmhd.md`, `incompressible_mhd.md`, `sno_mhd.md`,
+  `benchmarks_io_plotting.md`), four modular API reference pages under `docs/src/library/`
+  (`fields.md`, `models.md`, `integrators_solvers.md`, `benchmarks_io.md`, replacing the
+  single-page `library/api.md` so every rendered HTML page stays below Documenter's `100 KiB`
+  `size_threshold_warn` limit; closing `K40`), and a verified bibliography in
+  `docs/src/references.md`. Updated `README.md` with Dev docs, CI, Documentation, Coverage,
+  and License badges plus full capability summaries, model taxonomy table, quickstart, and
+  all five verification scripts (closing `K16`, `K23`, `K27`).
 - **Axisymmetric SNO-MHD dissipation, wall-Dirichlet pinning, viscous Schur preconditioning,
   multi-blob benchmark, verification script, and SNO-MHD manual (`SNODissipation`,
   `SNOMHDPreconditioner`, `multi_blob_sno_mhd`, `scripts/verify_sno_mhd.jl`, and
