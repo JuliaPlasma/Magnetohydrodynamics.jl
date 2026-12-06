@@ -46,7 +46,7 @@ vectors from ``(\phi, \psi)`` callables (computing ``\omega = -\Delta\phi``,
 | [`current_sheet_ideal_mhd`](@ref) | [`IdealMHD`](@ref) | ``[0, 2]^2`` | Double current sheet (`:smooth` or `:sharp`) |
 | [`reconnection_inertial_mhd`](@ref) | [`InertialMHD`](@ref) | ``[-\pi, \pi]^2`` | Collisionless tearing-mode current sheet with exact consistent ``\bar{B}`` |
 
-### Axisymmetric SNO-MHD Benchmarks
+### Axisymmetric Toroidal Dissipative MHD Benchmarks
 
 | Constructor | Target Model | Canonical Domain | Description |
 |:--|:--|:--|:--|
@@ -116,10 +116,12 @@ fig_inv = plot_invariants(ckpt; relative = true)
 Calling a plotting function before loading `CairoMakie` throws a descriptive error instructing
 you to run `using CairoMakie`.
 
-## Verification and Benchmark Scripts
+## Verification, Benchmark, and Model Example Scripts
 
-Five reproducible physics verification and solver scaling drivers live in `scripts/` with
-their own `scripts/Project.toml`:
+Reproducible physics verification, solver scaling, and model example drivers live in `scripts/`
+with their own `scripts/Project.toml`.
+
+### Verification and Scaling Drivers
 
 - `scripts/verify_alfven_dispersion.jl`: verifies linear Alfvén-wave phase speed
   convergence across B-spline degrees ``p \in \{1, 2, 3, 4\}`` (comparing semi-discrete
@@ -139,12 +141,47 @@ their own `scripts/Project.toml`:
   dissipative multi-blob evolution with [`SNOMHDPreconditioner`](@ref) and positivity
   diagnostics.
 
+### Model Example Drivers
+
+Five model-organized example drivers (sharing CLI parsing, precomputed B-spline samplers,
+HDF5/CSV archiving, and `CairoMakie` plotting/animation helpers in `scripts/examples_common.jl`)
+collect all 20 benchmark runs by model family:
+
+- `scripts/reduced_mhd_examples.jl`: runs all eight [`ReducedMHD`](@ref) examples
+  (`lamb_dipole`, `gaussian_vortex`, `vortex_sheet`, `orszag_tang`, `current_sheet`,
+  `collisionless_reconnection`, `island_coalescence`, and `double_bracket` with
+  [`DoubleBracketDissipation`](@ref)) and writes `reduced_mhd_summary.md`.
+- `scripts/ideal_mhd_examples.jl`: runs all six [`IdealMHD`](@ref) examples (`alfven_wave`,
+  `orszag_tang`, `loop_cone`, `loop_smooth`, `current_sheet_sharp`, `current_sheet_smooth`)
+  and writes `ideal_mhd_summary.md`.
+- `scripts/inertial_mhd_examples.jl`: runs both [`InertialMHD`](@ref) examples
+  (`current_sheet_ideal`, `magnetic_reconnection`) and writes `inertial_mhd_summary.md`.
+- `scripts/dissipative_mhd_examples.jl`: runs all four axisymmetric toroidal dissipative MHD
+  examples using [`SNOMHDPotential`](@ref), [`SNOMHDClebsch`](@ref), [`SNODissipation`](@ref),
+  and [`DiscreteGradient`](@ref) (`ideal_single_blob`, `clebsch_vs_potential`,
+  `dissipative_single_blob`, `dissipative_multi_blob`) and writes `dissipative_mhd_summary.md`.
+- `scripts/run_all_examples.jl`: master runner dispatching across
+  `("reduced_mhd", "ideal_mhd", "inertial_mhd", "dissipative_mhd")`, writing per-model outputs to
+  `<runs-dir>/<model>/` and `<results-dir>/<model>/` plus a consolidated
+  `<results-dir>/all_examples_summary.md`.
+
 Every script accepts `--runs-dir` and `--results-dir` (in either `--flag value` or
 `--flag=value` form, defaulting to `runs/` and `results/` in the current working directory),
 writing numerical artifacts (`.csv`, `.h5`) under `--runs-dir` and rendered `CairoMakie`
-figures and markdown reports under `--results-dir`:
+figures, MP4 animations, and markdown reports under `--results-dir`. The individual model
+drivers additionally accept `--example`, `--animate`/`--no-animate`, `--high-resolution`,
+`--fps`, `--frame-stride`, `--plot-grid`, `--nx`, `--ny`, `--degree`, `--dt`, and `--nt`;
+`scripts/run_all_examples.jl` accepts `--models all|<comma-list>`, `--runs-dir`,
+`--results-dir`, `--animate`/`--no-animate`, `--high-resolution`, `--fps`, and `--nt`:
 
 ```sh
 julia --startup-file=no --project=scripts scripts/verify_reconnection_growth.jl \
     --runs-dir=runs --results-dir=results
+
+julia --startup-file=no --project=scripts scripts/reduced_mhd_examples.jl \
+    --example=collisionless_reconnection --no-animate \
+    --runs-dir=runs/reduced_mhd --results-dir=results/reduced_mhd
+
+julia --startup-file=no --project=scripts scripts/run_all_examples.jl \
+    --models=reduced_mhd,ideal_mhd --runs-dir=runs --results-dir=results
 ```

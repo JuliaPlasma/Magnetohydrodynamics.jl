@@ -48,7 +48,7 @@ fast 2D tensor-product elliptic solvers from
   zero nested linear solves in `residual!`, weak magnetic potential reconstruction
   `reconstruct_potential`, and block-diagonal/block-triangular `IdealMHDPreconditioner` and
   `InertialMHDPreconditioner`.
-- **Axisymmetric Toroidal SNO-MHD:** `SNOMHDPotential` and canonical `SNOMHDClebsch` on
+- **Axisymmetric Toroidal Dissipative MHD:** `SNOMHDPotential` and canonical `SNOMHDClebsch` on
   `Free()`/`Dirichlet()` spaces with geometric measure $d\mu = dR\,dZ / R$, weak momentum-map
   projection `momentum_map`, composable axisymmetric `SNODissipation(D, eta, chi)` with
   wall-Dirichlet pinning, momentum correction, and symmetric positive-semidefinite 4th-order
@@ -69,7 +69,7 @@ fast 2D tensor-product elliptic solvers from
   `loop_advection`), four primitive Ideal MHD benchmarks (`alfven_wave_ideal_mhd`,
   `orszag_tang_ideal_mhd`, `loop_advection_ideal_mhd`, `current_sheet_ideal_mhd`), the
   primitive Inertial MHD reconnection benchmark (`reconnection_inertial_mhd`), the axisymmetric
-  SNO-MHD single- and multi-blob benchmarks (`blob_sno_mhd`, `multi_blob_sno_mhd`),
+  toroidal dissipative MHD single- and multi-blob benchmarks (`blob_sno_mhd`, `multi_blob_sno_mhd`),
   self-contained `RMHDCheckpoint` HDF5 serialization (`h5save` / `h5load`), and weak-dependency
   `CairoMakie` plotting (`plot_fields`, `plot_invariants`, `plot_reconnection_growth`).
 
@@ -104,7 +104,7 @@ The full [documentation](https://JuliaPlasma.github.io/Magnetohydrodynamics.jl/d
   `SNOMHDClebsch`, polarized discrete-gradient energy conservation, dissipation operators, and
   physics-based preconditioning.
 - **User Manual:** runnable tutorials for getting started, Reduced MHD, Ideal and Inertial MHD,
-  Axisymmetric SNO-MHD, benchmarks, HDF5 checkpoint/restart I/O, and `CairoMakie` plotting.
+  Dissipative MHD, benchmarks, HDF5 checkpoint/restart I/O, and `CairoMakie` plotting.
 - **Library Reference & Bibliography:** modular API reference pages for every exported type and
   function, plus verified literature references.
 
@@ -114,10 +114,12 @@ Build the manual locally from the repository root:
 julia --startup-file=no --project=docs docs/make.jl
 ```
 
-## Verification and Benchmark Scripts
+## Verification, Benchmark, and Model Example Scripts
 
-Reproducible physics verification and solver scaling drivers live in `scripts/` with their own
-`scripts/Project.toml`:
+Reproducible physics verification, solver scaling, and model example drivers live in `scripts/`
+with their own `scripts/Project.toml`:
+
+### Verification and Scaling Drivers
 
 - `scripts/verify_alfven_dispersion.jl`: linear Alfvén-wave phase speed convergence across
   $p \in \{1, 2, 3, 4\}$ and dynamic 2D periodic `ReducedMHD` conservation.
@@ -131,13 +133,39 @@ Reproducible physics verification and solver scaling drivers live in `scripts/` 
   `SNOMHDClebsch` momentum-map equivalence, and dissipative multi-blob evolution with
   `SNOMHDPreconditioner` and positivity diagnostics.
 
+### Model Example Drivers
+
+Five model-organized example drivers (sharing `scripts/examples_common.jl`) archive CSV/HDF5
+diagnostics under `--runs-dir` and render snapshot PNGs, invariant plots, MP4 animations, and
+markdown summaries under `--results-dir`:
+
+- `scripts/reduced_mhd_examples.jl`: eight `ReducedMHD` runs (`lamb_dipole`, `gaussian_vortex`,
+  `vortex_sheet`, `orszag_tang`, `current_sheet`, `collisionless_reconnection`,
+  `island_coalescence`, `double_bracket`).
+- `scripts/ideal_mhd_examples.jl`: six `IdealMHD` runs (`alfven_wave`, `orszag_tang`,
+  `loop_cone`, `loop_smooth`, `current_sheet_sharp`, `current_sheet_smooth`).
+- `scripts/inertial_mhd_examples.jl`: two `InertialMHD` runs (`current_sheet_ideal`,
+  `magnetic_reconnection`).
+- `scripts/dissipative_mhd_examples.jl`: four axisymmetric toroidal dissipative MHD runs using
+  `SNOMHDPotential`, `SNOMHDClebsch`, and `SNODissipation` (`ideal_single_blob`,
+  `clebsch_vs_potential`, `dissipative_single_blob`, `dissipative_multi_blob`).
+- `scripts/run_all_examples.jl`: master runner across `reduced_mhd`, `ideal_mhd`,
+  `inertial_mhd`, and `dissipative_mhd` (accepting `--models all|<comma-list>`, `--runs-dir`,
+  `--results-dir`, `--animate`/`--no-animate`, `--high-resolution`, `--fps`, and `--nt`).
+
 Each script accepts `--runs-dir` and `--results-dir` (either `--flag value` or `--flag=value`)
-so numerical data goes under `--runs-dir` and rendered figures and markdown reports go under
-`--results-dir`:
+so numerical data goes under `--runs-dir` and rendered figures, animations, and markdown
+reports go under `--results-dir`:
 
 ```sh
 julia --startup-file=no --project=scripts scripts/verify_alfven_dispersion.jl \
     --runs-dir=runs --results-dir=results
+
+julia --startup-file=no --project=scripts scripts/reduced_mhd_examples.jl \
+    --example=orszag_tang --runs-dir=runs/reduced_mhd --results-dir=results/reduced_mhd
+
+julia --startup-file=no --project=scripts scripts/run_all_examples.jl \
+    --models=all --runs-dir=runs --results-dir=results
 ```
 
 ## Development

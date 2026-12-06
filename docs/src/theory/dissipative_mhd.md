@@ -2,7 +2,7 @@
 CurrentModule = Magnetohydrodynamics
 ```
 
-# [Axisymmetric Toroidal SNO-MHD](@id theory-sno-mhd)
+# [Dissipative MHD](@id theory-dissipative-mhd)
 
 [`SNOMHDPotential`](@ref), [`SNOMHDClebsch`](@ref), [`SNODissipation`](@ref), and
 [`SNOMHDPreconditioner`](@ref) implement structure-preserving B-spline Galerkin
@@ -172,15 +172,15 @@ which converges at rate ``O(h^{p+1})`` to ``-\hat{\zeta}`` of [`SNOMHDPotential`
 
 ## Polarized Discrete-Gradient Exact Energy Conservation
 
-Unlike [`ReducedMHD`](@ref), [`IdealMHD`](@ref), and [`InertialMHD`](@ref), the SNO-MHD
-kinetic energy
+Unlike [`ReducedMHD`](@ref), [`IdealMHD`](@ref), and [`InertialMHD`](@ref), the axisymmetric
+toroidal dissipative MHD kinetic energy
 
 ```math
 K(m, \Phi) = \frac{1}{2}\,\Phi^\top \mathbb{S}_m \Phi
 ```
 
 is **cubic** in ``(m, \Phi)``. Consequently, [`ImplicitMidpoint`](@ref) conserves mass and
-quadratic Casimirs exactly on SNO-MHD, while its energy error is ``O(\Delta t^2)``.
+quadratic Casimirs exactly on this model, while its energy error is ``O(\Delta t^2)``.
 
 To achieve exact discrete conservation of total energy ``H = K + U`` (Gonzalez 1996;
 McLachlan, Quispel, and Robidoux 1999), [`DiscreteGradient`](@ref) replaces the midpoint
