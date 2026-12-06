@@ -11,6 +11,8 @@ AbstractFieldModel
 AbstractDissipation
 DoubleBracketDissipation
 SNODissipation
+AbstractMetriplecticDissipation
+CompositeDissipation
 ```
 
 ## Spatial Field Models
@@ -21,6 +23,7 @@ IdealMHD
 InertialMHD
 SNOMHDPotential
 SNOMHDClebsch
+MetriplecticMHDPotential
 ```
 
 ## Model Contract and Diagnostics
@@ -34,10 +37,16 @@ mass_apply!
 residual!
 jvp!
 project_constraints!
+time_reversal!
+time_reversal
+logmean
+dg_internal_energy
 reconstruct_potential
 momentum_map
 invariants
 verify_structure
+blob_metriplectic_mhd
+multi_blob_metriplectic_mhd
 ```
 
 ## Index

@@ -1,6 +1,7 @@
 using SafeTestsets
 
-const GROUPS = isempty(ARGS) ? ["core", "quality", "rmhd", "slow", "integrators"] : ARGS
+const GROUPS = isempty(ARGS) ?
+               ["core", "quality", "rmhd", "slow", "integrators", "metriplectic"] : ARGS
 
 if "core" in GROUPS
     @safetestset "FieldSpace and MultiFieldSpace" include("fields/field_space.jl")
@@ -33,6 +34,10 @@ if "integrators" in GROUPS
     @safetestset "Integrator Convergence" include("integrators/convergence.jl")
     @safetestset "DiscreteGradient" include("integrators/discrete_gradient.jl")
     @safetestset "ChaconPreconditioner" include("solvers/chacon_preconditioner.jl")
+end
+
+if "metriplectic" in GROUPS
+    @safetestset "MetriplecticMHDPotential" include("models/metriplectic_mhd.jl")
 end
 
 if "doctests" in GROUPS

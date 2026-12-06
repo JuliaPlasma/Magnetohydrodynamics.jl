@@ -21,6 +21,23 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### New Features
 
+- **Metriplectic reduced MHD foundation (`MetriplecticMHDPotential`,
+  `AbstractMetriplecticDissipation`, `CompositeDissipation`, `MetriplecticMHDPreconditioner`,
+  `time_reversal`, `time_reversal!`, `logmean`, `dg_internal_energy`,
+  `blob_metriplectic_mhd`, and `multi_blob_metriplectic_mhd`).** Added ideal polytropic gas
+  thermodynamics primitives, smooth precision-safe logarithmic mean `logmean(a, b)`, and
+  symmetric two-variable coordinate-increment (Itoh–Abe) discrete gradient
+  `dg_internal_energy(m1, st1, m2, st2, V, gamma)` with exact analytic partial derivatives.
+  Added `MetriplecticMHDPotential` in entropy variables $(m, \tilde{s}, \varpi, \Phi)$ on
+  `Free()`/`Dirichlet()` B-spline spaces with measure $d\mu = dR\,dZ / R$, where both total
+  mass $M_h$ and physical entropy $S_h$ are exact linear functionals, supporting
+  `wall_bc = :isolated` (default) and `:dirichlet`, exact polarized `DiscreteGradient()` hooks
+  (`dg_residual!`, `dg_jvp!`), Onsager–Casimir $\mathcal{T}$-parity hooks (`time_reversal!`,
+  `time_reversal`), composable `AbstractMetriplecticDissipation` / `CompositeDissipation`
+  dispatch seams, zero-allocation hot paths in `Float64` and `Float32`, overflow-safe
+  congruent density-scaled `MetriplecticMHDPreconditioner`, and single/multi-blob initial
+  condition constructors `blob_metriplectic_mhd` and `multi_blob_metriplectic_mhd`. Added the
+  `"metriplectic"` test group in `test/runtests.jl` and `test/ci-groups.toml`.
 - **Model-organized example drivers and master runner (`scripts/`).** Added shared CLI,
   B-spline field sampling, HDF5/CSV archiving, and `CairoMakie` snapshot/invariant/MP4
   animation utilities (`scripts/examples_common.jl`) together with five runnable model example

@@ -226,6 +226,44 @@ elliptic constraint manifold of `model` in place, and return `u`.
 """
 function project_constraints! end
 
+"""
+    time_reversal!(out::AbstractVector, model::AbstractFieldModel, u::AbstractVector)
+
+Apply the Onsager–Casimir time-reversal involution ``\\mathcal{T}`` of `model` to flat state
+vector `u`, writing the reversed state into `out` and returning `out`.
+"""
+function time_reversal! end
+
+@inline function _int_fits_float_type(::Type{I}, ::Type{F}) where {
+        I <: Integer, F <: AbstractFloat}
+    I === Bool && return false
+    isbitstype(I) || return false
+    bits = sizeof(I) * 8 - (I <: Signed ? 1 : 0)
+    return bits <= precision(F)
+end
+
+"""
+    time_reversal(model::AbstractFieldModel, u::AbstractVector) -> Vector
+
+Return a fresh flat state vector equal to the Onsager–Casimir time-reversal involution
+``\\mathcal{T}(u)`` of `model`, delegating to [`time_reversal!`](@ref).
+"""
+function time_reversal(model::AbstractFieldModel, u::AbstractVector)
+    Base.has_offset_axes(u) && _throw_dg_offset("time_reversal", "u")
+    n = state_length(model)
+    length(u) == n || _throw_dg_length("time_reversal", "u", length(u), n)
+    V = eltype(u)
+    (!(V <: Real) || V === Bool) && _throw_dg_eltype("time_reversal", "u", V)
+    T = eltype(model)
+    if V <: Integer && T <: AbstractFloat && !_int_fits_float_type(V, T)
+        throw(ArgumentError(
+            "time_reversal: u element type $V cannot be represented in $T without narrowing"))
+    end
+    R = promote_type(T, V)
+    out = Vector{R}(undef, n)
+    return time_reversal!(out, model, u)
+end
+
 # Deterministic SplitMix64 fill for reproducible structure checks without external RNG deps.
 function _det_fill!(A::AbstractArray{T}, seed::UInt64) where {T}
     s = seed
