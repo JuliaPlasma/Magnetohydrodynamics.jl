@@ -261,29 +261,31 @@
 - **kind:** found late
 - **found:** 2026-12-05 (`reconnection_inertial_mhd` clause)
 
-### K25 · `invariants` on `SNOMHDPotential` returns `min_temperature = NaN` on a zero state
+### K25 · `invariants` on `SNOMHDPotential` and `SNOMHDClebsch` returns `min_temperature = NaN` on a zero state
 
-- **location:** `src/models/sno_mhd.jl:1240, 1246`
-- **evidence:** Because `invariants(model, u)` evaluates the un-clamped quadrature-grid
-  temperature `tv = (sv / mv) * R_pow_2m2g_q[i]` without clamping `m` away from zero,
-  calling `invariants(m, zeros(T, state_length(m)))` computes `0 / 0 = NaN` and returns
-  `min_temperature = NaN` in `Float64` and `Float32`.
+- **location:** `src/models/sno_mhd.jl:1869, 1875`
+- **evidence:** Because shared `invariants(::_AbstractSNOMHDModel, u)` evaluates the un-clamped
+  quadrature-grid temperature `tv = (sv / mv) * R_pow_2m2g_q[i]` without clamping `m` away from
+  zero, calling `invariants(m, zeros(T, state_length(m)))` on `SNOMHDPotential` or
+  `SNOMHDClebsch` computes `0 / 0 = NaN` and returns `min_temperature = NaN` in `Float64` and
+  `Float32`.
 - **kind:** found late
-- **found:** 2026-12-05 (`SNOMHDPotential` `invariants` clause)
+- **found:** 2026-12-05 (`SNOMHDPotential` and `SNOMHDClebsch` `invariants` clauses)
 
-### K26 · `SNOMHDPotential` cold constructors and `init_integrator(..., DiscreteGradient(), ...)` are not `@inferred`
+### K26 · `SNOMHDPotential`, `SNOMHDClebsch` cold constructors and `init_integrator(..., DiscreteGradient(), ...)` are not `@inferred`
 
-- **location:** `src/models/sno_mhd.jl:307, 473-485`, `src/integrators/discrete_gradient.jl:160-203`
-- **evidence:** `SNOMHDPotential(mR, mZ, p; bracket)` and `SNOMHDPotential(b_free; bracket)`
-  branch on the runtime keyword `bracket::Symbol` between `CyclicBracket` and `RawBracket`,
-  and `init_integrator(m, DiscreteGradient(), u0, dt)` branches on runtime `linsolve` and
+- **location:** `src/models/sno_mhd.jl:486, 503-515, 614, 633-645`, `src/integrators/discrete_gradient.jl:160-203`
+- **evidence:** `SNOMHDPotential(mR, mZ, p; bracket)`, `SNOMHDPotential(b_free; bracket)`,
+  `SNOMHDClebsch(mR, mZ, p; bracket)`, and `SNOMHDClebsch(b_free; bracket)` branch on the
+  runtime keyword `bracket::Symbol` between `CyclicBracket` and `RawBracket`, and
+  `init_integrator(m, DiscreteGradient(), u0, dt)` branches on runtime `linsolve` and
   `_uses_default_dg_hooks`. Cold constructors therefore return a small `Union` under
   `@inferred`, while all hot paths (`mass_apply!`, `residual!`, `jvp!`, `dg_residual!`,
-  `dg_jvp!`, `project_constraints!`, `invariants`, `refresh!`, `apply_preconditioner!`,
-  `step!`, `integrate!`, `reset!`, `blob_sno_mhd`) infer concretely, pass `JET.report_opt`,
-  and allocate 0 bytes where specified.
+  `dg_jvp!`, `project_constraints!`, `momentum_map`, `invariants`, `refresh!`,
+  `apply_preconditioner!`, `step!`, `integrate!`, `reset!`, `blob_sno_mhd`) infer concretely,
+  pass `JET.report_opt`, and allocate 0 bytes where specified.
 - **kind:** defect
-- **found:** 2026-12-05 (`SNOMHDPotential` and `DiscreteGradient` clauses)
+- **found:** 2026-12-05 (`SNOMHDPotential`, `SNOMHDClebsch`, and `DiscreteGradient` clauses)
 
 ### K27 · `README.md` omits `SNOMHDPotential`, `DiscreteGradient`, `SNOMHDPreconditioner`, and `blob_sno_mhd`
 
@@ -307,7 +309,7 @@
 
 ### K29 · `verify_structure` on `SNOMHDPotential` fails at `zeta .= floatmin(T)` due to IEEE 754 subnormal precision loss
 
-- **location:** `src/models/sno_mhd.jl:1360-1375`
+- **location:** `src/models/sno_mhd.jl:2000-2015`
 - **evidence:** When `zeta .= floatmin(T)` on `R ∈ [9.5, 10.5]` (`phi_max = 9.65e-313` in
   `Float64`, `5.10f-43` in `Float32`) or `R ∈ [0.05, 0.1]` (subnormal `b_max`),
   `project_constraints!` matches `floatmin(T) * (zeta = 1 solve)` to `0.0` relative error,
@@ -321,7 +323,7 @@
 
 ### K30 · Three extreme-parameter `SNOMHDPotential` and `SNOMHDPreconditioner` edge probes were not run in final review
 
-- **location:** `src/solvers/sno_preconditioner.jl:346-350, 398-415`, `src/models/sno_mhd.jl:1317-1510`
+- **location:** `src/solvers/sno_preconditioner.jl:404-408, 456-473`, `src/models/sno_mhd.jl:1987-2225`
 - **evidence:** Five-argument `refresh!` at `dt = floatmin(T) / 2`, `SNOMHDPreconditioner`
   on a tiny-`n_bg` model near `inv_sqrt_nR3` overflow/underflow, and `verify_structure` at
   `gamma = 1 + 1e-12` could not be executed in the second review pass after its REPL session
@@ -332,7 +334,7 @@
 
 ### K31 · `Int32` widening test for `residual!` on `Float32` `SNOMHDPotential` uses a `Float32`-exact input
 
-- **location:** `test/models/sno_mhd.jl:277-285`
+- **location:** `test/models/sno_mhd.jl:279-287`
 - **evidence:** `u_i32 = fill(Int32(10^9), n)` is exactly representable in `Float32`
   (`10^9 = 5^9 * 2^9`, 21 mantissa bits), whereas `v_i32 = Int32[Int32(10^8 + i) for i in 1:n]`
   requires more than 24 bits. The `residual!` assertion therefore checks `Float64` versus
@@ -343,13 +345,71 @@
 - **kind:** missing test
 - **found:** 2026-12-05 (`SNOMHDPotential` vector and precision guards clause)
 
-### K32 · `SNOMHDPotential` computes `Int64` inputs into `Vector{BigFloat}` output using `Float64` scratch
+### K32 · `SNOMHDPotential` and `SNOMHDClebsch` compute `Int64` inputs into `Vector{BigFloat}` output using `Float64` scratch
 
-- **location:** `src/models/sno_mhd.jl:559-564, 574-576, 602-611`
+- **location:** `src/models/sno_mhd.jl:720-725, 735-737, 766-776`
 - **evidence:** `_sno_calc_eltype(Float64, Int64)` returns `float(Int64) === Float64`, so
   calling `residual!`, `jvp!`, `dg_residual!`, or `dg_jvp!` with `out::Vector{BigFloat}` and
-  `u::Vector{Int64}` on a `Float64` `SNOMHDPotential` passes `_check_sno_out`
-  (`precision(BigFloat) = 256 >= 63`) while allocating a `Float64` workspace and computing
-  intermediate products in `Float64` rather than `BigFloat`.
+  `u::Vector{Int64}` on a `Float64` `SNOMHDPotential` or `SNOMHDClebsch` passes
+  `_check_sno_out` (`precision(BigFloat) = 256 >= 63`) while allocating a `Float64` workspace
+  and computing intermediate products in `Float64` rather than `BigFloat`.
 - **kind:** found late
-- **found:** 2026-12-05 (`SNOMHDPotential` vector and precision guards clause)
+- **found:** 2026-12-05 (`SNOMHDPotential` and `SNOMHDClebsch` vector and precision guards clauses)
+
+### K33 · `_eval_congruent_scaling!` overflows `inv(n_bg)` in `Float32` for subnormal `n_bg`
+
+- **location:** `src/solvers/sno_preconditioner.jl:45, 56`
+- **evidence:** `_eval_congruent_scaling!` computes `inv_nbg = inv(n_bg)` and
+  `((nv * inv_nbg)^neg_exp) * inv_sqrt_nR3`, overflowing `Float32` to `Inf32` for subnormal
+  `n_bg < 1 / floatmax(Float32) ≈ 2.94f-39` even when `nv / n_bg` is `O(1)`. With
+  `n_bg = 1.0f-39` and `T_bg = 1.0f12`, `project_constraints!` throws
+  `ArgumentError: project_constraints!: congruent density scaling overflowed or underflowed in Float32 for n = 1.216375e-39`,
+  whereas `n_bg = 1.0f-38` passes with `all(isfinite, z)`. Dividing `nv / n_bg` directly avoids
+  the `inv(n_bg)` overflow.
+- **kind:** found late
+- **found:** 2026-12-06 (`SNOMHDClebsch` and `SNOMHDPreconditioner` clauses)
+
+### K34 · `MagnetohydrodynamicsCairoMakieExt` imports five non-public helpers, failing `ExplicitImports` when loaded first
+
+- **location:** `ext/MagnetohydrodynamicsCairoMakieExt.jl:32, 54-55, 67, 173`, `test/quality/explicit_imports.jl:14`
+- **evidence:** `MagnetohydrodynamicsCairoMakieExt` accesses five non-public helpers
+  (`_PLOT_FIELD_NAMES`, `_extract_rmhd_fields`, `_scalar_space`, `_sample_field_grid`,
+  `_reconnection_growth_rate`) from `Magnetohydrodynamics`. Running `test/plots.jl` before
+  `test/quality/explicit_imports.jl` in the same Julia process fails `ExplicitImports` on both
+  `origin/main` (`4d28ab6`: `75 passed, 1 errored`) and the branch (`5639 passed, 1 errored`),
+  whereas `test/quality/explicit_imports.jl` passes when run before `test/plots.jl` (as in the
+  `quality` CI group).
+- **kind:** defect
+- **found:** 2026-12-06 (`Quality suite` clause)
+
+### K35 · `bracket_jvp!` promotes `Int32` inputs against `Float32` brackets to `Float32`, rounding large integers
+
+- **location:** `src/fields/bracket.jl:457`
+- **evidence:** `bracket_jvp!` computes `R = promote_type(T, eltype(a), eltype(b), eltype(δa), eltype(δb))`,
+  which evaluates to `Float32` when `T === Float32` and an input matrix has element type `Int32`.
+  Passing non-`Float32`-representable `Int32` matrices (`Int32(10^9 + i % 7)`) to `bracket_jvp!`
+  on a `Float32` `CyclicBracket` into a `Float64` output rounds the inputs to `Float32`
+  internally (`rel_err = 2.64e7`).
+- **kind:** defect
+- **found:** 2026-12-06 (`SNOMHDClebsch` vector and precision guards clause)
+
+### K36 · `SNOMHDClebsch` `ForwardDiff` JVP tests check `<= 16 * eps(T)` instead of `8 * eps(T)`
+
+- **location:** `test/models/sno_mhd.jl:1346, 1352`
+- **evidence:** Matching the `SNOMHDClebsch` Scenario 1 clause bound,
+  `test/models/sno_mhd.jl:1346, 1352` asserts `norm(Jv .- Jv_ad) <= 16 * eps(T) * max(norm(Jv_ad), one(T))`
+  and the same for `dg_jvp!` rather than `8 * eps(real(T))`. Independent `ForwardDiff` probes
+  across `Float64` and `Float32` on uniform and graded meshes measure relative errors between
+  `0.833 * eps(T)` and `1.494 * eps(T)` (`<= 8 * eps(T)`).
+- **kind:** missing test
+- **found:** 2026-12-06 (`SNOMHDClebsch` `ForwardDiff` JVP clause)
+
+### K37 · `Float32` `16x16` `SNOMHDPreconditioner(::SNOMHDClebsch)` FGMRES test compares only against downcast `Float64` `UMFPACKFactorization`
+
+- **location:** `test/models/sno_mhd.jl:2147`
+- **evidence:** Matching the Scenario 3 `UMFPACKFactorization` clause, the `Float32` `16x16`
+  FGMRES accuracy test checks `u_pc32` against downcast `Float32.(u_umf)` (`<= 1.0f-4`) without
+  also comparing against native `Float32` `LUFactorization()`. An independent native `Float32`
+  `LUFactorization()` `DiscreteGradient()` check agrees to `1.34e-7` relative.
+- **kind:** missing test
+- **found:** 2026-12-06 (`SNOMHDPreconditioner(::SNOMHDClebsch)` FGMRES clause)

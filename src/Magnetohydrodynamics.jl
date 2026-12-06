@@ -15,11 +15,12 @@ export FieldSpace, MultiFieldSpace, FieldLayout
 export dynamical_fields, algebraic_fields, field_view
 export CyclicBracket, RawBracket
 export bracket!, bracket, bracket_jvp!, bracket_jvp, trilinear_form
-export AbstractFieldModel, ReducedMHD, IdealMHD, InertialMHD, SNOMHDPotential
+export AbstractFieldModel, ReducedMHD, IdealMHD, InertialMHD, SNOMHDPotential,
+       SNOMHDClebsch
 export AbstractDissipation, DoubleBracketDissipation
 export field_space, layout, state_length, has_gauge
 export mass_apply!, residual!, jvp!, project_constraints!
-export invariants, verify_structure, reconstruct_potential
+export invariants, verify_structure, reconstruct_potential, momentum_map
 export AbstractTimeIntegrator, ImplicitMidpoint, GaussLegendreRK, DiscreteGradient, stages
 export AbstractPredictor, PreviousState, LinearExtrapolation, HermiteExtrapolation
 export IntegratorCache, init_integrator, step!, reset!, integrate!
