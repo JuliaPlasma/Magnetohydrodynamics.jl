@@ -34,6 +34,7 @@ trilinear_form
 AbstractFieldModel
 AbstractDissipation
 DoubleBracketDissipation
+SNODissipation
 ReducedMHD
 IdealMHD
 InertialMHD
@@ -99,6 +100,7 @@ loop_advection_ideal_mhd
 current_sheet_ideal_mhd
 reconnection_inertial_mhd
 blob_sno_mhd
+multi_blob_sno_mhd
 ```
 
 ## HDF5 Checkpoint I/O

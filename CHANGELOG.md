@@ -21,6 +21,25 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### New Features
 
+- **Axisymmetric SNO-MHD dissipation, wall-Dirichlet pinning, viscous Schur preconditioning,
+  multi-blob benchmark, verification script, and SNO-MHD manual (`SNODissipation`,
+  `SNOMHDPreconditioner`, `multi_blob_sno_mhd`, `scripts/verify_sno_mhd.jl`, and
+  `docs/src/manual/sno_mhd.md`).** Added composable `SNODissipation(D, eta, chi) <: AbstractDissipation`
+  attached via `SNOMHDPotential(...; dissipation)` implementing weak 1st-derivative
+  axisymmetric particle diffusion ($D \Delta n$), heat conduction ($\chi \Delta T$ with
+  $T = (\sigma / m) R^{2-2\gamma}$ and non-clamped non-positive $m \le 0$ propagation into
+  `NONFINITE`), momentum correction ($-\mathbb{S}_{\hat{\dot{m}}_{\mathrm{diff}}} \hat{\Phi}$
+  preserving $\dot{\Phi}_{\mathrm{diff}} = 0$), and symmetric positive-semidefinite 4th-order
+  viscosity $\mathbb{B}_\eta = \eta\,\mathbb{S}_1\,\mathbb{M}_{R^3,\mathrm{dir}}^{-1}\,\mathbb{S}_1$
+  ($\dot{K}_{\mathrm{visc}} \le 0$), with wall-Dirichlet pinning of boundary DOFs of $m$
+  ($D > 0$) and $\sigma$ ($\chi > 0$) to `FieldSpace.lift`, exact analytic `jvp!`/`dg_jvp!`,
+  positivity-preserving `verify_structure`, allocation-free hot paths in `Float64` and
+  `Float32`, and bit-for-bit reduction to ideal `SNOMHDPotential` at $D = \eta = \chi = 0$.
+  Extended `SNOMHDPreconditioner` with exact 0-byte pinned-boundary upper-triangular mass+BC
+  inversion and 1D $R^3$-weighted generalized-eigenpair viscous Schur preconditioning for
+  $(\mathbb{S}_m + c\,\mathbb{B}_\eta)$ with back-substitution. Added stdlib `Random` to
+  `Project.toml`, deterministic JOREK/BOUT++ `multi_blob_sno_mhd` benchmark constructor,
+  `scripts/verify_sno_mhd.jl`, and the `docs/src/manual/sno_mhd.md` manual page.
 - **Canonical Clebsch SNO-MHD, weak momentum-map projection, symplectic integration, and
   preconditioner support (`SNOMHDClebsch`, `momentum_map`, `SNOMHDPreconditioner`, and
   `blob_sno_mhd`).** Added `SNOMHDClebsch` implementing `AbstractFieldModel` on

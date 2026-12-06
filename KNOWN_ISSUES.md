@@ -263,7 +263,7 @@
 
 ### K25 · `invariants` on `SNOMHDPotential` and `SNOMHDClebsch` returns `min_temperature = NaN` on a zero state
 
-- **location:** `src/models/sno_mhd.jl:1869, 1875`
+- **location:** `src/models/sno_mhd.jl:1925, 1931`
 - **evidence:** Because shared `invariants(::_AbstractSNOMHDModel, u)` evaluates the un-clamped
   quadrature-grid temperature `tv = (sv / mv) * R_pow_2m2g_q[i]` without clamping `m` away from
   zero, calling `invariants(m, zeros(T, state_length(m)))` on `SNOMHDPotential` or
@@ -274,7 +274,7 @@
 
 ### K26 · `SNOMHDPotential`, `SNOMHDClebsch` cold constructors and `init_integrator(..., DiscreteGradient(), ...)` are not `@inferred`
 
-- **location:** `src/models/sno_mhd.jl:486, 503-515, 614, 633-645`, `src/integrators/discrete_gradient.jl:160-203`
+- **location:** `src/models/sno_mhd.jl:499, 521-536, 637, 656-668`, `src/integrators/discrete_gradient.jl:160-203`
 - **evidence:** `SNOMHDPotential(mR, mZ, p; bracket)`, `SNOMHDPotential(b_free; bracket)`,
   `SNOMHDClebsch(mR, mZ, p; bracket)`, and `SNOMHDClebsch(b_free; bracket)` branch on the
   runtime keyword `bracket::Symbol` between `CyclicBracket` and `RawBracket`, and
@@ -309,7 +309,7 @@
 
 ### K29 · `verify_structure` on `SNOMHDPotential` fails at `zeta .= floatmin(T)` due to IEEE 754 subnormal precision loss
 
-- **location:** `src/models/sno_mhd.jl:2000-2015`
+- **location:** `src/models/sno_mhd.jl:2056-2071`
 - **evidence:** When `zeta .= floatmin(T)` on `R ∈ [9.5, 10.5]` (`phi_max = 9.65e-313` in
   `Float64`, `5.10f-43` in `Float32`) or `R ∈ [0.05, 0.1]` (subnormal `b_max`),
   `project_constraints!` matches `floatmin(T) * (zeta = 1 solve)` to `0.0` relative error,
@@ -323,7 +323,7 @@
 
 ### K30 · Three extreme-parameter `SNOMHDPotential` and `SNOMHDPreconditioner` edge probes were not run in final review
 
-- **location:** `src/solvers/sno_preconditioner.jl:404-408, 456-473`, `src/models/sno_mhd.jl:1987-2225`
+- **location:** `src/solvers/sno_preconditioner.jl:548-552, 612-629`, `src/models/sno_mhd.jl:2043-2512`
 - **evidence:** Five-argument `refresh!` at `dt = floatmin(T) / 2`, `SNOMHDPreconditioner`
   on a tiny-`n_bg` model near `inv_sqrt_nR3` overflow/underflow, and `verify_structure` at
   `gamma = 1 + 1e-12` could not be executed in the second review pass after its REPL session
@@ -347,7 +347,7 @@
 
 ### K32 · `SNOMHDPotential` and `SNOMHDClebsch` compute `Int64` inputs into `Vector{BigFloat}` output using `Float64` scratch
 
-- **location:** `src/models/sno_mhd.jl:720-725, 735-737, 766-776`
+- **location:** `src/models/sno_mhd.jl:743-748, 758-760, 789-799`
 - **evidence:** `_sno_calc_eltype(Float64, Int64)` returns `float(Int64) === Float64`, so
   calling `residual!`, `jvp!`, `dg_residual!`, or `dg_jvp!` with `out::Vector{BigFloat}` and
   `u::Vector{Int64}` on a `Float64` `SNOMHDPotential` or `SNOMHDClebsch` passes
@@ -358,7 +358,7 @@
 
 ### K33 · `_eval_congruent_scaling!` overflows `inv(n_bg)` in `Float32` for subnormal `n_bg`
 
-- **location:** `src/solvers/sno_preconditioner.jl:45, 56`
+- **location:** `src/solvers/sno_preconditioner.jl:46, 57`
 - **evidence:** `_eval_congruent_scaling!` computes `inv_nbg = inv(n_bg)` and
   `((nv * inv_nbg)^neg_exp) * inv_sqrt_nR3`, overflowing `Float32` to `Inf32` for subnormal
   `n_bg < 1 / floatmax(Float32) ≈ 2.94f-39` even when `nv / n_bg` is `O(1)`. With

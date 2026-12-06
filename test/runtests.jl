@@ -25,6 +25,7 @@ if "slow" in GROUPS
     @safetestset "IdealMHD" include("models/ideal_mhd.jl")
     @safetestset "InertialMHD" include("models/inertial_mhd.jl")
     @safetestset "SNOMHDPotential" include("models/sno_mhd.jl")
+    @safetestset "SNODissipation" include("models/sno_dissipation.jl")
 end
 
 if "integrators" in GROUPS

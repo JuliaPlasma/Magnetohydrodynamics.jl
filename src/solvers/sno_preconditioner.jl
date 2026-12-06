@@ -1,5 +1,6 @@
 # Coupled SNO-MHD right preconditioner (SNOMHDPreconditioner) backed by
 # PoissonSolvers.PoissonSolverSpline with congruent diagonal density scaling,
+# pinned-boundary mass+BC inversion, and 1D R^3-weighted viscous Schur preconditioning,
 # plus allocation-free matrix-free PCG helper for SNO-MHD project_constraints!.
 
 # ---------------------------------------------------------------------------
@@ -238,6 +239,7 @@ function _sno_project_constraints!(u::AbstractVector{T}, model::SNOMHDPotential{
     pw = model.pcg_work
 
     m = field_view(u, lay, :m)
+    sigma = field_view(u, lay, :sigma)
     zeta = field_view(u, lay, :zeta)
     phi = field_view(u, lay, :phi)
 
@@ -246,7 +248,31 @@ function _sno_project_constraints!(u::AbstractVector{T}, model::SNOMHDPotential{
         isfinite(zeta[idx]) || throw(ArgumentError(
             "project_constraints!: zeta contains non-finite entries"))
     end
-    _prepare_sno_elliptic!(model, m)
+    pin_m = _pin_m(model)
+    pin_s = _pin_sigma(model)
+    if pin_m || pin_s
+        if pin_m
+            @inbounds for idx in eachindex(m)
+                isfinite(m[idx]) || throw(ArgumentError(
+                    "project_constraints!: density m contains non-finite entries"))
+            end
+        end
+        if pin_s
+            @inbounds for idx in eachindex(sigma)
+                isfinite(sigma[idx]) || throw(ArgumentError(
+                    "project_constraints!: sigma contains non-finite entries"))
+            end
+        end
+        if pin_m
+            copyto!(w.tmp_f, m)
+            _pin_boundary!(w.tmp_f, model.space.dynamical.m.lift)
+            _prepare_sno_elliptic!(model, w.tmp_f)
+        else
+            _prepare_sno_elliptic!(model, m)
+        end
+    else
+        _prepare_sno_elliptic!(model, m)
+    end
 
     # RHS: b = -M_dir_mu * zeta
     _apply_mass!(pw.rhs, w.tmp_d, model.M_R_dir_mu, model.M_Z_dir_T, zeta)
@@ -254,6 +280,8 @@ function _sno_project_constraints!(u::AbstractVector{T}, model::SNOMHDPotential{
         pw.rhs[idx] = -pw.rhs[idx]
     end
     _sno_pcg_solve!(phi, model)
+    pin_m && _pin_boundary!(m, model.space.dynamical.m.lift)
+    pin_s && _pin_boundary!(sigma, model.space.dynamical.sigma.lift)
     return u
 end
 
@@ -308,7 +336,110 @@ struct _SNOMHDPrecondWorkspace{T, WF, WD}
     m_mid::Matrix{T}
     D_trial::Matrix{T}
     tmp_d::Matrix{T}
+    tmp_d2::Matrix{T}
     phi_sol::Matrix{T}
+    tmp_f::Matrix{T}
+    tmp_f2::Matrix{T}
+    tmp_f3::Matrix{T}
+end
+
+struct _SNOViscousSchurData{T, WR3}
+    lamR::Vector{T}
+    lamZ::Vector{T}
+    VR::Matrix{T}
+    VRT::Matrix{T}
+    VZ::Matrix{T}
+    VZT::Matrix{T}
+    tmp_spec::Matrix{T}
+    hat::Matrix{T}
+    B_phi::Matrix{T}
+    s1_buf::Matrix{T}
+    tmp_d1::Matrix{T}
+    tmp_d2::Matrix{T}
+    work_r3::WR3
+end
+
+function _build_viscous_schur_data(model::SNOMHDPotential{T}) where {T}
+    dw = model.diss_work
+    fs_d = model.space.algebraic.phi
+    qR_d, qZ_d = SimpleSplines.quadratures(fs_d.quadrature)
+    M_R_r3 = Matrix{Float64}(dw.M_R_r3)
+    K_R_r3 = Matrix{Float64}(dw.K_R_r3)
+    M_Z = Matrix{Float64}(SimpleSplines.mass_matrix(qZ_d))
+    K_Z = Matrix{Float64}(SimpleSplines.weighted_matrix(qZ_d, z -> one(T), 1, 1))
+
+    egR = LinearAlgebra.eigen(LinearAlgebra.Symmetric(K_R_r3), LinearAlgebra.Symmetric(M_R_r3))
+    egZ = LinearAlgebra.eigen(LinearAlgebra.Symmetric(K_Z), LinearAlgebra.Symmetric(M_Z))
+    lamR = T[convert(T, v) for v in egR.values]
+    lamZ = T[convert(T, v) for v in egZ.values]
+    if !(all(v -> isfinite(v) && v > zero(T), lamR) &&
+         all(v -> isfinite(v) && v > zero(T), lamZ))
+        throw(ArgumentError(
+            "SNOMHDPreconditioner: 1D R^3-weighted viscous Schur eigenpairs are not strictly positive"))
+    end
+    VR = Matrix{T}(egR.vectors)
+    VRT = Matrix{T}(transpose(VR))
+    VZ = Matrix{T}(egZ.vectors)
+    VZT = Matrix{T}(transpose(VZ))
+    nR_d, nZ_d = size(fs_d)
+    wr3 = SimpleSplines.mass_workspace(dw.M_r3_dir, T)
+    return _SNOViscousSchurData{T, typeof(wr3)}(
+        lamR, lamZ, VR, VRT, VZ, VZT,
+        Matrix{T}(undef, nR_d, nZ_d),
+        Matrix{T}(undef, nR_d, nZ_d),
+        Matrix{T}(undef, nR_d, nZ_d),
+        Matrix{T}(undef, nR_d, nZ_d),
+        Matrix{T}(undef, nR_d, nZ_d),
+        Matrix{T}(undef, nR_d, nZ_d),
+        wr3
+    )
+end
+
+@inline function _solve_pinned_mass_block!(
+        z_f::AbstractMatrix{T},
+        r_f::AbstractMatrix{T},
+        inv_c::T,
+        M_R_free_mu::SparseArrays.SparseMatrixCSC{T, Int},
+        M_Z_free_T::SparseArrays.SparseMatrixCSC{T, Int},
+        M_dir_mu::SimpleSplines.KroneckerMass{T, 2},
+        w::_SNOMHDPrecondWorkspace{T}
+) where {T}
+    nR_f, nZ_f = size(r_f)
+    nR_d = nR_f - 2
+    nZ_d = nZ_f - 2
+
+    tmp_f = w.tmp_f
+    fill!(tmp_f, zero(T))
+    @inbounds for j in 1:nZ_f
+        tmp_f[1, j] = r_f[1, j] * inv_c
+        tmp_f[nR_f, j] = r_f[nR_f, j] * inv_c
+    end
+    @inbounds for i in 2:(nR_f - 1)
+        tmp_f[i, 1] = r_f[i, 1] * inv_c
+        tmp_f[i, nZ_f] = r_f[i, nZ_f] * inv_c
+    end
+
+    _apply_mass!(w.tmp_f2, w.tmp_f3, M_R_free_mu, M_Z_free_T, tmp_f)
+    tmp_d = w.tmp_d
+    @inbounds for j in 1:nZ_d, i in 1:nR_d
+
+        tmp_d[i, j] = r_f[i + 1, j + 1] - w.tmp_f2[i + 1, j + 1]
+    end
+    SimpleSplines.mass_solve!(w.tmp_d2, M_dir_mu, tmp_d, w.work_dir)
+
+    @inbounds for j in 1:nZ_f
+        z_f[1, j] = tmp_f[1, j]
+        z_f[nR_f, j] = tmp_f[nR_f, j]
+    end
+    @inbounds for i in 2:(nR_f - 1)
+        z_f[i, 1] = tmp_f[i, 1]
+        z_f[i, nZ_f] = tmp_f[i, nZ_f]
+    end
+    @inbounds for j in 1:nZ_d, i in 1:nR_d
+
+        z_f[i + 1, j + 1] = w.tmp_d2[i, j]
+    end
+    return z_f
 end
 
 @doc raw"""
@@ -320,19 +451,24 @@ Coupled physics-based right preconditioner for [`SNOMHDPotential`](@ref) and
 single-stage [`GaussLegendreRK`](@ref)`(1)` (with Jacobian scaling ``c = \Delta t / 2``).
 
 Applies exact `SimpleSplines.KroneckerMass` inverses ``\mathbb{M}_{\mu,\mathrm{free}}^{-1}``
-to `Free()` dynamical fields (``(m, \sigma)`` on [`SNOMHDPotential`](@ref), or
-``(m, \sigma, \alpha, \beta)`` on [`SNOMHDClebsch`](@ref)) and ``\mathbb{M}_{\mu,\mathrm{dir}}^{-1}``
-to ``\zeta`` on [`SNOMHDPotential`](@ref), and inverts the elliptic ``\Phi`` block using
-the symmetric positive definite congruent density-scaled preconditioner
+to active `Free()` dynamical fields (and exact upper-triangular pinned-boundary mass+BC
+inverses when wall pinning is active under [`SNODissipation`](@ref) with ``D > 0`` or
+``\chi > 0``) and ``\mathbb{M}_{\mu,\mathrm{dir}}^{-1}`` to ``\zeta`` on
+[`SNOMHDPotential`](@ref). In the inviscid limit (``\eta = 0``), inverts the elliptic
+``\Phi`` block via the symmetric positive definite congruent density-scaled preconditioner
 
 ```math
 P_\Phi = D\,\mathbb{K}_0^{-1}\,D, \qquad
 D_{ij} = \Bigl(\frac{n_{ij}}{n_{\mathrm{bg}}}\Bigr)^{-\gamma_p} (n_{\mathrm{bg}} R_0^3)^{-1/2},
 ```
 
-where ``\mathbb{K}_0^{-1}`` is applied via `PoissonSolvers.PoissonSolverSpline` on `b_dir`
-and ``n_{ij} = m(R_i, Z_j) / R_i^2`` is evaluated at the interior Greville nodes
-`SimpleSplines.nodes(b_dir)` during `GeometricSolvers.refresh!`.
+backed by `PoissonSolvers.PoissonSolverSpline` on `b_dir`. When viscosity ``\eta > 0`` is
+active on [`SNOMHDPotential`](@ref), precomputes the 1D ``R^3``-weighted generalized
+eigenpairs ``(K_{R,R^3}, M_{R,R^3})`` and ``(K_Z, M_Z)`` on `b_dir` and inverts the viscous
+Schur block ``(\mathbb{S}_m + c\,\mathbb{B}_\eta)`` via
+``\tilde{D}_{ij} = (n_{ij} / n_{\mathrm{bg}})^{-\gamma_p}`` wrapping
+``V\,\mathrm{diag}((n_{\mathrm{bg}}\mu_{ij} + c\,\eta\mu_{ij}^2)^{-1})\,V^\top`` with exact
+back-substitution ``z_\zeta = \mathbb{M}_{\mu,\mathrm{dir}}^{-1}(r_\zeta + c\,\mathbb{B}_\eta z_\Phi)``.
 
 Implements both three-argument `GeometricSolvers.refresh!(P, u, c)` and five-argument
 `GeometricSolvers.refresh!(P, prob, x, Fx, p)`, plus zero-allocation
@@ -345,7 +481,8 @@ mutable struct SNOMHDPreconditioner{
     MF <: SimpleSplines.KroneckerMass{T, 2},
     MD <: SimpleSplines.KroneckerMass{T, 2},
     PS,
-    WK <: _SNOMHDPrecondWorkspace{T}
+    WK <: _SNOMHDPrecondWorkspace{T},
+    VD <: Union{Nothing, _SNOViscousSchurData{T}}
 }
     model::M
     density_exponent::T
@@ -359,7 +496,10 @@ mutable struct SNOMHDPreconditioner{
     D::Matrix{T}
     c::T
     ready::Bool
+    pin_m::Bool
+    pin_sigma::Bool
     work::WK
+    visc_data::VD
 end
 
 function SNOMHDPreconditioner(
@@ -399,7 +539,11 @@ function SNOMHDPreconditioner(
         Matrix{T}(undef, nR_f, nZ_f),
         Matrix{T}(undef, nR_d, nZ_d),
         Matrix{T}(undef, nR_d, nZ_d),
-        Matrix{T}(undef, nR_d, nZ_d)
+        Matrix{T}(undef, nR_d, nZ_d),
+        Matrix{T}(undef, nR_d, nZ_d),
+        Matrix{T}(undef, nR_f, nZ_f),
+        Matrix{T}(undef, nR_f, nZ_f),
+        Matrix{T}(undef, nR_f, nZ_f)
     )
     inv_sqrt_nR3 = _inv_sqrt_nR3(model.n_bg, model.R0)
     if !(isfinite(inv_sqrt_nR3) && inv_sqrt_nR3 > zero(T))
@@ -408,11 +552,22 @@ function SNOMHDPreconditioner(
     end
     D = ones(T, nR_d, nZ_d)
 
+    pin_m = _pin_m(model)
+    pin_sigma = _pin_sigma(model)
+    visc_data = if model isa SNOMHDPotential && model.diss_work !== nothing &&
+                   !iszero(model.dissipation.eta)
+        _build_viscous_schur_data(model)
+    else
+        nothing
+    end
+
     return SNOMHDPreconditioner{
-        T, typeof(model), typeof(M_free_mu), typeof(M_dir_mu), typeof(ps), typeof(work)
+        T, typeof(model), typeof(M_free_mu), typeof(M_dir_mu), typeof(ps),
+        typeof(work), typeof(visc_data)
     }(
         model, gamma_p, inv_sqrt_nR3, M_free_mu, M_dir_mu, ps,
-        E_R, E_Z_T, inv_R2_nodes, D, zero(T), false, work
+        E_R, E_Z_T, inv_R2_nodes, D, zero(T), false, pin_m, pin_sigma,
+        work, visc_data
     )
 end
 
@@ -443,9 +598,10 @@ function GeometricSolvers.refresh!(
 
     m_mat = field_view(u, pc.model.layout, :m)
     w = pc.work
+    scale_D = pc.visc_data === nothing ? pc.inv_sqrt_nR3 : one(T)
     _eval_congruent_scaling!(
         w.D_trial, w.tmp_nodes, w.m_nodes, pc.E_R, pc.E_Z_T, pc.inv_R2_nodes,
-        m_mat, pc.model.n_bg, pc.density_exponent, pc.inv_sqrt_nR3, "refresh!"
+        m_mat, pc.model.n_bg, pc.density_exponent, scale_D, "refresh!"
     )
     copyto!(pc.D, w.D_trial)
     pc.c = c_T
@@ -481,12 +637,13 @@ function GeometricSolvers.refresh!(
     lay = pc.model.layout
     w = pc.work
     m_x = field_view(x, lay, :m)
+    scale_D = pc.visc_data === nothing ? pc.inv_sqrt_nR3 : one(T)
     if p isa _DiscreteGradientParams || p isa _GaussRKParams{1}
         # DiscreteGradient evaluates F_phi at endpoint m_next = m(x);
         # single-stage GaussLegendreRK(1) solves directly for the midpoint stage U_1 = x.
         _eval_congruent_scaling!(
             w.D_trial, w.tmp_nodes, w.m_nodes, pc.E_R, pc.E_Z_T, pc.inv_R2_nodes,
-            m_x, pc.model.n_bg, pc.density_exponent, pc.inv_sqrt_nR3, "refresh!"
+            m_x, pc.model.n_bg, pc.density_exponent, scale_D, "refresh!"
         )
     else
         m_prev = field_view(u_prev, lay, :m)
@@ -496,7 +653,7 @@ function GeometricSolvers.refresh!(
         end
         _eval_congruent_scaling!(
             w.D_trial, w.tmp_nodes, w.m_nodes, pc.E_R, pc.E_Z_T, pc.inv_R2_nodes,
-            m_mid, pc.model.n_bg, pc.density_exponent, pc.inv_sqrt_nR3, "refresh!"
+            m_mid, pc.model.n_bg, pc.density_exponent, scale_D, "refresh!"
         )
     end
 
@@ -511,9 +668,11 @@ function _apply_sno_precond!(
         pc::SNOMHDPreconditioner{T, <:SNOMHDPotential{T}},
         r::AbstractVector{T}
 ) where {T}
-    lay = pc.model.layout
+    model = pc.model
+    lay = model.layout
     w = pc.work
-    inv_c = inv(pc.c)
+    c = pc.c
+    inv_c = inv(c)
 
     r_m = field_view(r, lay, :m)
     r_s = field_view(r, lay, :sigma)
@@ -525,22 +684,74 @@ function _apply_sno_precond!(
     z_z = field_view(z, lay, :zeta)
     z_p = field_view(z, lay, :phi)
 
-    SimpleSplines.mass_solve!(z_m, pc.M_free_mu, r_m, w.work_free)
-    SimpleSplines.mass_solve!(z_s, pc.M_free_mu, r_s, w.work_free)
-    SimpleSplines.mass_solve!(z_z, pc.M_dir_mu, r_z, w.work_dir)
+    if pc.pin_m
+        _solve_pinned_mass_block!(
+            z_m, r_m, inv_c, model.M_R_free_mu, model.M_Z_free_T, pc.M_dir_mu, w)
+    else
+        SimpleSplines.mass_solve!(z_m, pc.M_free_mu, r_m, w.work_free)
+    end
+    if pc.pin_sigma
+        _solve_pinned_mass_block!(
+            z_s, r_s, inv_c, model.M_R_free_mu, model.M_Z_free_T, pc.M_dir_mu, w)
+    else
+        SimpleSplines.mass_solve!(z_s, pc.M_free_mu, r_s, w.work_free)
+    end
 
-    # Coupled (zeta, phi) block elimination:
-    # M_dir_mu * z_zeta = r_zeta, -c * M_dir_mu * z_zeta - c * S_m * z_phi = r_phi
-    # => S_m * z_phi = -(r_zeta + r_phi / c) => z_phi = -D * K0^(-1) * D * (r_zeta + r_phi / c).
     D = pc.D
     tmp_d = w.tmp_d
     phi_sol = w.phi_sol
-    @inbounds for idx in eachindex(tmp_d, D, r_z, r_p)
-        tmp_d[idx] = -D[idx] * (r_z[idx] + inv_c * r_p[idx])
-    end
-    PoissonSolvers.solve!(phi_sol, pc.poisson_solver, tmp_d)
-    @inbounds for idx in eachindex(z_p, D, phi_sol)
-        z_p[idx] = D[idx] * phi_sol[idx]
+    vd = pc.visc_data
+    if vd === nothing
+        SimpleSplines.mass_solve!(z_z, pc.M_dir_mu, r_z, w.work_dir)
+        # Coupled (zeta, phi) block elimination:
+        # M_dir_mu * z_zeta = r_zeta, -c * M_dir_mu * z_zeta - c * S_m * z_phi = r_phi
+        # => S_m * z_phi = -(r_zeta + r_phi / c) => z_phi = -D * K0^(-1) * D * (r_zeta + r_phi / c).
+        @inbounds for idx in eachindex(tmp_d, D, r_z, r_p)
+            tmp_d[idx] = -D[idx] * (r_z[idx] + inv_c * r_p[idx])
+        end
+        PoissonSolvers.solve!(phi_sol, pc.poisson_solver, tmp_d)
+        @inbounds for idx in eachindex(z_p, D, phi_sol)
+            z_p[idx] = D[idx] * phi_sol[idx]
+        end
+    else
+        # Viscous Schur block elimination:
+        # (S_m + c * B_eta) * z_phi = -(r_zeta + r_phi / c),
+        # z_zeta = M_dir_mu^{-1} * (r_zeta + c * B_eta * z_phi).
+        @inbounds for idx in eachindex(tmp_d, D, r_z, r_p)
+            tmp_d[idx] = -D[idx] * (r_z[idx] + inv_c * r_p[idx])
+        end
+        LinearAlgebra.mul!(vd.tmp_spec, vd.VRT, tmp_d)
+        LinearAlgebra.mul!(vd.hat, vd.tmp_spec, vd.VZ)
+        n_bg = model.n_bg
+        c_eta = c * model.dissipation.eta
+        lamR = vd.lamR
+        lamZ = vd.lamZ
+        hat = vd.hat
+        nR_d, nZ_d = size(hat)
+        @inbounds for j in 1:nZ_d
+            lz = lamZ[j]
+            for i in 1:nR_d
+                mu = lamR[i] + lz
+                hat[i, j] /= (n_bg * mu + c_eta * (mu * mu))
+            end
+        end
+        LinearAlgebra.mul!(vd.tmp_spec, vd.VR, hat)
+        LinearAlgebra.mul!(phi_sol, vd.tmp_spec, vd.VZT)
+        @inbounds for idx in eachindex(phi_sol, D, z_p)
+            val = D[idx] * phi_sol[idx]
+            phi_sol[idx] = val
+            z_p[idx] = val
+        end
+
+        dw = model.diss_work
+        _apply_B_eta!(
+            vd.B_phi, model.dissipation.eta, dw.M_R_r3, dw.K_R_r3,
+            model.M_Z_dir_T, dw.K_Z_dir_T, dw.M_r3_dir, phi_sol,
+            vd.s1_buf, vd.tmp_d1, vd.tmp_d2, vd.work_r3)
+        @inbounds for idx in eachindex(tmp_d, r_z, vd.B_phi)
+            tmp_d[idx] = r_z[idx] + c * vd.B_phi[idx]
+        end
+        SimpleSplines.mass_solve!(z_z, pc.M_dir_mu, tmp_d, w.work_dir)
     end
     return z
 end

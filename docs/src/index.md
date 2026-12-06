@@ -25,7 +25,8 @@ The package is organized into four decoupled layers:
    [`IdealMHD`](@ref) in primitive differential-form variables ``(V, B, P)`` and
    [`InertialMHD`](@ref) in coupled primitive variables ``(V, \bar{B}, B, P)`` for electron
    skin depth ``d_e \ge 0`` on `SimpleSplines.DeRhamComplex`, [`SNOMHDPotential`](@ref) for
-   ideal axisymmetric toroidal potential-form SNO-MHD ``(m, \sigma, \zeta, \Phi)`` and
+   axisymmetric toroidal potential-form SNO-MHD ``(m, \sigma, \zeta, \Phi)`` (with optional
+   composable [`SNODissipation`](@ref)) and
    [`SNOMHDClebsch`](@ref) for canonical Clebsch SNO-MHD ``(m, \sigma, \alpha, \beta, \Phi)``
    on `Free()`/`Dirichlet()` B-spline spaces with measure ``dR\,dZ / R``, weak momentum-map
    projection [`momentum_map`](@ref), optional
@@ -47,7 +48,8 @@ The package is organized into four decoupled layers:
    ([`alfven_wave_ideal_mhd`](@ref), [`orszag_tang_ideal_mhd`](@ref),
    [`loop_advection_ideal_mhd`](@ref), [`current_sheet_ideal_mhd`](@ref)), the primitive
    Inertial MHD reconnection benchmark ([`reconnection_inertial_mhd`](@ref)), the SNO-MHD
-   single/multi-blob benchmark ([`blob_sno_mhd`](@ref)), self-contained
+   single- and multi-blob benchmarks ([`blob_sno_mhd`](@ref),
+   [`multi_blob_sno_mhd`](@ref)), self-contained
    [`RMHDCheckpoint`](@ref) HDF5 serialization via [`h5save`](@ref)/[`h5load`](@ref), and
    weak-dependency `CairoMakie` diagnostic plots ([`plot_fields`](@ref),
    [`plot_invariants`](@ref), [`plot_reconnection_growth`](@ref)).
@@ -56,4 +58,7 @@ The package is organized into four decoupled layers:
 
 - Read the [Reduced MHD](@ref rmhd-manual) manual for equations, formulations, solver
   configuration, benchmark problems, HDF5 checkpointing, plotting, and verification scripts.
+- Read the [SNO-MHD](@ref sno-mhd-manual) manual for axisymmetric toroidal potential-form
+  and canonical Clebsch SNO-MHD, polarized discrete-gradient integration, axisymmetric
+  dissipation and wall pinning, viscous Schur preconditioning, and multi-blob benchmarks.
 - Browse the [API Reference](@ref api-reference) for every exported type and function.
