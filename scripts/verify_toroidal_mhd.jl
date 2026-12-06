@@ -1,8 +1,8 @@
-# Verification driver for axisymmetric toroidal SNO-MHD models:
-# 1. Ideal SNOMHDPotential discrete conservation under DiscreteGradient();
-# 2. SNOMHDClebsch to SNOMHDPotential weak momentum-map equivalence;
-# 3. Dissipative multi-blob SNOMHDPotential evolution with wall pinning,
-#    viscous Schur SNOMHDPreconditioner + flexible GMRES, and positivity diagnostics.
+# Verification driver for axisymmetric toroidal MHD models:
+# 1. Ideal ToroidalMHDPotential discrete conservation under DiscreteGradient();
+# 2. ToroidalMHDClebsch to ToroidalMHDPotential weak momentum-map equivalence;
+# 3. Dissipative multi-blob ToroidalMHDPotential evolution with wall pinning,
+#    viscous Schur ToroidalMHDPreconditioner + flexible GMRES, and positivity diagnostics.
 
 using CairoMakie
 using GeometricSolvers
@@ -11,7 +11,7 @@ using LinearAlgebra
 using Magnetohydrodynamics
 using SimpleSplines
 
-function parse_sno_args(args::AbstractVector{<:AbstractString})
+function parse_toroidal_args(args::AbstractVector{<:AbstractString})
     runs_dir = joinpath(pwd(), "runs")
     results_dir = joinpath(pwd(), "results")
     nr = 16
@@ -48,20 +48,20 @@ function parse_sno_args(args::AbstractVector{<:AbstractString})
             flag = String(flag_sub)
             val = String(val_sub)
             flag in known_flags ||
-                throw(ArgumentError("verify_sno_mhd: unknown argument $(repr(raw))"))
+                throw(ArgumentError("verify_toroidal_mhd: unknown argument $(repr(raw))"))
             isempty(val) &&
-                throw(ArgumentError("verify_sno_mhd: empty value for $flag"))
+                throw(ArgumentError("verify_toroidal_mhd: empty value for $flag"))
             i += 1
         elseif raw in known_flags
             flag = String(raw)
             i < length(args) ||
-                throw(ArgumentError("verify_sno_mhd: missing value for $flag"))
+                throw(ArgumentError("verify_toroidal_mhd: missing value for $flag"))
             val = String(args[i + 1])
             isempty(val) &&
-                throw(ArgumentError("verify_sno_mhd: empty value for $flag"))
+                throw(ArgumentError("verify_toroidal_mhd: empty value for $flag"))
             i += 2
         else
-            throw(ArgumentError("verify_sno_mhd: unknown argument $(repr(raw))"))
+            throw(ArgumentError("verify_toroidal_mhd: unknown argument $(repr(raw))"))
         end
 
         if flag == "--runs-dir"
@@ -91,22 +91,22 @@ function parse_sno_args(args::AbstractVector{<:AbstractString})
         end
     end
 
-    nr >= 6 || throw(ArgumentError("verify_sno_mhd: nr must be >= 6, got $nr"))
-    nz >= 6 || throw(ArgumentError("verify_sno_mhd: nz must be >= 6, got $nz"))
+    nr >= 6 || throw(ArgumentError("verify_toroidal_mhd: nr must be >= 6, got $nr"))
+    nz >= 6 || throw(ArgumentError("verify_toroidal_mhd: nz must be >= 6, got $nz"))
     degree >= 1 ||
-        throw(ArgumentError("verify_sno_mhd: degree must be >= 1, got $degree"))
-    nt >= 1 || throw(ArgumentError("verify_sno_mhd: nt must be >= 1, got $nt"))
+        throw(ArgumentError("verify_toroidal_mhd: degree must be >= 1, got $degree"))
+    nt >= 1 || throw(ArgumentError("verify_toroidal_mhd: nt must be >= 1, got $nt"))
     (isfinite(dt) && dt > 0) ||
-        throw(ArgumentError("verify_sno_mhd: dt must be finite and > 0, got $dt"))
+        throw(ArgumentError("verify_toroidal_mhd: dt must be finite and > 0, got $dt"))
     (1 <= n_blobs <= 10) ||
-        throw(ArgumentError("verify_sno_mhd: n_blobs must be in 1:10, got $n_blobs"))
-    seed >= 0 || throw(ArgumentError("verify_sno_mhd: seed must be >= 0, got $seed"))
+        throw(ArgumentError("verify_toroidal_mhd: n_blobs must be in 1:10, got $n_blobs"))
+    seed >= 0 || throw(ArgumentError("verify_toroidal_mhd: seed must be >= 0, got $seed"))
     (isfinite(D) && D >= 0) ||
-        throw(ArgumentError("verify_sno_mhd: D must be finite and >= 0, got $D"))
+        throw(ArgumentError("verify_toroidal_mhd: D must be finite and >= 0, got $D"))
     (isfinite(eta) && eta >= 0) ||
-        throw(ArgumentError("verify_sno_mhd: eta must be finite and >= 0, got $eta"))
+        throw(ArgumentError("verify_toroidal_mhd: eta must be finite and >= 0, got $eta"))
     (isfinite(chi) && chi >= 0) ||
-        throw(ArgumentError("verify_sno_mhd: chi must be finite and >= 0, got $chi"))
+        throw(ArgumentError("verify_toroidal_mhd: chi must be finite and >= 0, got $chi"))
 
     return (;
         runs_dir = runs_dir,
@@ -124,18 +124,18 @@ function parse_sno_args(args::AbstractVector{<:AbstractString})
     )
 end
 
-function run_sno_verification(opts)
+function run_toroidal_verification(opts)
     mkpath(opts.runs_dir)
     mkpath(opts.results_dir)
 
     mR = UniformMesh(opts.nr, 9.5 .. 10.5)
     mZ = UniformMesh(opts.nz, -0.5 .. 0.5)
 
-    # 1. Ideal SNOMHDPotential conservation under DiscreteGradient()
+    # 1. Ideal ToroidalMHDPotential conservation under DiscreteGradient()
     smooth_blobs = ((9.85, 0.05, 0.16, 0.5, 2.0),)
-    m_ideal = SNOMHDPotential(mR, mZ, opts.degree)
-    u_ideal0 = blob_sno_mhd(m_ideal; blobs = smooth_blobs, phi0 = 0.02)
-    pc_ideal = SNOMHDPreconditioner(m_ideal)
+    m_ideal = ToroidalMHDPotential(mR, mZ, opts.degree)
+    u_ideal0 = blob_toroidal_mhd(m_ideal; blobs = smooth_blobs, phi0 = 0.02)
+    pc_ideal = ToroidalMHDPreconditioner(m_ideal)
     ls_ideal = GMRES(;
         maxiter = 100,
         restart = 50,
@@ -153,7 +153,7 @@ function run_sno_verification(opts)
     for k in 1:opts.nt
         st = step!(cache_ideal)
         st.code == GeometricSolvers.SUCCESS ||
-            error("verify_sno_mhd: ideal step $k failed with status $(st.code)")
+            error("verify_toroidal_mhd: ideal step $k failed with status $(st.code)")
         iv = invariants(m_ideal, cache_ideal.u)
         ideal_energy_drift = max(
             ideal_energy_drift, abs(iv.energy - inv_ideal0.energy) / abs(inv_ideal0.energy))
@@ -161,9 +161,9 @@ function run_sno_verification(opts)
             ideal_mass_drift, abs(iv.mass - inv_ideal0.mass) / abs(inv_ideal0.mass))
     end
 
-    # 2. SNOMHDClebsch to SNOMHDPotential momentum-map equivalence
-    m_cl = SNOMHDClebsch(mR, mZ, opts.degree)
-    u_cl0 = blob_sno_mhd(m_cl; blobs = smooth_blobs, alpha0 = 0.01, beta0 = 0.01)
+    # 2. ToroidalMHDClebsch to ToroidalMHDPotential momentum-map equivalence
+    m_cl = ToroidalMHDClebsch(mR, mZ, opts.degree)
+    u_cl0 = blob_toroidal_mhd(m_cl; blobs = smooth_blobs, alpha0 = 0.01, beta0 = 0.01)
     varpi0 = momentum_map(m_cl, u_cl0)
     u_pot_eq = zeros(Float64, state_length(m_ideal))
     lay_cl = layout(m_cl)
@@ -178,12 +178,12 @@ function run_sno_verification(opts)
     clebsch_phi_err = norm(phi_cl .- phi_pot) / max(norm(phi_cl), 1e-15)
     clebsch_equiv_ok = clebsch_phi_err < 1e-10
 
-    # 3. Dissipative multi-blob SNOMHDPotential evolution with viscous preconditioner
-    diss = SNODissipation(opts.D, opts.eta, opts.chi)
-    m_diss = SNOMHDPotential(mR, mZ, opts.degree; dissipation = diss)
-    u_diss0 = multi_blob_sno_mhd(
+    # 3. Dissipative multi-blob ToroidalMHDPotential evolution with viscous preconditioner
+    diss = ToroidalMHDDissipation(opts.D, opts.eta, opts.chi)
+    m_diss = ToroidalMHDPotential(mR, mZ, opts.degree; dissipation = diss)
+    u_diss0 = multi_blob_toroidal_mhd(
         m_diss; n_blobs = opts.n_blobs, seed = opts.seed, phi0 = 0.01)
-    pc_diss = SNOMHDPreconditioner(m_diss)
+    pc_diss = ToroidalMHDPreconditioner(m_diss)
     ls_diss = GMRES(;
         maxiter = 100,
         restart = 50,
@@ -212,7 +212,7 @@ function run_sno_verification(opts)
     for k in 1:opts.nt
         st = step!(cache_diss)
         st.code == GeometricSolvers.SUCCESS ||
-            error("verify_sno_mhd: dissipative step $k failed with status $(st.code)")
+            error("verify_toroidal_mhd: dissipative step $k failed with status $(st.code)")
         iv = invariants(m_diss, cache_diss.u)
         ts[k + 1] = k * opts.dt
         energies[k + 1] = iv.energy
@@ -225,7 +225,7 @@ function run_sno_verification(opts)
     dissipative_min_temperature = minimum(min_T_trace)
 
     # Write CSV trace to --runs-dir
-    csv_path = joinpath(opts.runs_dir, "sno_mhd_verification.csv")
+    csv_path = joinpath(opts.runs_dir, "toroidal_mhd_verification.csv")
     open(csv_path, "w") do io
         println(io, "step,time,energy,kinetic_energy,min_density,min_temperature")
         for k in eachindex(ts)
@@ -235,7 +235,7 @@ function run_sno_verification(opts)
     end
 
     # Write HDF5 archive to --runs-dir
-    h5_path = joinpath(opts.runs_dir, "sno_mhd_verification.h5")
+    h5_path = joinpath(opts.runs_dir, "toroidal_mhd_verification.h5")
     HDF5.h5open(h5_path, "w") do f
         f["time"] = ts
         f["energy"] = energies
@@ -250,20 +250,20 @@ function run_sno_verification(opts)
     # Render CairoMakie summary figure to --results-dir
     fig = Figure(; size = (900, 420))
     ax1 = Axis(fig[1, 1]; xlabel = "t", ylabel = "Kinetic energy K",
-        title = "Dissipative Multi-Blob SNO-MHD")
+        title = "Dissipative Multi-Blob Toroidal MHD")
     lines!(ax1, ts, ke_trace; linewidth = 2)
     ax2 = Axis(fig[1, 2]; xlabel = "t", ylabel = "Minimum field value",
         title = "Positivity Diagnostics")
     lines!(ax2, ts, min_n_trace; linewidth = 2, label = "min n")
     lines!(ax2, ts, min_T_trace; linewidth = 2, label = "min T")
     axislegend(ax2; position = :rb)
-    fig_path = joinpath(opts.results_dir, "sno_mhd_summary.png")
+    fig_path = joinpath(opts.results_dir, "toroidal_mhd_summary.png")
     save(fig_path, fig)
 
     # Write markdown verification report to --results-dir
-    report_path = joinpath(opts.results_dir, "sno_mhd_report.md")
+    report_path = joinpath(opts.results_dir, "toroidal_mhd_report.md")
     open(report_path, "w") do io
-        println(io, "# SNO-MHD Verification Summary")
+        println(io, "# Toroidal MHD Verification Summary")
         println(io)
         println(io, "- Grid: `$(opts.nr) x $(opts.nz)`, degree `p = $(opts.degree)`")
         println(io, "- Steps: `nt = $(opts.nt)`, `dt = $(opts.dt)`")
@@ -277,7 +277,7 @@ function run_sno_verification(opts)
 
     (ideal_energy_drift < 1e-10 && clebsch_equiv_ok &&
      dissipative_min_density > 0.0 && dissipative_min_temperature > 0.0) ||
-        error("verify_sno_mhd: verification threshold check failed")
+        error("verify_toroidal_mhd: verification threshold check failed")
 
     return (;
         ideal_energy_drift = ideal_energy_drift,
@@ -294,8 +294,8 @@ function run_sno_verification(opts)
 end
 
 function main(args = ARGS)
-    opts = parse_sno_args(args)
-    return run_sno_verification(opts)
+    opts = parse_toroidal_args(args)
+    return run_toroidal_verification(opts)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__

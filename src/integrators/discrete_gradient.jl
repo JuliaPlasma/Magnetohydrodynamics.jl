@@ -8,7 +8,7 @@ nonlinear step equation `dg_residual!(F, model, u_prev, u_next, dt) = 0` followe
 For quadratic-energy models that use the default `dg_residual!` and `dg_jvp!` hooks on
 [`AbstractFieldModel`](@ref) (such as [`ReducedMHD`](@ref), [`IdealMHD`](@ref), and
 [`InertialMHD`](@ref)), `DiscreteGradient()` reduces to [`ImplicitMidpoint`](@ref). For
-models with non-quadratic energy (such as [`SNOMHDPotential`](@ref)), the polarized two-point
+models with non-quadratic energy (such as [`ToroidalMHDPotential`](@ref)), the polarized two-point
 discrete gradient conserves total energy, mass, and quadratic Casimirs to solver tolerance.
 """
 struct DiscreteGradient <: AbstractTimeIntegrator end

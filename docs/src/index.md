@@ -27,8 +27,8 @@ time integration and linear/nonlinear solver strategy:
 | [`ReducedMHD`](@ref) (`:coupled`) | 2D Periodic / Dirichlet [`FieldSpace`](@ref) | ``(\omega, \psi, \phi, j[, \lambda])`` | Energy ``E``, ``C_{\mathrm{MH}}``, ``C_{L^2}``, ``C_{\mathrm{CH}}``, circulation | [`ChaconPreconditioner`](@ref) |
 | [`IdealMHD`](@ref) | 2D Periodic / Dirichlet `DeRhamComplex` | ``(V, B, P[, \lambda])`` | Energy ``E``, ``C_{\mathrm{CH}}``, weak ``\nabla\cdot V = \nabla\cdot B = 0``, fluxes | [`IdealMHDPreconditioner`](@ref) |
 | [`InertialMHD`](@ref) | 2D Periodic / Dirichlet `DeRhamComplex`, ``d_e \ge 0`` | ``(V, \bar{B}, B, P[, \lambda])`` | Energy ``\bar{E}``, ``\bar{C}_{\mathrm{CH}}``, weak ``\nabla\cdot V = \nabla\cdot\bar{B} = \nabla\cdot B = 0``, fluxes | [`InertialMHDPreconditioner`](@ref) |
-| [`SNOMHDPotential`](@ref) | Axisymmetric ``(R, Z)`` `Free()`/`Dirichlet()`, ``d\mu = dR\,dZ / R`` | ``(m, \sigma, \zeta, \Phi)`` | Energy ``H = K + U`` ([`DiscreteGradient`](@ref)), mass, quadratic Casimirs | [`SNOMHDPreconditioner`](@ref) |
-| [`SNOMHDClebsch`](@ref) | Axisymmetric ``(R, Z)`` `Free()`/`Dirichlet()`, ``d\mu = dR\,dZ / R`` | ``(m, \sigma, \alpha, \beta, \Phi)`` | Canonical symplectic structure, energy ``H`` ([`DiscreteGradient`](@ref)), weak [`momentum_map`](@ref) | [`SNOMHDPreconditioner`](@ref) |
+| [`ToroidalMHDPotential`](@ref) | Axisymmetric ``(R, Z)`` `Free()`/`Dirichlet()`, ``d\mu = dR\,dZ / R`` | ``(m, \sigma, \zeta, \Phi)`` | Energy ``H = K + U`` ([`DiscreteGradient`](@ref)), mass, quadratic Casimirs | [`ToroidalMHDPreconditioner`](@ref) |
+| [`ToroidalMHDClebsch`](@ref) | Axisymmetric ``(R, Z)`` `Free()`/`Dirichlet()`, ``d\mu = dR\,dZ / R`` | ``(m, \sigma, \alpha, \beta, \Phi)`` | Canonical symplectic structure, energy ``H`` ([`DiscreteGradient`](@ref)), weak [`momentum_map`](@ref) | [`ToroidalMHDPreconditioner`](@ref) |
 
 ## Architecture
 
@@ -40,8 +40,8 @@ The package is organized into four decoupled layers:
    `SimpleSplines.TensorProductBasis`.
 2. **Models and dissipation:** [`AbstractFieldModel`](@ref), [`ReducedMHD`](@ref) (with
    optional Casimir-preserving [`DoubleBracketDissipation`](@ref)), [`IdealMHD`](@ref),
-   [`InertialMHD`](@ref), [`SNOMHDPotential`](@ref) (with optional axisymmetric
-   [`SNODissipation`](@ref)), [`SNOMHDClebsch`](@ref), weak magnetic potential reconstruction
+   [`InertialMHD`](@ref), [`ToroidalMHDPotential`](@ref) (with optional axisymmetric
+   [`ToroidalMHDDissipation`](@ref)), [`ToroidalMHDClebsch`](@ref), weak magnetic potential reconstruction
    [`reconstruct_potential`](@ref), weak momentum-map projection [`momentum_map`](@ref),
    exact discrete [`invariants`](@ref), and pre-flight [`verify_structure`](@ref).
 3. **Time integrators, predictors, and preconditioners:** [`ImplicitMidpoint`](@ref),
@@ -51,7 +51,7 @@ The package is organized into four decoupled layers:
    [`init_integrator`](@ref), [`step!`](@ref), [`integrate!`](@ref), and [`reset!`](@ref),
    and physics-based right preconditioners ([`ChaconPreconditioner`](@ref),
    [`IdealMHDPreconditioner`](@ref), [`InertialMHDPreconditioner`](@ref),
-   [`SNOMHDPreconditioner`](@ref)).
+   [`ToroidalMHDPreconditioner`](@ref)).
 4. **Benchmarks, I/O, and plotting:** fourteen canonical benchmark initial-condition
    constructors across all three model families, self-contained [`RMHDCheckpoint`](@ref) HDF5
    serialization ([`h5save`](@ref), [`h5load`](@ref)), and weak-dependency `CairoMakie`
@@ -98,13 +98,13 @@ true
   [Field Spaces & Brackets](@ref theory-fields-brackets),
   [Reduced MHD](@ref theory-rmhd),
   [Ideal & Inertial MHD](@ref theory-incompressible-mhd),
-  [Dissipative MHD](@ref theory-dissipative-mhd), and
+  [Toroidal MHD](@ref theory-toroidal-mhd), and
   [Integrators & Solvers](@ref theory-integrators-solvers).
 - **Manual:** Follow the workflow guides in
   [Getting Started](@ref manual-getting-started),
   [Reduced MHD](@ref rmhd-manual),
   [Ideal & Inertial MHD](@ref incompressible-mhd-manual),
-  [Dissipative MHD](@ref dissipative-mhd-manual), and
+  [Toroidal MHD](@ref toroidal-mhd-manual), and
   [Benchmarks, I/O & Plotting](@ref manual-benchmarks-io).
 - **Library:** Look up exact signatures and behavior in
   [Field Spaces & Brackets](@ref library-fields),

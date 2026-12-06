@@ -11,14 +11,14 @@ end
 
 Every simulation in `Magnetohydrodynamics.jl` follows the same five-step workflow regardless
 of whether you run [`ReducedMHD`](@ref), [`IdealMHD`](@ref), [`InertialMHD`](@ref),
-[`SNOMHDPotential`](@ref), or [`SNOMHDClebsch`](@ref).
+[`ToroidalMHDPotential`](@ref), or [`ToroidalMHDClebsch`](@ref).
 
 ## The Five-Step Workflow
 
 1. **Choose a 2D B-spline geometry** using `SimpleSplines` (`UniformMesh` or `GradedMesh`,
    `BSplineBasis`, and tensor product `⊗`).
 2. **Construct a model** implementing [`AbstractFieldModel`](@ref) (with optional dissipation
-   such as [`DoubleBracketDissipation`](@ref) or [`SNODissipation`](@ref)).
+   such as [`DoubleBracketDissipation`](@ref) or [`ToroidalMHDDissipation`](@ref)).
 3. **Construct an initial state** using a built-in benchmark constructor or
    [`project_l2`](@ref) / [`project_initial_condition`](@ref), and check structural
    identities with [`verify_structure`](@ref).
@@ -64,8 +64,8 @@ true
   differentiation through `residual!`.
 - Use [`IdealMHD`](@ref) or [`InertialMHD`](@ref) for primitive-variable incompressible MHD
   in compatible de Rham differential-form spaces ``(V, B, P)`` or ``(V, \bar{B}, B, P)``.
-- Use [`SNOMHDPotential`](@ref) for axisymmetric toroidal plasma-blob dynamics (ideal or
-  dissipative with [`SNODissipation`](@ref)) and [`SNOMHDClebsch`](@ref) for canonical
+- Use [`ToroidalMHDPotential`](@ref) for axisymmetric toroidal plasma-blob dynamics (ideal or
+  dissipative with [`ToroidalMHDDissipation`](@ref)) and [`ToroidalMHDClebsch`](@ref) for canonical
   Hamiltonian Clebsch studies and weak [`momentum_map`](@ref) diagnostics.
 
 ### Selecting a Time Integrator
@@ -77,7 +77,7 @@ true
   of classical order ``2s`` (2, 4, or 6) with exact conservation of quadratic invariants.
 - [`DiscreteGradient`](@ref): 1-stage, 2nd-order symmetric method that conserves exact
   non-quadratic total energy ``H = K + U`` (plus mass and quadratic Casimirs) on
-  [`SNOMHDPotential`](@ref) and [`SNOMHDClebsch`](@ref), and reduces to
+  [`ToroidalMHDPotential`](@ref) and [`ToroidalMHDClebsch`](@ref), and reduces to
   [`ImplicitMidpoint`](@ref) on quadratic-energy models.
 
 ### Selecting a Preconditioner and Precision
@@ -86,7 +86,7 @@ true
   matrix-free `GMRES` converges rapidly. For larger grids or stiff Alfvén / viscous steps,
   attach the model's matching right preconditioner ([`ChaconPreconditioner`](@ref),
   [`IdealMHDPreconditioner`](@ref), [`InertialMHDPreconditioner`](@ref), or
-  [`SNOMHDPreconditioner`](@ref)) to `GMRES(; flexible = true, forcing = EisenstatWalkerChoice2(), preconditioner = pc)`.
+  [`ToroidalMHDPreconditioner`](@ref)) to `GMRES(; flexible = true, forcing = EisenstatWalkerChoice2(), preconditioner = pc)`.
 - Every model, integrator, preconditioner, and benchmark supports both `Float64` and
   `Float32` automatically based on the element type of the input B-spline mesh/basis
   (for example `UniformMesh(16, 0.0f0 .. Float32(2π))`). Adjust `f_abstol` appropriately for
