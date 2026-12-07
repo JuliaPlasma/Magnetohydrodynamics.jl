@@ -31,7 +31,9 @@ so that a compat-only bump can be told apart from an interface change.
   Added `MetriplecticMHDPotential` in entropy variables $(m, \tilde{s}, \varpi, \Phi)$ on
   `Free()`/`Dirichlet()` B-spline spaces with measure $d\mu = dR\,dZ / R$, where both total
   mass $M_h$ and physical entropy $S_h$ are exact linear functionals, supporting
-  `wall_bc = :isolated` (default) and `:dirichlet`, exact polarized `DiscreteGradient()` hooks
+  `wall_bc = :isolated` (default) and `:dirichlet` (pinning boundary DOFs to `FieldSpace.lift`
+  when diffusive or conductive dissipation activates those channels while keeping ideal
+  dynamics conservative in both modes), exact polarized `DiscreteGradient()` hooks
   (`dg_residual!`, `dg_jvp!`), Onsager–Casimir $\mathcal{T}$-parity hooks (`time_reversal!`,
   `time_reversal`), composable `AbstractMetriplecticDissipation` / `CompositeDissipation`
   dispatch seams, zero-allocation hot paths in `Float64` and `Float32`, overflow-safe

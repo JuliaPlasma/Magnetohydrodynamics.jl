@@ -17,6 +17,10 @@ abstract type AbstractMetriplecticDissipation <: AbstractDissipation end
 
 @inline _has_active_metriplectic_dissipation(::Nothing) = false
 @inline _has_active_metriplectic_dissipation(::AbstractMetriplecticDissipation) = true
+@inline _pins_wall_m(::Nothing) = false
+@inline _pins_wall_m(::AbstractMetriplecticDissipation) = false
+@inline _pins_wall_stilde(::Nothing) = false
+@inline _pins_wall_stilde(::AbstractMetriplecticDissipation) = false
 
 struct _RawCompositeOps end
 
@@ -68,6 +72,8 @@ function CompositeDissipation(ops...)
 end
 
 @inline _has_active_metriplectic_dissipation(c::CompositeDissipation) = !isempty(c.operators)
+@inline _pins_wall_m(c::CompositeDissipation) = any(_pins_wall_m, c.operators)
+@inline _pins_wall_stilde(c::CompositeDissipation) = any(_pins_wall_stilde, c.operators)
 Base.length(c::CompositeDissipation) = length(c.operators)
 Base.isempty(c::CompositeDissipation) = isempty(c.operators)
 Base.iterate(c::CompositeDissipation, state...) = iterate(c.operators, state...)
@@ -524,10 +530,13 @@ functionals.
 
 Defaults to isolated closed-system boundary conditions (`wall_bc = :isolated`, natural
 no-flux on `Free()` ``V^0_{\mathrm{Free}}``); setting `wall_bc = :dirichlet` pins boundary
-DOFs of ``m`` and ``\tilde{s}`` to their `FieldSpace.lift` background values. Supports
-[`DiscreteGradient`](@ref) via exact two-point discrete-gradient hooks (`dg_residual!`,
-`dg_jvp!`), [`ImplicitMidpoint`](@ref), Onsager–Casimir time-reversal parity via
-[`time_reversal!`](@ref) and [`time_reversal`](@ref), and composable
+DOFs of ``m`` and/or ``\tilde{s}`` to their `FieldSpace.lift` background values whenever
+the attached dissipation operator activates the corresponding diffusive or conductive
+channel (`_pins_wall_m` / `_pins_wall_stilde`), while ideal dynamics keep active `Free()`
+boundary DOFs and conserve energy, mass, entropy, and quadratic Casimirs in both modes.
+Supports [`DiscreteGradient`](@ref) via exact two-point discrete-gradient hooks
+(`dg_residual!`, `dg_jvp!`), [`ImplicitMidpoint`](@ref), Onsager–Casimir time-reversal
+parity via [`time_reversal!`](@ref) and [`time_reversal`](@ref), and composable
 [`AbstractMetriplecticDissipation`](@ref) / [`CompositeDissipation`](@ref) operators.
 One model instance belongs to one task.
 """
@@ -872,8 +881,15 @@ Base.eltype(::Type{<:MetriplecticMHDPotential{T}}) where {T} = T
 field_space(model::MetriplecticMHDPotential) = model.space
 layout(model::MetriplecticMHDPotential) = model.layout
 has_gauge(::MetriplecticMHDPotential) = false
-@inline _metriplectic_pin_wall(model::MetriplecticMHDPotential) = model.wall_bc ===
-                                                                  :dirichlet
+@inline function _metriplectic_pin_wall_m(model::MetriplecticMHDPotential)
+    return model.wall_bc === :dirichlet && _pins_wall_m(model.dissipation)
+end
+@inline function _metriplectic_pin_wall_stilde(model::MetriplecticMHDPotential)
+    return model.wall_bc === :dirichlet && _pins_wall_stilde(model.dissipation)
+end
+@inline function _metriplectic_pin_wall(model::MetriplecticMHDPotential)
+    return _metriplectic_pin_wall_m(model) || _metriplectic_pin_wall_stilde(model)
+end
 
 # ---------------------------------------------------------------------------
 # Vector, aliasing, and lossless precision guards
@@ -892,7 +908,7 @@ end
 end
 
 @noinline function _throw_mt_input_eltype(fn::String, arg::String, gotT::Type)
-    throw(ArgumentError("$fn: $arg element type $gotT must be a non-Bool Real"))
+    throw(ArgumentError("$fn: $arg element type $gotT must be a concrete non-Bool Real"))
 end
 
 @noinline function _throw_mt_narrow(fn::String, outT::Type, reqT::Type)
@@ -911,13 +927,13 @@ end
 end
 
 @inline function _mt_can_store_without_narrowing(::Type{O}, ::Type{V}) where {O, V}
+    if !isconcretetype(O) || !(O <: Real) || O === Bool
+        return false
+    end
+    if !isconcretetype(V) || !(V <: Real) || V === Bool
+        return false
+    end
     O === V && return true
-    if !(O <: Real) || O === Bool
-        return false
-    end
-    if !(V <: Real) || V === Bool
-        return false
-    end
     if O <: AbstractFloat && V <: Integer
         return _int_fits_float_type(V, O)
     end
@@ -928,7 +944,8 @@ end
     Base.has_offset_axes(v) && _throw_mt_offset(fn, arg)
     length(v) == n || _throw_mt_length(fn, arg, length(v), n)
     V = eltype(v)
-    (!(V <: Real) || V === Bool) && _throw_mt_input_eltype(fn, arg, V)
+    (!isconcretetype(V) || !(V <: Real) || V === Bool) &&
+        _throw_mt_input_eltype(fn, arg, V)
     return nothing
 end
 
@@ -1152,6 +1169,23 @@ function _mt_apply_S_m_precomputed!(
     return out
 end
 
+@inline function _mt_mul_div(a::R, b::R, c::R) where {R <: Real}
+    # Divide the smaller-magnitude factor first to compute (a * b) / c without
+    # spurious intermediate overflow.
+    return abs(a) <= abs(b) ? (a / c) * b : a * (b / c)
+end
+
+@inline function _mt_project_load_free!(
+        dst::Matrix{R}, load_buf::Matrix{R}, q_buf::Matrix{R},
+        fs_f::FieldSpace, M_free_mu::SimpleSplines.KroneckerMass,
+        w::_MetriplecticMHDWorkspace{R}
+) where {R}
+    LinearAlgebra.mul!(w.tmp_qR_f, q_buf, fs_f.Y0T)
+    LinearAlgebra.mul!(load_buf, fs_f.X0, w.tmp_qR_f)
+    SimpleSplines.mass_solve!(dst, M_free_mu, load_buf, w.work_free)
+    return dst
+end
+
 # Compute L2(Omega, mu)-projected H_m_hat = M_free_mu \ (load_mu(mu_ch) - load_mu(k))
 # and T_hat = M_free_mu \ load_mu(T) in place. Returns NaN entries (never DomainError)
 # if m_q <= 0 anywhere.
@@ -1210,13 +1244,8 @@ function _mt_compute_functional_derivs!(
         end
     end
 
-    LinearAlgebra.mul!(w.tmp_qR_f, q_hm, fs_f.Y0T)
-    LinearAlgebra.mul!(w.load_hm, fs_f.X0, w.tmp_qR_f)
-    SimpleSplines.mass_solve!(w.H_m_hat, model.M_free_mu, w.load_hm, w.work_free)
-
-    LinearAlgebra.mul!(w.tmp_qR_f, q_T, fs_f.Y0T)
-    LinearAlgebra.mul!(w.load_T, fs_f.X0, w.tmp_qR_f)
-    SimpleSplines.mass_solve!(w.T_hat, model.M_free_mu, w.load_T, w.work_free)
+    _mt_project_load_free!(w.H_m_hat, w.load_hm, q_hm, fs_f, model.M_free_mu, w)
+    _mt_project_load_free!(w.T_hat, w.load_T, q_T, fs_f, model.M_free_mu, w)
     return nothing
 end
 
@@ -1286,15 +1315,15 @@ function _mt_compute_functional_derivs_and_jvp!(
         dpr = dphi_R[i, j]
         dpz = dphi_Z[i, j]
         if mv > zero(R)
-            inv_m = inv(mv)
-            s = stv * inv_m
+            s = stv / mv
             Tv = gm1 * convert(R, V_q[i]) * (mv^gm1) * exp(gm1 * s)
             much = (g_over_gm1 - s) * Tv
-            T_over_m = Tv * inv_m
+            d_dm = _mt_mul_div(Tv, dmv, mv)
+            d_dst = _mt_mul_div(Tv, dstv, mv)
             one_m_s = one(R) - s
-            dTv = gm1 * T_over_m * (one_m_s * dmv + dstv)
-            dmuch = T_over_m *
-                    ((one(R) + gm1 * (one_m_s * one_m_s)) * dmv + gm1 * one_m_s * dstv)
+            dTv = gm1 * (one_m_s * d_dm + d_dst)
+            dmuch = (one(R) + gm1 * (one_m_s * one_m_s)) * d_dm +
+                    gm1 * one_m_s * d_dst
             w_ij = convert(R, W_w[i, j])
             q_hm[i, j] = w_ij * much - convert(R, half_R2_W_w[i, j]) * (pr * pr + pz * pz)
             q_T[i, j] = w_ij * Tv
@@ -1308,21 +1337,10 @@ function _mt_compute_functional_derivs_and_jvp!(
         end
     end
 
-    LinearAlgebra.mul!(w.tmp_qR_f, q_hm, fs_f.Y0T)
-    LinearAlgebra.mul!(w.load_hm, fs_f.X0, w.tmp_qR_f)
-    SimpleSplines.mass_solve!(w.H_m_hat, model.M_free_mu, w.load_hm, w.work_free)
-
-    LinearAlgebra.mul!(w.tmp_qR_f, q_T, fs_f.Y0T)
-    LinearAlgebra.mul!(w.load_T, fs_f.X0, w.tmp_qR_f)
-    SimpleSplines.mass_solve!(w.T_hat, model.M_free_mu, w.load_T, w.work_free)
-
-    LinearAlgebra.mul!(w.tmp_qR_f, q_dhm, fs_f.Y0T)
-    LinearAlgebra.mul!(w.load_dhm, fs_f.X0, w.tmp_qR_f)
-    SimpleSplines.mass_solve!(w.dH_m_hat, model.M_free_mu, w.load_dhm, w.work_free)
-
-    LinearAlgebra.mul!(w.tmp_qR_f, q_dT, fs_f.Y0T)
-    LinearAlgebra.mul!(w.load_dT, fs_f.X0, w.tmp_qR_f)
-    SimpleSplines.mass_solve!(w.dT_hat, model.M_free_mu, w.load_dT, w.work_free)
+    _mt_project_load_free!(w.H_m_hat, w.load_hm, q_hm, fs_f, model.M_free_mu, w)
+    _mt_project_load_free!(w.T_hat, w.load_T, q_T, fs_f, model.M_free_mu, w)
+    _mt_project_load_free!(w.dH_m_hat, w.load_dhm, q_dhm, fs_f, model.M_free_mu, w)
+    _mt_project_load_free!(w.dT_hat, w.load_dT, q_dT, fs_f, model.M_free_mu, w)
     return nothing
 end
 
@@ -1381,13 +1399,8 @@ function _mt_compute_dg_functional_derivs!(
         q_T[i, j] = w_ij * T_b
     end
 
-    LinearAlgebra.mul!(w.tmp_qR_f, q_hm, fs_f.Y0T)
-    LinearAlgebra.mul!(w.load_hm, fs_f.X0, w.tmp_qR_f)
-    SimpleSplines.mass_solve!(w.H_m_hat, model.M_free_mu, w.load_hm, w.work_free)
-
-    LinearAlgebra.mul!(w.tmp_qR_f, q_T, fs_f.Y0T)
-    LinearAlgebra.mul!(w.load_T, fs_f.X0, w.tmp_qR_f)
-    SimpleSplines.mass_solve!(w.T_hat, model.M_free_mu, w.load_T, w.work_free)
+    _mt_project_load_free!(w.H_m_hat, w.load_hm, q_hm, fs_f, model.M_free_mu, w)
+    _mt_project_load_free!(w.T_hat, w.load_T, q_T, fs_f, model.M_free_mu, w)
     return nothing
 end
 
@@ -1448,18 +1461,16 @@ function _mt_compute_dg_functional_derivs_and_jvp!(
     Q_R, Q_Z = size(m1_q)
     @inbounds for j in 1:Q_Z, i in 1:Q_R
 
-        hm_b, T_b, dhm_dm2, dhm_ds2,
-        dT_dm2, dT_ds2 = _dg_internal_energy_with_partials_unchecked(
-            m1_q[i, j], st1_q[i, j], m2_q[i, j], st2_q[i, j], convert(R, V_q[i]), gamma)
+        hm_b, T_b, dhm_v, dT_v = _dg_internal_energy_jvp_unchecked(
+            m1_q[i, j], st1_q[i, j], m2_q[i, j], st2_q[i, j],
+            dm_q[i, j], dst_q[i, j], convert(R, V_q[i]), gamma)
         w_ij = convert(R, W_w[i, j])
-        dmv = dm_q[i, j]
-        dstv = dst_q[i, j]
         q_hm[i, j] = w_ij * hm_b -
                      convert(R, half_R2_W_w[i, j]) *
                      (p1_R[i, j] * p2_R[i, j] + p1_Z[i, j] * p2_Z[i, j])
         q_T[i, j] = w_ij * T_b
-        q_dhm[i, j] = w_ij * (dhm_dm2 * dmv + dhm_ds2 * dstv)
-        q_dT[i, j] = w_ij * (dT_dm2 * dmv + dT_ds2 * dstv)
+        q_dhm[i, j] = w_ij * dhm_v
+        q_dT[i, j] = w_ij * dT_v
     end
 
     # Reuse phi2_R / phi2_Z for grad(dphi) to subtract delta k_DG = 0.5 * R^2 * (grad phi_prev . grad dphi)
@@ -1473,21 +1484,10 @@ function _mt_compute_dg_functional_derivs_and_jvp!(
                        (p1_R[i, j] * p2_R[i, j] + p1_Z[i, j] * p2_Z[i, j])
     end
 
-    LinearAlgebra.mul!(w.tmp_qR_f, q_hm, fs_f.Y0T)
-    LinearAlgebra.mul!(w.load_hm, fs_f.X0, w.tmp_qR_f)
-    SimpleSplines.mass_solve!(w.H_m_hat, model.M_free_mu, w.load_hm, w.work_free)
-
-    LinearAlgebra.mul!(w.tmp_qR_f, q_T, fs_f.Y0T)
-    LinearAlgebra.mul!(w.load_T, fs_f.X0, w.tmp_qR_f)
-    SimpleSplines.mass_solve!(w.T_hat, model.M_free_mu, w.load_T, w.work_free)
-
-    LinearAlgebra.mul!(w.tmp_qR_f, q_dhm, fs_f.Y0T)
-    LinearAlgebra.mul!(w.load_dhm, fs_f.X0, w.tmp_qR_f)
-    SimpleSplines.mass_solve!(w.dH_m_hat, model.M_free_mu, w.load_dhm, w.work_free)
-
-    LinearAlgebra.mul!(w.tmp_qR_f, q_dT, fs_f.Y0T)
-    LinearAlgebra.mul!(w.load_dT, fs_f.X0, w.tmp_qR_f)
-    SimpleSplines.mass_solve!(w.dT_hat, model.M_free_mu, w.load_dT, w.work_free)
+    _mt_project_load_free!(w.H_m_hat, w.load_hm, q_hm, fs_f, model.M_free_mu, w)
+    _mt_project_load_free!(w.T_hat, w.load_T, q_T, fs_f, model.M_free_mu, w)
+    _mt_project_load_free!(w.dH_m_hat, w.load_dhm, q_dhm, fs_f, model.M_free_mu, w)
+    _mt_project_load_free!(w.dT_hat, w.load_dT, q_dT, fs_f, model.M_free_mu, w)
     return nothing
 end
 
@@ -1520,10 +1520,8 @@ function mass_apply!(
 
     _apply_mass!(m_out, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, m_in)
     _apply_mass!(st_out, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, st_in)
-    if _metriplectic_pin_wall(model)
-        _mt_zero_boundary!(m_out)
-        _mt_zero_boundary!(st_out)
-    end
+    _metriplectic_pin_wall_m(model) && _mt_zero_boundary!(m_out)
+    _metriplectic_pin_wall_stilde(model) && _mt_zero_boundary!(st_out)
     _apply_mass!(vp_out, w.tmp_d, model.M_R_dir_mu, model.M_Z_dir_T, vp_in)
     fill!(p_out, zero(eltype(out)))
     return out
@@ -1596,8 +1594,10 @@ function residual!(
         r_m, r_stilde, r_varpi, model, model.dissipation, model.diss_work,
         m, stilde, varpi, phi, w.H_m_hat, w.T_hat, w, R)
 
-    if _metriplectic_pin_wall(model)
+    if _metriplectic_pin_wall_m(model)
         _mt_set_boundary_residual!(r_m, m, model.space.dynamical.m.lift)
+    end
+    if _metriplectic_pin_wall_stilde(model)
         _mt_set_boundary_residual!(r_stilde, stilde, model.space.dynamical.stilde.lift)
     end
 
@@ -1686,10 +1686,8 @@ function jvp!(
         m, stilde, varpi, phi, w.H_m_hat, w.T_hat,
         dm, dstilde, dvarpi, dphi, w.dH_m_hat, w.dT_hat, w, R)
 
-    if _metriplectic_pin_wall(model)
-        _mt_set_boundary_jvp!(Jv_m, dm)
-        _mt_set_boundary_jvp!(Jv_stilde, dstilde)
-    end
+    _metriplectic_pin_wall_m(model) && _mt_set_boundary_jvp!(Jv_m, dm)
+    _metriplectic_pin_wall_stilde(model) && _mt_set_boundary_jvp!(Jv_stilde, dstilde)
 
     return Jv
 end
@@ -1795,8 +1793,10 @@ function dg_residual!(
         m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
         w.phi_pad, w.H_m_hat, w.T_hat, dt_R, w, R)
 
-    if _metriplectic_pin_wall(model)
+    if _metriplectic_pin_wall_m(model)
         _mt_set_boundary_dg_residual!(F_m, m_next, model.space.dynamical.m.lift, c)
+    end
+    if _metriplectic_pin_wall_stilde(model)
         _mt_set_boundary_dg_residual!(F_st, st_next, model.space.dynamical.stilde.lift, c)
     end
 
@@ -1922,10 +1922,8 @@ function dg_jvp!(
         w.phi_pad, w.H_m_hat, w.T_hat,
         dm, dst, dvp, dp, w.dH_m_hat, w.dT_hat, dt_R, w, R)
 
-    if _metriplectic_pin_wall(model)
-        _mt_set_boundary_dg_jvp!(Jv_m, dm, c)
-        _mt_set_boundary_dg_jvp!(Jv_st, dst, c)
-    end
+    _metriplectic_pin_wall_m(model) && _mt_set_boundary_dg_jvp!(Jv_m, dm, c)
+    _metriplectic_pin_wall_stilde(model) && _mt_set_boundary_dg_jvp!(Jv_st, dst, c)
 
     return Jv
 end
@@ -2439,7 +2437,7 @@ function _verify_invariants(
         tp_rel = tp_abs / tp_scale
     end
 
-    # 3. Semi-discrete conservation rates (ideal + isolated walls)
+    # 3. Semi-discrete conservation rates (ideal dynamics with unpinned walls)
     e_ok = true
     e_rel = zero(T)
     m_ok = true
@@ -2715,8 +2713,10 @@ function blob_metriplectic_mhd(
 
     _project_mt_blobs!(
         m_c, st_c, model, parsed; fn = "blob_metriplectic_mhd", fallback_lumped = true)
-    if _metriplectic_pin_wall(model)
+    if _metriplectic_pin_wall_m(model)
         _mt_pin_boundary!(m_c, model.space.dynamical.m.lift)
+    end
+    if _metriplectic_pin_wall_stilde(model)
         _mt_pin_boundary!(st_c, model.space.dynamical.stilde.lift)
     end
     _init_mt_phi_varpi!(p_c, vp_c, m_c, model, phi0_T)
@@ -2806,8 +2806,10 @@ function multi_blob_metriplectic_mhd(
     _project_mt_blobs!(
         m_c, st_c, model, parsed;
         fn = "multi_blob_metriplectic_mhd", fallback_lumped = true)
-    if _metriplectic_pin_wall(model)
+    if _metriplectic_pin_wall_m(model)
         _mt_pin_boundary!(m_c, model.space.dynamical.m.lift)
+    end
+    if _metriplectic_pin_wall_stilde(model)
         _mt_pin_boundary!(st_c, model.space.dynamical.stilde.lift)
     end
     _init_mt_phi_varpi!(p_c, vp_c, m_c, model, phi0_T)

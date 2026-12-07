@@ -5,6 +5,98 @@
 # Smooth sinh(x) / x and its derivative (cancellation-free for all real x)
 # ---------------------------------------------------------------------------
 
+const _SINHC_C_64 = (
+    1.0,
+    1.0 / 6.0,
+    1.0 / 120.0,
+    1.0 / 5040.0,
+    1.0 / 362880.0,
+    1.0 / 39916800.0,
+    1.0 / 6227020800.0,
+    1.0 / 1307674368000.0,
+    1.0 / 355687428096000.0,
+    1.0 / 121645100408832000.0,
+    1.0 / 51090942171709440000.0,
+    1.0 / 25852016738884976640000.0
+)
+
+const _SINHC_D_64 = (
+    2.0 / 6.0,
+    4.0 / 120.0,
+    6.0 / 5040.0,
+    8.0 / 362880.0,
+    10.0 / 39916800.0,
+    12.0 / 6227020800.0,
+    14.0 / 1307674368000.0,
+    16.0 / 355687428096000.0,
+    18.0 / 121645100408832000.0,
+    20.0 / 51090942171709440000.0,
+    22.0 / 25852016738884976640000.0
+)
+
+const _SINHC_C_32 = (
+    1.0f0,
+    Float32(1.0 / 6.0),
+    Float32(1.0 / 120.0),
+    Float32(1.0 / 5040.0),
+    Float32(1.0 / 362880.0),
+    Float32(1.0 / 39916800.0)
+)
+
+const _SINHC_D_32 = (
+    Float32(2.0 / 6.0),
+    Float32(4.0 / 120.0),
+    Float32(6.0 / 5040.0),
+    Float32(8.0 / 362880.0),
+    Float32(10.0 / 39916800.0)
+)
+
+const _ATANHC_C_64 = (
+    1.0,
+    1.0 / 3.0,
+    1.0 / 5.0,
+    1.0 / 7.0,
+    1.0 / 9.0,
+    1.0 / 11.0,
+    1.0 / 13.0,
+    1.0 / 15.0,
+    1.0 / 17.0,
+    1.0 / 19.0,
+    1.0 / 21.0,
+    1.0 / 23.0
+)
+
+const _ATANHC_D_64 = (
+    2.0 / 3.0,
+    4.0 / 5.0,
+    6.0 / 7.0,
+    8.0 / 9.0,
+    10.0 / 11.0,
+    12.0 / 13.0,
+    14.0 / 15.0,
+    16.0 / 17.0,
+    18.0 / 19.0,
+    20.0 / 21.0,
+    22.0 / 23.0
+)
+
+const _ATANHC_C_32 = (
+    1.0f0,
+    Float32(1.0 / 3.0),
+    Float32(1.0 / 5.0),
+    Float32(1.0 / 7.0),
+    Float32(1.0 / 9.0),
+    Float32(1.0 / 11.0)
+)
+
+const _ATANHC_D_32 = (
+    Float32(2.0 / 3.0),
+    Float32(4.0 / 5.0),
+    Float32(6.0 / 7.0),
+    Float32(8.0 / 9.0),
+    Float32(10.0 / 11.0)
+)
+
 @inline function _sinhc_val(x::R) where {R <: Real}
     ax = abs(x)
     if ax <= one(R)
@@ -22,59 +114,11 @@
             end
             return acc
         elseif eps(one(R)) < 1e-10
-            # Float64-grade Horner polynomial up to x^22 / 23!
-            c11 = inv(convert(R, 25852016738884976640000.0))
-            c10 = inv(convert(R, 51090942171709440000.0))
-            c9 = inv(convert(R, 121645100408832000.0))
-            c8 = inv(convert(R, 355687428096000.0))
-            c7 = inv(convert(R, 1307674368000.0))
-            c6 = inv(convert(R, 6227020800.0))
-            c5 = inv(convert(R, 39916800.0))
-            c4 = inv(convert(R, 362880.0))
-            c3 = inv(convert(R, 5040.0))
-            c2 = inv(convert(R, 120.0))
-            c1 = inv(convert(R, 6.0))
-            return muladd(
-                x2,
-                muladd(
-                    x2,
-                    muladd(
-                        x2,
-                        muladd(
-                            x2,
-                            muladd(
-                                x2,
-                                muladd(
-                                    x2,
-                                    muladd(
-                                        x2,
-                                        muladd(
-                                            x2,
-                                            muladd(
-                                                x2,
-                                                muladd(x2, muladd(x2, c11, c10), c9),
-                                                c8),
-                                            c7),
-                                        c6),
-                                    c5),
-                                c4),
-                            c3),
-                        c2),
-                    c1),
-                one(R)
-            )
+            # Float64-grade polynomial up to x^22 / 23!
+            return evalpoly(x2, _SINHC_C_64)
         else
-            # Float32-grade Horner polynomial up to x^10 / 11!
-            c5 = inv(convert(R, 39916800.0))
-            c4 = inv(convert(R, 362880.0))
-            c3 = inv(convert(R, 5040.0))
-            c2 = inv(convert(R, 120.0))
-            c1 = inv(convert(R, 6.0))
-            return muladd(
-                x2,
-                muladd(x2, muladd(x2, muladd(x2, muladd(x2, c5, c4), c3), c2), c1),
-                one(R)
-            )
+            # Float32-grade polynomial up to x^10 / 11!
+            return evalpoly(x2, _SINHC_C_32)
         end
     end
     return sinh(x) / x
@@ -85,20 +129,12 @@ end
     if ax <= one(R)
         x2 = x * x
         if eps(one(R)) < 1e-20
-            acc = one(R)
-            term = one(R)
-            k = 1
-            tol = eps(one(R))
-            while true
-                term = term * x2 / convert(R, (2 * k) * (2 * k + 1))
-                acc += term
-                abs(term) <= tol * abs(acc) && break
-                k += 1
-            end
+            acc = _sinhc_val(x)
             # d/dx (sinh(x) / x) = x * sum_{k >= 1} (2k) * x^(2k - 2) / (2k + 1)!
             dacc_x = zero(R)
             dterm_x = one(R)
             k = 1
+            tol = eps(one(R))
             while true
                 dterm_x = dterm_x / convert(R, (2 * k) * (2 * k + 1))
                 contrib = convert(R, 2 * k) * dterm_x
@@ -109,106 +145,9 @@ end
             end
             return acc, x * dacc_x
         elseif eps(one(R)) < 1e-10
-            c11 = inv(convert(R, 25852016738884976640000.0))
-            c10 = inv(convert(R, 51090942171709440000.0))
-            c9 = inv(convert(R, 121645100408832000.0))
-            c8 = inv(convert(R, 355687428096000.0))
-            c7 = inv(convert(R, 1307674368000.0))
-            c6 = inv(convert(R, 6227020800.0))
-            c5 = inv(convert(R, 39916800.0))
-            c4 = inv(convert(R, 362880.0))
-            c3 = inv(convert(R, 5040.0))
-            c2 = inv(convert(R, 120.0))
-            c1 = inv(convert(R, 6.0))
-            val = muladd(
-                x2,
-                muladd(
-                    x2,
-                    muladd(
-                        x2,
-                        muladd(
-                            x2,
-                            muladd(
-                                x2,
-                                muladd(
-                                    x2,
-                                    muladd(
-                                        x2,
-                                        muladd(
-                                            x2,
-                                            muladd(
-                                                x2,
-                                                muladd(x2, muladd(x2, c11, c10), c9),
-                                                c8),
-                                            c7),
-                                        c6),
-                                    c5),
-                                c4),
-                            c3),
-                        c2),
-                    c1),
-                one(R)
-            )
-            d11 = convert(R, 22) * c11
-            d10 = convert(R, 20) * c10
-            d9 = convert(R, 18) * c9
-            d8 = convert(R, 16) * c8
-            d7 = convert(R, 14) * c7
-            d6 = convert(R, 12) * c6
-            d5 = convert(R, 10) * c5
-            d4 = convert(R, 8) * c4
-            d3 = convert(R, 6) * c3
-            d2 = convert(R, 4) * c2
-            d1 = convert(R, 2) * c1
-            dval = x * muladd(
-                x2,
-                muladd(
-                    x2,
-                    muladd(
-                        x2,
-                        muladd(
-                            x2,
-                            muladd(
-                                x2,
-                                muladd(
-                                    x2,
-                                    muladd(
-                                        x2,
-                                        muladd(
-                                            x2,
-                                            muladd(x2, muladd(x2, d11, d10), d9),
-                                            d8),
-                                        d7),
-                                    d6),
-                                d5),
-                            d4),
-                        d3),
-                    d2),
-                d1
-            )
-            return val, dval
+            return evalpoly(x2, _SINHC_C_64), x * evalpoly(x2, _SINHC_D_64)
         else
-            c5 = inv(convert(R, 39916800.0))
-            c4 = inv(convert(R, 362880.0))
-            c3 = inv(convert(R, 5040.0))
-            c2 = inv(convert(R, 120.0))
-            c1 = inv(convert(R, 6.0))
-            val = muladd(
-                x2,
-                muladd(x2, muladd(x2, muladd(x2, muladd(x2, c5, c4), c3), c2), c1),
-                one(R)
-            )
-            d5 = convert(R, 10) * c5
-            d4 = convert(R, 8) * c4
-            d3 = convert(R, 6) * c3
-            d2 = convert(R, 4) * c2
-            d1 = convert(R, 2) * c1
-            dval = x * muladd(
-                x2,
-                muladd(x2, muladd(x2, muladd(x2, d5, d4), d3), d2),
-                d1
-            )
-            return val, dval
+            return evalpoly(x2, _SINHC_C_32), x * evalpoly(x2, _SINHC_D_32)
         end
     end
     sh = sinh(x)
@@ -253,56 +192,11 @@ end
         end
         return acc
     elseif eps(one(R)) < 1e-10
-        # 1 + u^2/3 + u^4/5 + u^6/7 + ... + u^22/23 (exact to < 1 ulp for |u| <= 0.2)
-        return muladd(
-            u2,
-            muladd(
-                u2,
-                muladd(
-                    u2,
-                    muladd(
-                        u2,
-                        muladd(
-                            u2,
-                            muladd(
-                                u2,
-                                muladd(
-                                    u2,
-                                    muladd(
-                                        u2,
-                                        muladd(
-                                            u2,
-                                            muladd(
-                                                u2,
-                                                muladd(u2, inv(convert(R, 23)),
-                                                    inv(convert(R, 21))),
-                                                inv(convert(R, 19))),
-                                            inv(convert(R, 17))),
-                                        inv(convert(R, 15))),
-                                    inv(convert(R, 13))),
-                                inv(convert(R, 11))),
-                            inv(convert(R, 9))),
-                        inv(convert(R, 7))),
-                    inv(convert(R, 5))),
-                inv(convert(R, 3))),
-            one(R)
-        )
+        # 1 + u^2/3 + u^4/5 + ... + u^22/23 (exact to < 1 ulp for |u| <= 0.2)
+        return evalpoly(u2, _ATANHC_C_64)
     else
         # 1 + u^2/3 + u^4/5 + u^6/7 + u^8/9 + u^10/11 (exact to < 1 ulp for |u| <= 0.2 in Float32)
-        return muladd(
-            u2,
-            muladd(
-                u2,
-                muladd(
-                    u2,
-                    muladd(
-                        u2,
-                        muladd(u2, inv(convert(R, 11)), inv(convert(R, 9))),
-                        inv(convert(R, 7))),
-                    inv(convert(R, 5))),
-                inv(convert(R, 3))),
-            one(R)
-        )
+        return evalpoly(u2, _ATANHC_C_32)
     end
 end
 
@@ -328,61 +222,49 @@ end
         end
         return acc, u * dacc
     elseif eps(one(R)) < 1e-10
-        S = _atanhc_poly(u2)
-        dS_over_u = muladd(
-            u2,
-            muladd(
-                u2,
-                muladd(
-                    u2,
-                    muladd(
-                        u2,
-                        muladd(
-                            u2,
-                            muladd(
-                                u2,
-                                muladd(
-                                    u2,
-                                    muladd(
-                                        u2,
-                                        muladd(
-                                            u2,
-                                            muladd(
-                                                u2,
-                                                convert(R, 22) / convert(R, 23),
-                                                convert(R, 20) / convert(R, 21)),
-                                            convert(R, 18) / convert(R, 19)),
-                                        convert(R, 16) / convert(R, 17)),
-                                    convert(R, 14) / convert(R, 15)),
-                                convert(R, 12) / convert(R, 13)),
-                            convert(R, 10) / convert(R, 11)),
-                        convert(R, 8) / convert(R, 9)),
-                    convert(R, 6) / convert(R, 7)),
-                convert(R, 4) / convert(R, 5)),
-            convert(R, 2) / convert(R, 3)
-        )
-        return S, u * dS_over_u
+        return evalpoly(u2, _ATANHC_C_64), u * evalpoly(u2, _ATANHC_D_64)
     else
-        S = _atanhc_poly(u2)
-        dS_over_u = muladd(
-            u2,
-            muladd(
-                u2,
-                muladd(
-                    u2,
-                    muladd(
-                        u2,
-                        convert(R, 10) / convert(R, 11),
-                        convert(R, 8) / convert(R, 9)),
-                    convert(R, 6) / convert(R, 7)),
-                convert(R, 4) / convert(R, 5)),
-            convert(R, 2) / convert(R, 3)
-        )
-        return S, u * dS_over_u
+        return evalpoly(u2, _ATANHC_C_32), u * evalpoly(u2, _ATANHC_D_32)
     end
 end
 
+# Degree-1 homogeneous Borchardt iteration for subnormal/near-floatmin arguments so
+# automatic differentiation never forms an overflowing 1 / (a + b) or 1 / a dual partial.
+@inline function _logmean_borchardt(a::R, b::R) where {R <: Real}
+    P = typeof(eps(one(R)))
+    half = inv(convert(R, 2))
+    if a == b
+        big_thresh = floatmax(P) * convert(P, 0.25)
+        return max(a, b) > big_thresh ? (a * half + b * half) : (a + b) * half
+    end
+    shift = P === Float32 ? 32 : 64
+    s_up = ldexp(one(P), shift)
+    use_scale = max(a, b) <= floatmax(P) / (convert(P, 4) * s_up)
+    if use_scale
+        as = a * s_up
+        bs = b * s_up
+        x = half * (as + bs)
+        y = sqrt(as) * sqrt(bs)
+    else
+        x = half * a + half * b
+        y = sqrt(a) * sqrt(b)
+    end
+    tol = eps(one(R))
+    for _ in 1:64
+        x_next = half * (x + y)
+        y_next = sqrt(x_next) * sqrt(y)
+        x, y = x_next, y_next
+        abs(x - y) <= tol * abs(x) && break
+    end
+    res = (x + convert(R, 2) * y) / convert(R, 3)
+    return use_scale ? res / s_up : res
+end
+
 @inline function _logmean_unchecked(a::R, b::R) where {R <: Real}
+    P = typeof(eps(one(R)))
+    if P !== BigFloat && min(a, b) <= convert(P, 8) * floatmin(P)
+        return _logmean_borchardt(a, b)
+    end
     u, avg = _logmean_u_and_avg(a, b)
     tau = convert(R, 0.2)
     if abs(u) <= tau
@@ -417,59 +299,52 @@ end
     return lm, da, db
 end
 
+@inline function _validate_logmean_args(a::Real, b::Real)
+    if a isa Bool || b isa Bool
+        throw(ArgumentError(
+            "logmean: arguments must be non-Bool Real numbers, got ($(repr(a)), $(repr(b)))"))
+    end
+    R = float(promote_type(typeof(a), typeof(b)))
+    aR = convert(R, a)
+    bR = convert(R, b)
+    if isnan(aR) || isnan(bR)
+        return R, aR, bR, true
+    end
+    if !(isfinite(aR) && isfinite(bR))
+        throw(ArgumentError(
+            "logmean: arguments must be finite positive Real numbers, got ($(repr(a)), $(repr(b)))"))
+    end
+    if !(aR > zero(R) && bR > zero(R))
+        throw(ArgumentError(
+            "logmean: arguments must be positive Real numbers, got ($(repr(a)), $(repr(b)))"))
+    end
+    return R, aR, bR, false
+end
+
 @doc raw"""
     logmean(a::Real, b::Real)
 
 Compute the logarithmic mean ``\Lambda(a, b) = (b - a) / (\ln b - \ln a)`` for positive
 real arguments ``a > 0`` and ``b > 0``.
 
-Uses a smooth even Taylor expansion in ``u = (b - a) / (b + a)`` around ``a = b`` so that
+Uses a smooth even Taylor expansion in ``u = (b - a) / (b + a)`` around ``a = b`` (and a
+degree-1 homogeneous Borchardt iteration near the subnormal threshold) so that
 `logmean(a, a) == a` and automatic differentiation through `logmean` remains accurate to
-machine precision across `Float64`, `Float32`, and `BigFloat`, including near coincidence
-and near extreme floating-point scales. Propagates `NaN` inputs and throws `ArgumentError`
-for `Bool`, non-positive, or infinite arguments.
+machine precision across `Float64`, `Float32`, and `BigFloat`, including near coincidence,
+at subnormal scales, and near `floatmax`. Propagates `NaN` inputs and throws
+`ArgumentError` for `Bool`, non-positive, or infinite arguments.
 """
 function logmean(a::Real, b::Real)
-    if a isa Bool || b isa Bool
-        throw(ArgumentError(
-            "logmean: arguments must be non-Bool Real numbers, got ($(repr(a)), $(repr(b)))"))
-    end
-    R = float(promote_type(typeof(a), typeof(b)))
-    aR = convert(R, a)
-    bR = convert(R, b)
-    if isnan(aR) || isnan(bR)
-        return convert(R, NaN)
-    end
-    if !(isfinite(aR) && isfinite(bR))
-        throw(ArgumentError(
-            "logmean: arguments must be finite positive Real numbers, got ($(repr(a)), $(repr(b)))"))
-    end
-    if !(aR > zero(R) && bR > zero(R))
-        throw(ArgumentError(
-            "logmean: arguments must be positive Real numbers, got ($(repr(a)), $(repr(b)))"))
-    end
+    R, aR, bR, has_nan = _validate_logmean_args(a, b)
+    has_nan && return convert(R, NaN)
     return _logmean_unchecked(aR, bR)
 end
 
 function _logmean_with_partials(a::Real, b::Real)
-    if a isa Bool || b isa Bool
-        throw(ArgumentError(
-            "logmean: arguments must be non-Bool Real numbers, got ($(repr(a)), $(repr(b)))"))
-    end
-    R = float(promote_type(typeof(a), typeof(b)))
-    aR = convert(R, a)
-    bR = convert(R, b)
-    if isnan(aR) || isnan(bR)
+    R, aR, bR, has_nan = _validate_logmean_args(a, b)
+    if has_nan
         nanR = convert(R, NaN)
         return nanR, nanR, nanR
-    end
-    if !(isfinite(aR) && isfinite(bR))
-        throw(ArgumentError(
-            "logmean: arguments must be finite positive Real numbers, got ($(repr(a)), $(repr(b)))"))
-    end
-    if !(aR > zero(R) && bR > zero(R))
-        throw(ArgumentError(
-            "logmean: arguments must be positive Real numbers, got ($(repr(a)), $(repr(b)))"))
     end
     return _logmean_with_partials_unchecked(aR, bR)
 end
@@ -527,7 +402,7 @@ end
         n::Real, T_val::Real, R_val::Real, gamma::Real
 )
     nR, TR, rR, gR = promote(n, T_val, R_val, gamma)
-    m = nR * (rR * rR)
+    m = (nR * rR) * rR
     s = _specific_entropy_from_nT(nR, TR, gR)
     return m, m * s
 end
@@ -546,10 +421,9 @@ end
     mR, stR, rR, gR = promote(m, stilde, R_val, gamma)
     R = typeof(mR)
     gm1 = gR - one(R)
-    n = mR / (rR * rR)
+    n = (mR / rR) / rR
     s = stR / mR
-    V = (rR^(convert(R, 2) - convert(R, 2) * gR)) / gm1
-    T_val = gm1 * V * (mR^gm1) * exp(gm1 * s)
+    T_val = (n^gm1) * exp(gm1 * s)
     p = n * T_val
     return n, p, T_val, s
 end
@@ -558,115 +432,193 @@ end
 # Symmetric 2-variable coordinate-increment (Itoh-Abe) discrete gradient of u(m, stilde)
 # ---------------------------------------------------------------------------
 
+# Power-of-two rescaling shift k so ldexp(max(m1, m2), k) sits near O(1) whenever density
+# approaches extreme scales, preventing intermediate overflow/underflow in m^gamma and 1/m^2.
+@inline function _dg_scale_shift(mmax::R) where {R <: Real}
+    P = typeof(eps(one(R)))
+    P === BigFloat && return 0
+    e = exponent(mmax)
+    thresh = P === Float32 ? 10 : 60
+    abs(e) <= thresh && return 0
+    max_shift = exponent(floatmax(P)) - 1
+    return clamp(-e, -max_shift, max_shift)
+end
+
+@inline function _dg_apply_pow2_scale(val::R, V::R, k::Int, ex::R) where {R <: Real}
+    P = typeof(eps(one(R)))
+    e_min = exponent(floatmin(P))
+    e_max = exponent(floatmax(P))
+    if -k >= e_min && -k <= e_max
+        return val * (V * (convert(R, ldexp(one(P), -k))^ex))
+    end
+    k1 = div(k, 2)
+    k2 = k - k1
+    p1 = convert(R, ldexp(one(P), -k1))^ex
+    p2 = convert(R, ldexp(one(P), -k2))^ex
+    return (val * p1) * (V * p2)
+end
+
 @inline function _dg_s_step_val(
         m::R, st1::R, st2::R, V::R, gamma::R
 ) where {R <: Real}
+    k = _dg_scale_shift(m)
+    if k != 0
+        ms = ldexp(m, k)
+        st1s = ldexp(st1, k)
+        st2s = ldexp(st2, k)
+        V_eff = one(R)
+    else
+        ms, st1s, st2s, V_eff = m, st1, st2, V
+    end
     gm1 = gamma - one(R)
-    inv_m = inv(m)
-    a1 = gm1 * st1 * inv_m
-    a2 = gm1 * st2 * inv_m
+    a1 = gm1 * (st1s / ms)
+    a2 = gm1 * (st2s / ms)
     half = inv(convert(R, 2))
     abar = half * (a1 + a2)
     delta = half * (a2 - a1)
-    if abs(delta) <= one(R)
-        A = gm1 * V * (m^gm1) * exp(abar)
-        return A * _sinhc_val(delta)
+    Tb = if abs(delta) <= one(R)
+        A = gm1 * V_eff * (ms^gm1) * exp(abar)
+        A * _sinhc_val(delta)
+    else
+        mg = V_eff * (ms^gamma)
+        mg * (exp(a2) - exp(a1)) / (st2s - st1s)
     end
-    mg = V * (m^gamma)
-    return mg * (exp(a2) - exp(a1)) / (st2 - st1)
+    return k != 0 ? _dg_apply_pow2_scale(Tb, V, k, gm1) : Tb
 end
 
 @inline function _dg_s_step_with_partials(
         m::R, st1::R, st2::R, V::R, gamma::R
 ) where {R <: Real}
+    k = _dg_scale_shift(m)
+    if k != 0
+        ms = ldexp(m, k)
+        st1s = ldexp(st1, k)
+        st2s = ldexp(st2, k)
+        V_eff = one(R)
+    else
+        ms, st1s, st2s, V_eff = m, st1, st2, V
+    end
     gm1 = gamma - one(R)
-    inv_m = inv(m)
-    a1 = gm1 * st1 * inv_m
-    a2 = gm1 * st2 * inv_m
+    a1 = gm1 * (st1s / ms)
+    a2 = gm1 * (st2s / ms)
     half = inv(convert(R, 2))
     abar = half * (a1 + a2)
     delta = half * (a2 - a1)
     if abs(delta) <= one(R)
-        A = gm1 * V * (m^gm1) * exp(abar)
+        A = gm1 * V_eff * (ms^gm1) * exp(abar)
         sc, dsc = _sinhc_and_deriv(delta)
         Tb = A * sc
-        dTb_ds2 = (half * gm1 * inv_m) * A * (sc + dsc)
-        dTb_dm = (A * inv_m) * ((gm1 - abar) * sc - delta * dsc)
-        return Tb, dTb_dm, dTb_ds2
+        A_over_m = A / ms
+        dTb_ds2 = (half * gm1) * A_over_m * (sc + dsc)
+        dTb_dm = A_over_m * ((gm1 - abar) * sc - delta * dsc)
+    else
+        mg_m1 = V_eff * (ms^gm1)
+        e1 = exp(a1)
+        e2 = exp(a2)
+        u1 = (mg_m1 * ms) * e1
+        u2 = (mg_m1 * ms) * e2
+        ds = st2s - st1s
+        Tb = (u2 - u1) / ds
+        T2 = gm1 * mg_m1 * e2
+        dTb_ds2 = (T2 - Tb) / ds
+        mu1 = (gamma - a1) * mg_m1 * e1
+        mu2 = (gamma - a2) * mg_m1 * e2
+        dTb_dm = (mu2 - mu1) / ds
     end
-    mg = V * (m^gamma)
-    u1 = mg * exp(a1)
-    u2 = mg * exp(a2)
-    inv_ds = inv(st2 - st1)
-    Tb = (u2 - u1) * inv_ds
-    T2 = (gm1 * inv_m) * u2
-    dTb_ds2 = (T2 - Tb) * inv_ds
-    mu1 = (gamma - a1) * (u1 * inv_m)
-    mu2 = (gamma - a2) * (u2 * inv_m)
-    dTb_dm = (mu2 - mu1) * inv_ds
+    if k != 0
+        ex_der = gamma - convert(R, 2)
+        return _dg_apply_pow2_scale(Tb, V, k, gm1),
+        _dg_apply_pow2_scale(dTb_dm, V, k, ex_der),
+        _dg_apply_pow2_scale(dTb_ds2, V, k, ex_der)
+    end
     return Tb, dTb_dm, dTb_ds2
 end
 
 @inline function _dg_m_step_val(
         m1::R, m2::R, st::R, V::R, gamma::R
 ) where {R <: Real}
-    gm1 = gamma - one(R)
-    lm = _logmean_unchecked(m1, m2)
-    psi = gamma / lm - (gm1 * st) / (m1 * m2)
-    half = inv(convert(R, 2))
-    delta = half * (m2 - m1) * psi
-    if abs(delta) <= one(R)
-        phi1 = gamma * log(m1) + gm1 * (st / m1)
-        phi2 = gamma * log(m2) + gm1 * (st / m2)
-        phibar = half * (phi1 + phi2)
-        return V * exp(phibar) * psi * _sinhc_val(delta)
+    k = _dg_scale_shift(max(m1, m2))
+    if k != 0
+        m1s = ldexp(m1, k)
+        m2s = ldexp(m2, k)
+        sts = ldexp(st, k)
+        V_eff = one(R)
+    else
+        m1s, m2s, sts, V_eff = m1, m2, st, V
     end
-    u1 = V * (m1^gamma) * exp(gm1 * (st / m1))
-    u2 = V * (m2^gamma) * exp(gm1 * (st / m2))
-    return (u2 - u1) / (m2 - m1)
+    gm1 = gamma - one(R)
+    lm = _logmean_unchecked(m1s, m2s)
+    s1 = sts / m1s
+    s2 = sts / m2s
+    psi = gamma / lm - (gm1 * s1) / m2s
+    half = inv(convert(R, 2))
+    delta = half * (m2s - m1s) * psi
+    hm = if abs(delta) <= one(R)
+        phi1 = gamma * log(m1s) + gm1 * s1
+        phi2 = gamma * log(m2s) + gm1 * s2
+        phibar = half * (phi1 + phi2)
+        V_eff * exp(phibar) * psi * _sinhc_val(delta)
+    else
+        u1 = V_eff * (m1s^gamma) * exp(gm1 * s1)
+        u2 = V_eff * (m2s^gamma) * exp(gm1 * s2)
+        (u2 - u1) / (m2s - m1s)
+    end
+    return k != 0 ? _dg_apply_pow2_scale(hm, V, k, gm1) : hm
 end
 
 @inline function _dg_m_step_with_partials(
         m1::R, m2::R, st::R, V::R, gamma::R
 ) where {R <: Real}
+    k = _dg_scale_shift(max(m1, m2))
+    if k != 0
+        m1s = ldexp(m1, k)
+        m2s = ldexp(m2, k)
+        sts = ldexp(st, k)
+        V_eff = one(R)
+    else
+        m1s, m2s, sts, V_eff = m1, m2, st, V
+    end
     gm1 = gamma - one(R)
-    lm, _, dlm_dm2 = _logmean_with_partials_unchecked(m1, m2)
-    inv_m1m2 = inv(m1 * m2)
-    psi = gamma / lm - (gm1 * st) * inv_m1m2
+    lm, _, dlm_dm2 = _logmean_with_partials_unchecked(m1s, m2s)
+    s1 = sts / m1s
+    s2 = sts / m2s
+    psi = gamma / lm - (gm1 * s1) / m2s
     half = inv(convert(R, 2))
-    dm = m2 - m1
+    dm = m2s - m1s
     delta = half * dm * psi
     if abs(delta) <= one(R)
-        inv_m1 = inv(m1)
-        inv_m2 = inv(m2)
-        phi1 = gamma * log(m1) + gm1 * st * inv_m1
-        phi2 = gamma * log(m2) + gm1 * st * inv_m2
+        phi1 = gamma * log(m1s) + gm1 * s1
+        phi2 = gamma * log(m2s) + gm1 * s2
         phibar = half * (phi1 + phi2)
-        E = V * exp(phibar)
+        E = V_eff * exp(phibar)
         sc, dsc = _sinhc_and_deriv(delta)
         hm = E * psi * sc
-        phi2_p = gamma * inv_m2 - (gm1 * st) * (inv_m2 * inv_m2)
-        dpsi_dm2 = -(gamma / (lm * lm)) * dlm_dm2 + (gm1 * st) * (inv_m1m2 * inv_m2)
+        phi2_p = (gamma - gm1 * s2) / m2s
+        dpsi_dm2 = -(gamma / lm) * (dlm_dm2 / lm) + ((gm1 * s1) / m2s) / m2s
         dhm_dm2 = E * (half * phi2_p * psi * (sc + dsc) + dpsi_dm2 * sc)
-        dphibar_ds = half * gm1 * (inv_m1 + inv_m2)
-        ddelta_ds = -half * gm1 * dm * inv_m1m2
-        dpsi_ds = -gm1 * inv_m1m2
-        dhm_ds = E * (dphibar_ds * psi * sc + dpsi_ds * sc + psi * dsc * ddelta_ds)
-        return hm, dhm_dm2, dhm_ds
+        E_m1 = E / m1s
+        E_m2 = E / m2s
+        dhm_ds = half * gm1 * (E_m1 + E_m2) * psi * sc -
+                 gm1 * (E_m1 / m2s) * sc -
+                 half * gm1 * (dm / m2s) * E_m1 * psi * dsc
+    else
+        a1 = gm1 * s1
+        a2 = gm1 * s2
+        u1 = V_eff * (m1s^gamma) * exp(a1)
+        u2 = V_eff * (m2s^gamma) * exp(a2)
+        hm = (u2 - u1) / dm
+        mu2 = (gamma - a2) * (u2 / m2s)
+        dhm_dm2 = (mu2 - hm) / dm
+        T1 = gm1 * (u1 / m1s)
+        T2 = gm1 * (u2 / m2s)
+        dhm_ds = (T2 - T1) / dm
     end
-    inv_m1 = inv(m1)
-    inv_m2 = inv(m2)
-    a1 = gm1 * st * inv_m1
-    a2 = gm1 * st * inv_m2
-    u1 = V * (m1^gamma) * exp(a1)
-    u2 = V * (m2^gamma) * exp(a2)
-    inv_dm = inv(dm)
-    hm = (u2 - u1) * inv_dm
-    mu2 = (gamma - a2) * (u2 * inv_m2)
-    dhm_dm2 = (mu2 - hm) * inv_dm
-    T1 = (gm1 * inv_m1) * u1
-    T2 = (gm1 * inv_m2) * u2
-    dhm_ds = (T2 - T1) * inv_dm
+    if k != 0
+        ex_der = gamma - convert(R, 2)
+        return _dg_apply_pow2_scale(hm, V, k, gm1),
+        _dg_apply_pow2_scale(dhm_dm2, V, k, ex_der),
+        _dg_apply_pow2_scale(dhm_ds, V, k, ex_der)
+    end
     return hm, dhm_dm2, dhm_ds
 end
 
@@ -704,6 +656,39 @@ end
     dT_dm2 = half * dT1_dm2
     dT_ds2 = half * (dT1_ds2 + dT2_ds2)
     return hm, Tb, dhm_dm2, dhm_ds2, dT_dm2, dT_ds2
+end
+
+# Evaluate (hm, Tb) and directional derivatives (dhm, dTb) along (dm, dst) in one rescaled
+# pass so subnormal m with O(1) T and tiny (dm, dst) never forms overflowing T / m.
+@inline function _dg_internal_energy_jvp_unchecked(
+        m1::R, st1::R, m2::R, st2::R, dm::R, dst::R, V::R, gamma::R
+) where {R <: Real}
+    if !(m1 > zero(R) && m2 > zero(R))
+        nanR = convert(R, NaN)
+        return nanR, nanR, nanR, nanR
+    end
+    k = _dg_scale_shift(max(m1, m2))
+    if k != 0
+        m1s = ldexp(m1, k)
+        st1s = ldexp(st1, k)
+        m2s = ldexp(m2, k)
+        st2s = ldexp(st2, k)
+        dms = ldexp(dm, k)
+        dsts = ldexp(dst, k)
+        hm_s, Tb_s, dhm_dm2_s, dhm_ds2_s,
+        dT_dm2_s, dT_ds2_s = _dg_internal_energy_with_partials_unchecked(
+            m1s, st1s, m2s, st2s, one(R), gamma)
+        dhm_s = dhm_dm2_s * dms + dhm_ds2_s * dsts
+        dT_s = dT_dm2_s * dms + dT_ds2_s * dsts
+        gm1 = gamma - one(R)
+        return _dg_apply_pow2_scale(hm_s, V, k, gm1),
+        _dg_apply_pow2_scale(Tb_s, V, k, gm1),
+        _dg_apply_pow2_scale(dhm_s, V, k, gm1),
+        _dg_apply_pow2_scale(dT_s, V, k, gm1)
+    end
+    hm, Tb, dhm_dm2, dhm_ds2, dT_dm2, dT_ds2 = _dg_internal_energy_with_partials_unchecked(
+        m1, st1, m2, st2, V, gamma)
+    return hm, Tb, dhm_dm2 * dm + dhm_ds2 * dst, dT_dm2 * dm + dT_ds2 * dst
 end
 
 @inline function _validate_dg_internal_energy_args(m1, st1, m2, st2, V, gamma)

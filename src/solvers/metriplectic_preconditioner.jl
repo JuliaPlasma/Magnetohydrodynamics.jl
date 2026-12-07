@@ -249,8 +249,9 @@ function _metriplectic_project_constraints!(
         isfinite(stilde[idx]) || throw(ArgumentError(
             "project_constraints!: stilde contains non-finite entries"))
     end
-    pin_wall = _metriplectic_pin_wall(model)
-    if pin_wall
+    pin_m = _metriplectic_pin_wall_m(model)
+    pin_st = _metriplectic_pin_wall_stilde(model)
+    if pin_m
         @inbounds for idx in eachindex(m)
             isfinite(m[idx]) || throw(ArgumentError(
                 "project_constraints!: density m contains non-finite entries"))
@@ -265,10 +266,8 @@ function _metriplectic_project_constraints!(
     # Canonical vorticity RHS: S_m * phi = +M_dir_mu * varpi
     _apply_mass!(pw.rhs, w.tmp_d, model.M_R_dir_mu, model.M_Z_dir_T, varpi)
     _mt_pcg_solve!(phi, model)
-    if pin_wall
-        _mt_pin_boundary!(m, model.space.dynamical.m.lift)
-        _mt_pin_boundary!(stilde, model.space.dynamical.stilde.lift)
-    end
+    pin_m && _mt_pin_boundary!(m, model.space.dynamical.m.lift)
+    pin_st && _mt_pin_boundary!(stilde, model.space.dynamical.stilde.lift)
     return u
 end
 
@@ -346,7 +345,8 @@ Coupled physics-based right preconditioner for [`MetriplecticMHDPotential`](@ref
 [`DiscreteGradient`](@ref) and [`ImplicitMidpoint`](@ref) (Jacobian scaling ``c = \Delta t / 2``).
 
 Applies exact `SimpleSplines.KroneckerMass` inverses ``\mathbb{M}_{\mu,\mathrm{free}}^{-1}``
-to ``(m, \tilde{s})`` (or upper-triangular pinned-boundary mass+BC inverses when
+to ``(m, \tilde{s})`` (or upper-triangular pinned-boundary mass+BC inverses on any field
+whose diffusive or conductive channel activates boundary pinning under
 `wall_bc === :dirichlet`) and ``\mathbb{M}_{\mu,\mathrm{dir}}^{-1}`` to ``\varpi``, and
 inverts the coupled ``(\varpi, \Phi)`` elliptic block
 ``\mathbb{S}_m \hat{\Phi} - \mathbb{M}_{\mu,\mathrm{dir}} \hat{\varpi} = 0`` via the
@@ -385,7 +385,8 @@ mutable struct MetriplecticMHDPreconditioner{
     D::Matrix{T}
     c::T
     ready::Bool
-    pin_wall::Bool
+    pin_wall_m::Bool
+    pin_wall_stilde::Bool
     work::WK
 end
 
@@ -438,13 +439,14 @@ function MetriplecticMHDPreconditioner(
             "MetriplecticMHDPreconditioner: congruent density scale (n_bg * R0^3)^(-1/2) overflows or underflows $T"))
     end
     D = ones(T, nR_d, nZ_d)
-    pin_wall = _metriplectic_pin_wall(model)
+    pin_wall_m = _metriplectic_pin_wall_m(model)
+    pin_wall_stilde = _metriplectic_pin_wall_stilde(model)
 
     return MetriplecticMHDPreconditioner{
         T, typeof(model), typeof(M_free_mu), typeof(M_dir_mu), typeof(ps), typeof(work)
     }(
         model, gamma_p, inv_sqrt_nR3, M_free_mu, M_dir_mu, ps,
-        E_R, E_Z_T, inv_R2_nodes, D, zero(T), false, pin_wall, work
+        E_R, E_Z_T, inv_R2_nodes, D, zero(T), false, pin_wall_m, pin_wall_stilde, work
     )
 end
 
@@ -556,13 +558,16 @@ function _apply_metriplectic_precond!(
     z_vp = field_view(z, lay, :varpi)
     z_p = field_view(z, lay, :phi)
 
-    if pc.pin_wall
+    if pc.pin_wall_m
         _mt_solve_pinned_mass_block!(
             z_m, r_m, inv_c, model.M_R_free_mu, model.M_Z_free_T, pc.M_dir_mu, w)
+    else
+        SimpleSplines.mass_solve!(z_m, pc.M_free_mu, r_m, w.work_free)
+    end
+    if pc.pin_wall_stilde
         _mt_solve_pinned_mass_block!(
             z_st, r_st, inv_c, model.M_R_free_mu, model.M_Z_free_T, pc.M_dir_mu, w)
     else
-        SimpleSplines.mass_solve!(z_m, pc.M_free_mu, r_m, w.work_free)
         SimpleSplines.mass_solve!(z_st, pc.M_free_mu, r_st, w.work_free)
     end
 

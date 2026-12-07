@@ -236,6 +236,7 @@ function time_reversal! end
 
 @inline function _int_fits_float_type(::Type{I}, ::Type{F}) where {
         I <: Integer, F <: AbstractFloat}
+    isconcretetype(I) || return false
     I === Bool && return false
     isbitstype(I) || return false
     bits = sizeof(I) * 8 - (I <: Signed ? 1 : 0)
@@ -253,7 +254,10 @@ function time_reversal(model::AbstractFieldModel, u::AbstractVector)
     n = state_length(model)
     length(u) == n || _throw_dg_length("time_reversal", "u", length(u), n)
     V = eltype(u)
-    (!(V <: Real) || V === Bool) && _throw_dg_eltype("time_reversal", "u", V)
+    if !isconcretetype(V) || !(V <: Real) || V === Bool
+        throw(ArgumentError(
+            "time_reversal: u element type $V must be a concrete non-Bool Real"))
+    end
     T = eltype(model)
     if V <: Integer && T <: AbstractFloat && !_int_fits_float_type(V, T)
         throw(ArgumentError(

@@ -449,3 +449,15 @@
   pressure (`n_bg = 1.0f-10`, `T_bg = 1.0f-28`).
 - **kind:** found late
 - **found:** 2026-12-06 (`multi_blob_sno_mhd` domain-positivity clause)
+
+### K44 · `_verify_metriplectic_jvp` exceeds `128 * eps(Float64)` on minimal `1×1` `p = 2` meshes due to finite-difference cancellation floor
+
+- **location:** `src/models/metriplectic_mhd.jl:2257-2354`
+- **evidence:** On a minimal `1×1` `p = 2` mesh (`UniformMesh(1, 9.5 .. 10.5) × UniformMesh(1, -0.5 .. 0.5)`,
+  20 DOFs, `blob_metriplectic_mhd(mod; phi0 = 0.01)`), `jvp!` agrees with `ForwardDiff` to
+  `8.12e-16`, but large cancellation between the pressure-gradient bracket terms gives a
+  minimum 2-step Richardson finite-difference error of `8.27e-14` (`2.51e-13` at the default
+  step `h`), exceeding `128 * eps(Float64) ≈ 2.84e-14` and returning `passed === false` in
+  `Float64` (`Float32` passes with `jvp_error = 2.00f-6`).
+- **kind:** found late
+- **found:** 2026-12-07 (`MetriplecticMHDPotential` `verify_structure` clause)
