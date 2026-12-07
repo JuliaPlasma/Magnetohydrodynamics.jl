@@ -1267,7 +1267,6 @@ end
 
 function _test_alloc_precision(::Type{T}) where {T <: AbstractFloat}
     mR, mZ = _make_mt_meshes(T, 5, 5)
-    dt = convert(T, 0.01)
 
     _test_alloc_single(T, mR, mZ, MetriplecticDoubleBracket(convert(T, 2e-6)))
     _test_alloc_single(T, mR, mZ, MetriplecticDoubleBracket(_TestAlphaFn(:wall, convert(T, 1e-5))))

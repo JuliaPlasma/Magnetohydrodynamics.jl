@@ -693,7 +693,6 @@ end
     for T in (Float64, Float32)
         mR = UniformMesh(5, convert(T, 9.5) .. convert(T, 10.5))
         mZ = UniformMesh(5, convert(T, -0.5) .. convert(T, 0.5))
-        dt = convert(T, 0.01)
 
         ops = (
             MetriplecticDoubleBracket(convert(T, 1e-4)),
