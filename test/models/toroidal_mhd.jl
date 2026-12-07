@@ -8,22 +8,22 @@ using SimpleSplines
 using SparseArrays
 using Test
 
-struct _SNOOffsetVec{T} <: AbstractVector{T}
+struct _ToroidalOffsetVec{T} <: AbstractVector{T}
     data::Vector{T}
 end
-Base.size(v::_SNOOffsetVec) = (length(v.data),)
-Base.axes(v::_SNOOffsetVec) = (0:(length(v.data) - 1),)
-Base.getindex(v::_SNOOffsetVec, i::Int) = v.data[i + 1]
-Base.setindex!(v::_SNOOffsetVec, x, i::Int) = (v.data[i + 1] = x)
+Base.size(v::_ToroidalOffsetVec) = (length(v.data),)
+Base.axes(v::_ToroidalOffsetVec) = (0:(length(v.data) - 1),)
+Base.getindex(v::_ToroidalOffsetVec, i::Int) = v.data[i + 1]
+Base.setindex!(v::_ToroidalOffsetVec, x, i::Int) = (v.data[i + 1] = x)
 
-function _sno_allocations(f::F, args...) where {F}
+function _toroidal_allocations(f::F, args...) where {F}
     f(args...)
     return @allocated f(args...)
 end
 
-struct _SNOJVPTag end
+struct _ToroidalJVPTag end
 
-function _make_sno_meshes(::Type{T}, nR::Int, nZ::Int; graded::Bool = false) where {T}
+function _make_toroidal_meshes(::Type{T}, nR::Int, nZ::Int; graded::Bool = false) where {T}
     aR, bR = convert(T, 9.5), convert(T, 10.5)
     aZ, bZ = convert(T, -0.5), convert(T, 0.5)
     if graded
@@ -42,7 +42,7 @@ function _forwarddiff_residual_jvp(
         model::AbstractFieldModel, u::Vector{T}, v::Vector{T}
 ) where {T}
     n = state_length(model)
-    u_dual = [ForwardDiff.Dual{_SNOJVPTag}(u[i], v[i]) for i in 1:n]
+    u_dual = [ForwardDiff.Dual{_ToroidalJVPTag}(u[i], v[i]) for i in 1:n]
     r_dual = similar(u_dual)
     residual!(r_dual, model, u_dual)
     return T[ForwardDiff.partials(r_dual[i], 1) for i in 1:n]
@@ -53,7 +53,7 @@ function _forwarddiff_dg_jvp(
         v::Vector{T}, dt::T
 ) where {T}
     n = state_length(model)
-    u_dual = [ForwardDiff.Dual{_SNOJVPTag}(u_next[i], v[i]) for i in 1:n]
+    u_dual = [ForwardDiff.Dual{_ToroidalJVPTag}(u_next[i], v[i]) for i in 1:n]
     F_dual = similar(u_dual)
     Magnetohydrodynamics.dg_residual!(F_dual, model, u_prev, u_dual, dt)
     return T[ForwardDiff.partials(F_dual[i], 1) for i in 1:n]
@@ -108,10 +108,10 @@ function Magnetohydrodynamics.invariants(
     return (; energy = convert(T, u[1]^2))
 end
 
-@testset "SNOMHDPotential construction, layout, and parameter guards" begin
+@testset "ToroidalMHDPotential construction, layout, and parameter guards" begin
     for T in (Float64, Float32)
-        mR, mZ = _make_sno_meshes(T, 6, 5; graded = false)
-        m1 = SNOMHDPotential(mR, mZ, 2)
+        mR, mZ = _make_toroidal_meshes(T, 6, 5; graded = false)
+        m1 = ToroidalMHDPotential(mR, mZ, 2)
         @test m1 isa AbstractFieldModel
         @test eltype(m1) === T
         @test has_gauge(m1) === false
@@ -122,9 +122,9 @@ end
 
         # Convenience basis constructor with anisotropic degrees matches mesh constructor
         b_free = BSplineBasis(mR, 3, Free()) ⊗ BSplineBasis(mZ, 2, Free())
-        m2 = SNOMHDPotential(b_free; gamma = convert(T, 2.0), n_bg = convert(T, 0.2),
+        m2 = ToroidalMHDPotential(b_free; gamma = convert(T, 2.0), n_bg = convert(T, 0.2),
             T_bg = convert(T, 1.5))
-        m2_ref = SNOMHDPotential(mR, mZ, (3, 2); gamma = convert(T, 2.0),
+        m2_ref = ToroidalMHDPotential(mR, mZ, (3, 2); gamma = convert(T, 2.0),
             n_bg = convert(T, 0.2), T_bg = convert(T, 1.5))
         @test state_length(m2) == state_length(m2_ref)
         @test field_space(m2)[:m].lift ≈ field_space(m2_ref)[:m].lift rtol = 8 * eps(T)
@@ -136,45 +136,45 @@ end
         # Invalid domain (R_min <= 0)
         mR_zero = UniformMesh(6, zero(T) .. one(T))
         mR_neg = UniformMesh(6, convert(T, -1.0) .. one(T))
-        @test_throws r"^ArgumentError: SNOMHDPotential: mR must satisfy R_min > 0" SNOMHDPotential(
+        @test_throws r"^ArgumentError: ToroidalMHDPotential: mR must satisfy R_min > 0" ToroidalMHDPotential(
             mR_zero, mZ, 2)
-        @test_throws r"^ArgumentError: SNOMHDPotential: mR must satisfy R_min > 0" SNOMHDPotential(
+        @test_throws r"^ArgumentError: ToroidalMHDPotential: mR must satisfy R_min > 0" ToroidalMHDPotential(
             mR_neg, mZ, 2)
 
         # Invalid degree p
         for bad_p in (0, -1, true, (0, 2), (2, false))
-            @test_throws r"^ArgumentError: SNOMHDPotential: p must be a positive Integer" SNOMHDPotential(
+            @test_throws r"^ArgumentError: ToroidalMHDPotential: p must be a positive Integer" ToroidalMHDPotential(
                 mR, mZ, bad_p)
         end
 
         # Invalid gamma, n_bg, T_bg
         for bad_g in (one(T), convert(T, 0.5), zero(T), -one(T), T(NaN), T(Inf), true)
-            @test_throws r"^ArgumentError: SNOMHDPotential: gamma must be a finite Real > 1" SNOMHDPotential(
+            @test_throws r"^ArgumentError: ToroidalMHDPotential: gamma must be a finite Real > 1" ToroidalMHDPotential(
                 mR, mZ, 2; gamma = bad_g)
         end
         for bad_n in (zero(T), convert(T, -0.1), T(NaN), T(Inf), true)
-            @test_throws r"^ArgumentError: SNOMHDPotential: n_bg must be a finite positive Real" SNOMHDPotential(
+            @test_throws r"^ArgumentError: ToroidalMHDPotential: n_bg must be a finite positive Real" ToroidalMHDPotential(
                 mR, mZ, 2; n_bg = bad_n)
-            @test_throws r"^ArgumentError: SNOMHDPotential: T_bg must be a finite positive Real" SNOMHDPotential(
+            @test_throws r"^ArgumentError: ToroidalMHDPotential: T_bg must be a finite positive Real" ToroidalMHDPotential(
                 mR, mZ, 2; T_bg = bad_n)
         end
 
         # Invalid nq and bracket
         for bad_nq in (0, -2, true, (2, 0), (2, true), (2, 2, 2), 1.5)
-            @test_throws r"^ArgumentError: SNOMHDPotential: nq must be" SNOMHDPotential(
+            @test_throws r"^ArgumentError: ToroidalMHDPotential: nq must be" ToroidalMHDPotential(
                 mR, mZ, 2; nq = bad_nq)
         end
         # Rank-deficient quadrature (fewer quadrature points than Free() basis functions)
         mR_2 = UniformMesh(2, convert(T, 9.5) .. convert(T, 10.5))
         mZ_2 = UniformMesh(2, convert(T, -0.5) .. convert(T, 0.5))
-        @test_throws r"^ArgumentError: SNOMHDPotential: quadrature order nq" SNOMHDPotential(
+        @test_throws r"^ArgumentError: ToroidalMHDPotential: quadrature order nq" ToroidalMHDPotential(
             mR_2, mZ_2, 1; nq = 1)
-        @test_throws r"^ArgumentError: SNOMHDPotential: bracket must be :cyclic or :raw" SNOMHDPotential(
+        @test_throws r"^ArgumentError: ToroidalMHDPotential: bracket must be :cyclic or :raw" ToroidalMHDPotential(
             mR, mZ, 2; bracket = :bogus)
 
         # Background pressure n_bg * T_bg underflow rejected in Float32
         if T === Float32
-            @test_throws r"^ArgumentError: SNOMHDPotential: background pressure n_bg \* T_bg" SNOMHDPotential(
+            @test_throws r"^ArgumentError: ToroidalMHDPotential: background pressure n_bg \* T_bg" ToroidalMHDPotential(
                 mR, mZ, 2; n_bg = 1.0f-25, T_bg = 1.0f-25)
         end
 
@@ -182,21 +182,21 @@ end
         b_dir = BSplineBasis(mR, 2, Dirichlet()) ⊗ BSplineBasis(mZ, 2, Dirichlet())
         b_per = BSplineBasis(mR, 2, Periodic()) ⊗ BSplineBasis(mZ, 2, Periodic())
         b_mix = BSplineBasis(mR, 2, Free()) ⊗ BSplineBasis(mZ, 2, Dirichlet())
-        @test_throws r"^ArgumentError: SNOMHDPotential: b_free must have Free\(\) boundary conditions" SNOMHDPotential(
+        @test_throws r"^ArgumentError: ToroidalMHDPotential: b_free must have Free\(\) boundary conditions" ToroidalMHDPotential(
             b_dir)
-        @test_throws r"^ArgumentError: SNOMHDPotential: b_free must have Free\(\) boundary conditions" SNOMHDPotential(
+        @test_throws r"^ArgumentError: ToroidalMHDPotential: b_free must have Free\(\) boundary conditions" ToroidalMHDPotential(
             b_per)
-        @test_throws r"^ArgumentError: SNOMHDPotential: b_free must have Free\(\) boundary conditions" SNOMHDPotential(
+        @test_throws r"^ArgumentError: ToroidalMHDPotential: b_free must have Free\(\) boundary conditions" ToroidalMHDPotential(
             b_mix)
     end
 end
 
-@testset "SNOMHDPotential vector, aliasing, and precision guards" begin
+@testset "ToroidalMHDPotential vector, aliasing, and precision guards" begin
     for T in (Float64, Float32)
-        mR, mZ = _make_sno_meshes(T, 5, 4)
-        m = SNOMHDPotential(mR, mZ, 2)
+        mR, mZ = _make_toroidal_meshes(T, 5, 4)
+        m = ToroidalMHDPotential(mR, mZ, 2)
         n = state_length(m)
-        u = blob_sno_mhd(m; blobs = _smooth_blobs(T), phi0 = convert(T, 1e-2))
+        u = blob_toroidal_mhd(m; blobs = _smooth_blobs(T), phi0 = convert(T, 1e-2))
         v = copy(u)
         out = similar(u)
         dt = convert(T, 0.05)
@@ -215,7 +215,7 @@ end
         @test_throws r"^DimensionMismatch: invariants: u has length" invariants(m, short)
 
         # Offset vectors
-        off = _SNOOffsetVec(copy(u))
+        off = _ToroidalOffsetVec(copy(u))
         @test_throws r"^ArgumentError: mass_apply!: out must use 1-based indexing" mass_apply!(
             off, m, u)
         @test_throws r"^ArgumentError: residual!: u must use 1-based indexing" residual!(
@@ -301,14 +301,14 @@ end
         # (exercise both warm-start phi == 0 and rejected-guess phi == 1 paths)
         for z_tiny in (floatmin(T), floatmin(T) / convert(T, 1e4))
             for phi_init in (zero(T), one(T))
-                u_tiny = blob_sno_mhd(m; blobs = _smooth_blobs(T), phi0 = zero(T))
+                u_tiny = blob_toroidal_mhd(m; blobs = _smooth_blobs(T), phi0 = zero(T))
                 fill!(field_view(u_tiny, layout(m), :zeta), z_tiny)
                 fill!(field_view(u_tiny, layout(m), :phi), phi_init)
                 @test project_constraints!(u_tiny, m) === u_tiny
                 @test all(isfinite, u_tiny)
             end
         end
-        u_small_norm = blob_sno_mhd(m; blobs = _smooth_blobs(T), phi0 = zero(T))
+        u_small_norm = blob_toroidal_mhd(m; blobs = _smooth_blobs(T), phi0 = zero(T))
         fill!(field_view(u_small_norm, layout(m), :zeta), convert(T, 1e6) * floatmin(T))
         @test project_constraints!(u_small_norm, m) === u_small_norm
         @test verify_structure(m, u_small_norm).passed
@@ -316,8 +316,8 @@ end
         # Overflowing RHS b = -M_dir_mu * zeta must throw at the RHS finiteness check
         mR_ov = UniformMesh(3, convert(T, 1.0) .. convert(T, 100.0))
         mZ_ov = UniformMesh(3, convert(T, -50.0) .. convert(T, 50.0))
-        m_ov = SNOMHDPotential(mR_ov, mZ_ov, 1)
-        u_huge = blob_sno_mhd(m_ov;
+        m_ov = ToroidalMHDPotential(mR_ov, mZ_ov, 1)
+        u_huge = blob_toroidal_mhd(m_ov;
             blobs = ((convert(T, 50.0), zero(T), convert(T, 20.0),
                 convert(T, 0.5), convert(T, 1.0)),),
             phi0 = zero(T))
@@ -327,17 +327,17 @@ end
     end
 end
 
-@testset "SNOMHDPotential analytic jvp! and dg_jvp! vs ForwardDiff" begin
+@testset "ToroidalMHDPotential analytic jvp! and dg_jvp! vs ForwardDiff" begin
     for T in (Float64, Float32)
         for graded in (false, true)
             for p in 1:4
-                mR, mZ = _make_sno_meshes(T, 5, 4; graded = graded)
-                m = SNOMHDPotential(mR, mZ, p; gamma = convert(T, 1.8),
+                mR, mZ = _make_toroidal_meshes(T, 5, 4; graded = graded)
+                m = ToroidalMHDPotential(mR, mZ, p; gamma = convert(T, 1.8),
                     n_bg = convert(T, 0.15), T_bg = convert(T, 1.3))
                 n = state_length(m)
                 rng = MersenneTwister(1000 * p + (graded ? 10 : 0) +
                                       (T === Float64 ? 1 : 2))
-                u = blob_sno_mhd(m; blobs = _smooth_blobs(T), phi0 = convert(T, 0.05))
+                u = blob_toroidal_mhd(m; blobs = _smooth_blobs(T), phi0 = convert(T, 0.05))
                 u_prev = copy(u) .+ convert(T, 0.02) .* randn(rng, T, n)
                 u_next = copy(u) .+ convert(T, 0.03) .* randn(rng, T, n)
                 dt = convert(T, 0.13)
@@ -363,41 +363,41 @@ end
     end
 end
 
-@testset "SNOMHDPotential hot-path 0-byte allocations" begin
+@testset "ToroidalMHDPotential hot-path 0-byte allocations" begin
     # Skipped where a run forces --check-bounds=yes.
     if Base.JLOptions().check_bounds != 1
-        @test _sno_allocations(collect, ones(Float64, 4)) > 0
+        @test _toroidal_allocations(collect, ones(Float64, 4)) > 0
         for T in (Float64, Float32)
             for graded in (false, true)
-                mR, mZ = _make_sno_meshes(T, 6, 5; graded = graded)
-                m = SNOMHDPotential(mR, mZ, 2)
+                mR, mZ = _make_toroidal_meshes(T, 6, 5; graded = graded)
+                m = ToroidalMHDPotential(mR, mZ, 2)
                 n = state_length(m)
-                u = blob_sno_mhd(m; blobs = _smooth_blobs(T), phi0 = convert(T, 0.02))
+                u = blob_toroidal_mhd(m; blobs = _smooth_blobs(T), phi0 = convert(T, 0.02))
                 u2 = copy(u)
                 v = randn(MersenneTwister(42), T, n)
                 out = similar(u)
                 dt = convert(T, 0.05)
 
-                @test _sno_allocations(mass_apply!, out, m, u) == 0
-                @test _sno_allocations(residual!, out, m, u) == 0
-                @test _sno_allocations(jvp!, out, m, u, v) == 0
-                @test _sno_allocations(
+                @test _toroidal_allocations(mass_apply!, out, m, u) == 0
+                @test _toroidal_allocations(residual!, out, m, u) == 0
+                @test _toroidal_allocations(jvp!, out, m, u, v) == 0
+                @test _toroidal_allocations(
                     Magnetohydrodynamics.dg_residual!, out, m, u, u2, dt) == 0
-                @test _sno_allocations(
+                @test _toroidal_allocations(
                     Magnetohydrodynamics.dg_jvp!, out, m, u, u2, v, dt) == 0
-                @test _sno_allocations(project_constraints!, u2, m) == 0
+                @test _toroidal_allocations(project_constraints!, u2, m) == 0
             end
         end
     end
 end
 
-@testset "SNOMHDPotential verify_structure pass and must-fail controls" begin
+@testset "ToroidalMHDPotential verify_structure pass and must-fail controls" begin
     for T in (Float64, Float32)
         for graded in (false, true)
-            mR, mZ = _make_sno_meshes(T, 6, 5; graded = graded)
-            m = SNOMHDPotential(mR, mZ, 2; gamma = convert(T, 5) / convert(T, 3))
+            mR, mZ = _make_toroidal_meshes(T, 6, 5; graded = graded)
+            m = ToroidalMHDPotential(mR, mZ, 2; gamma = convert(T, 5) / convert(T, 3))
             # Projected state with nonzero flow exercises all terms including baroclinic -{m, k}
-            u_flow = blob_sno_mhd(m; blobs = _smooth_blobs(T), phi0 = convert(T, 0.05))
+            u_flow = blob_toroidal_mhd(m; blobs = _smooth_blobs(T), phi0 = convert(T, 0.05))
             vs = verify_structure(m, u_flow)
             @test vs.passed
             @test haskey(vs.invariant_errors, :energy)
@@ -408,7 +408,7 @@ end
             @test haskey(vs.invariant_errors, :m_sigma_cross)
 
             # Also passes from rest (phi0 = 0)
-            u_rest = blob_sno_mhd(m; blobs = _smooth_blobs(T), phi0 = zero(T))
+            u_rest = blob_toroidal_mhd(m; blobs = _smooth_blobs(T), phi0 = zero(T))
             @test verify_structure(m, u_rest).passed
 
             # Must fail on broken elliptic constraint
@@ -424,7 +424,7 @@ end
             @test vs_jvp.jvp_error > convert(T, 1e-2)
 
             # Must fail on RawBracket
-            m_raw = SNOMHDPotential(mR, mZ, 2; bracket = :raw)
+            m_raw = ToroidalMHDPotential(mR, mZ, 2; bracket = :raw)
             vs_raw = verify_structure(m_raw, u_flow)
             @test !vs_raw.passed
             @test vs_raw.bracket_error > convert(T, 1e-2)
@@ -436,9 +436,9 @@ end
     end
 
     # Multi-scale gamma = 1 + 1e-6 (large V(R) ~ 1e6) must still pass verify_structure
-    mR_g, mZ_g = _make_sno_meshes(Float64, 5, 5; graded = false)
-    m_gam = SNOMHDPotential(mR_g, mZ_g, 2; gamma = 1.0 + 1e-6)
-    u_gam = blob_sno_mhd(m_gam; blobs = _smooth_blobs(Float64), phi0 = 0.02)
+    mR_g, mZ_g = _make_toroidal_meshes(Float64, 5, 5; graded = false)
+    m_gam = ToroidalMHDPotential(mR_g, mZ_g, 2; gamma = 1.0 + 1e-6)
+    u_gam = blob_toroidal_mhd(m_gam; blobs = _smooth_blobs(Float64), phi0 = 0.02)
     @test verify_structure(m_gam, u_gam).passed
 end
 
@@ -451,14 +451,14 @@ end
         for graded in (false, true)
             for p in 1:4
                 N = p <= 2 ? 5 : 4
-                mR, mZ = _make_sno_meshes(T, N, N; graded = graded)
-                m = SNOMHDPotential(mR, mZ, p)
-                u0 = blob_sno_mhd(m; blobs = _smooth_blobs(T), phi0 = convert(T, 0.03))
+                mR, mZ = _make_toroidal_meshes(T, N, N; graded = graded)
+                m = ToroidalMHDPotential(mR, mZ, p)
+                u0 = blob_toroidal_mhd(m; blobs = _smooth_blobs(T), phi0 = convert(T, 0.03))
                 inv0 = invariants(m, u0)
                 @test typeof(inv0.energy) === T
 
                 u = copy(u0)
-                pc = SNOMHDPreconditioner(m)
+                pc = ToroidalMHDPreconditioner(m)
                 ls = GeometricSolvers.GMRES(;
                     maxiter = 100, restart = 50, flexible = true,
                     preconditioner = pc,
@@ -486,15 +486,15 @@ end
     for T in (Float64, Float32)
         abstol = T === Float64 ? 1e-13 : 2.0f-6
         bound = T === Float64 ? 1e-11 : 5.0f-4
-        mR, mZ = _make_sno_meshes(T, 6, 6; graded = false)
-        m_cyc = SNOMHDPotential(mR, mZ, 2; bracket = :cyclic)
-        u0 = blob_sno_mhd(m_cyc; blobs = _smooth_blobs(T), phi0 = convert(T, 0.08))
+        mR, mZ = _make_toroidal_meshes(T, 6, 6; graded = false)
+        m_cyc = ToroidalMHDPotential(mR, mZ, 2; bracket = :cyclic)
+        u0 = blob_toroidal_mhd(m_cyc; blobs = _smooth_blobs(T), phi0 = convert(T, 0.08))
         inv0 = invariants(m_cyc, u0)
         dt = convert(T, 0.04)
 
         # DiscreteGradient exact energy
         u_dg = copy(u0)
-        pc_dg = SNOMHDPreconditioner(m_cyc)
+        pc_dg = ToroidalMHDPreconditioner(m_cyc)
         ls_dg = GeometricSolvers.GMRES(; maxiter = 100, restart = 50, flexible = true,
             preconditioner = pc_dg, forcing = GeometricSolvers.EisenstatWalkerChoice2())
         c_dg = init_integrator(m_cyc, DiscreteGradient(), u_dg, dt;
@@ -511,7 +511,7 @@ end
         # ImplicitMidpoint exhibits O(dt^2) energy oscillation strictly larger than DiscreteGradient
         # while conserving mass and quadratic Casimirs
         u_mid = copy(u0)
-        pc_mid = SNOMHDPreconditioner(m_cyc)
+        pc_mid = ToroidalMHDPreconditioner(m_cyc)
         ls_mid = GeometricSolvers.GMRES(; maxiter = 100, restart = 50, flexible = true,
             preconditioner = pc_mid, forcing = GeometricSolvers.EisenstatWalkerChoice2())
         c_mid = init_integrator(m_cyc, ImplicitMidpoint(), u_mid, dt;
@@ -533,14 +533,14 @@ end
 
         # RawBracket control at nq = p = 2 over 50 steps at dt = 0.01: CyclicBracket conserves
         # all invariants while RawBracket under-integrates triple products and breaks conservation
-        m_cyc_q = SNOMHDPotential(mR, mZ, 2; nq = 2, bracket = :cyclic)
-        m_raw_q = SNOMHDPotential(mR, mZ, 2; nq = 2, bracket = :raw)
-        u0_q = blob_sno_mhd(m_cyc_q; blobs = _smooth_blobs(T), phi0 = convert(T, 0.08))
+        m_cyc_q = ToroidalMHDPotential(mR, mZ, 2; nq = 2, bracket = :cyclic)
+        m_raw_q = ToroidalMHDPotential(mR, mZ, 2; nq = 2, bracket = :raw)
+        u0_q = blob_toroidal_mhd(m_cyc_q; blobs = _smooth_blobs(T), phi0 = convert(T, 0.08))
         inv0_q = invariants(m_cyc_q, u0_q)
         dt_q = convert(T, 0.01)
 
         u_cq = copy(u0_q)
-        pc_cq = SNOMHDPreconditioner(m_cyc_q)
+        pc_cq = ToroidalMHDPreconditioner(m_cyc_q)
         ls_cq = GeometricSolvers.GMRES(; maxiter = 100, restart = 50, flexible = true,
             preconditioner = pc_cq, forcing = GeometricSolvers.EisenstatWalkerChoice2())
         c_cq = init_integrator(m_cyc_q, DiscreteGradient(), u_cq, dt_q;
@@ -557,7 +557,7 @@ end
         @test max_cq_drift <= bound
 
         u_raw = copy(u0_q)
-        pc_raw = SNOMHDPreconditioner(m_raw_q)
+        pc_raw = ToroidalMHDPreconditioner(m_raw_q)
         ls_raw = GeometricSolvers.GMRES(; maxiter = 100, restart = 50, flexible = true,
             preconditioner = pc_raw, forcing = GeometricSolvers.EisenstatWalkerChoice2())
         c_raw = init_integrator(m_raw_q, DiscreteGradient(), u_raw, dt_q;
@@ -579,14 +579,14 @@ end
         end
     end
 
-    # Classical temporal convergence order 2.0 ± 0.15 on SNOMHDPotential
-    mR, mZ = _make_sno_meshes(Float64, 5, 5; graded = false)
-    m = SNOMHDPotential(mR, mZ, 2)
-    u0 = blob_sno_mhd(m; blobs = _smooth_blobs(Float64), phi0 = 0.03)
+    # Classical temporal convergence order 2.0 ± 0.15 on ToroidalMHDPotential
+    mR, mZ = _make_toroidal_meshes(Float64, 5, 5; graded = false)
+    m = ToroidalMHDPotential(mR, mZ, 2)
+    u0 = blob_toroidal_mhd(m; blobs = _smooth_blobs(Float64), phi0 = 0.03)
     T_end = 0.16
 
     u_ref = copy(u0)
-    pc_ref = SNOMHDPreconditioner(m)
+    pc_ref = ToroidalMHDPreconditioner(m)
     ls_ref = GeometricSolvers.GMRES(; maxiter = 100, restart = 50, flexible = true,
         preconditioner = pc_ref, forcing = GeometricSolvers.EisenstatWalkerChoice2())
     c_ref = init_integrator(m, DiscreteGradient(), u_ref, T_end / 64;
@@ -596,7 +596,7 @@ end
     errs = Float64[]
     for ns in (4, 8, 16)
         u = copy(u0)
-        pc = SNOMHDPreconditioner(m)
+        pc = ToroidalMHDPreconditioner(m)
         ls = GeometricSolvers.GMRES(; maxiter = 100, restart = 50, flexible = true,
             preconditioner = pc, forcing = GeometricSolvers.EisenstatWalkerChoice2())
         c = init_integrator(m, DiscreteGradient(), u, T_end / ns;
@@ -610,16 +610,16 @@ end
 
 @testset "DiscreteGradient sparse Jacobian prototype from rest" begin
     # Starting from rest (phi0 = 0): UMFPACKFactorization must converge across step 1, 2, and 3
-    mR_s, mZ_s = _make_sno_meshes(Float64, 5, 5; graded = false)
-    m_s = SNOMHDPotential(mR_s, mZ_s, 1)
-    u_rest_umf = blob_sno_mhd(m_s; blobs = _smooth_blobs(Float64), phi0 = 0.0)
+    mR_s, mZ_s = _make_toroidal_meshes(Float64, 5, 5; graded = false)
+    m_s = ToroidalMHDPotential(mR_s, mZ_s, 1)
+    u_rest_umf = blob_toroidal_mhd(m_s; blobs = _smooth_blobs(Float64), phi0 = 0.0)
     u_rest_pc = copy(u_rest_umf)
     c_rest_umf = init_integrator(m_s, DiscreteGradient(), u_rest_umf, 0.01;
         linsolve = GeometricSolvers.UMFPACKFactorization(), f_abstol = 1e-13)
     c_rest_pc = init_integrator(m_s, DiscreteGradient(), u_rest_pc, 0.01;
         linsolve = GeometricSolvers.GMRES(;
             maxiter = 100, restart = 50, flexible = true,
-            preconditioner = SNOMHDPreconditioner(m_s),
+            preconditioner = ToroidalMHDPreconditioner(m_s),
             forcing = GeometricSolvers.EisenstatWalkerChoice2()),
         f_abstol = 1e-13)
     @test integrate!(u_rest_umf, c_rest_umf, 3).converged
@@ -628,8 +628,8 @@ end
 
     # Sparse prototype must include nonlocal k_DG entries so sparse and dense Jacobians agree
     # at nonzero two-point states (u_prev, u_next)
-    u_nz1 = blob_sno_mhd(m_s; blobs = _smooth_blobs(Float64), phi0 = 0.05)
-    u_nz2 = blob_sno_mhd(m_s; blobs = _smooth_blobs(Float64), phi0 = 0.08)
+    u_nz1 = blob_toroidal_mhd(m_s; blobs = _smooth_blobs(Float64), phi0 = 0.05)
+    u_nz2 = blob_toroidal_mhd(m_s; blobs = _smooth_blobs(Float64), phi0 = 0.08)
     copyto!(c_rest_umf.params.u_prev, u_nz1)
     c_rest_umf.params.dt = 0.05
     J_sp = Magnetohydrodynamics._build_dg_sparse_jacobian_prototype(m_s)
@@ -639,16 +639,16 @@ end
     @test norm(Matrix(J_sp) .- J_dn) <= 16 * eps(Float64) * max(norm(J_dn), 1.0)
 end
 
-@testset "SNOMHDPreconditioner SPD symmetry, guards, 0-byte apply, and 16x16 FGMRES reduction" begin
+@testset "ToroidalMHDPreconditioner SPD symmetry, guards, 0-byte apply, and 16x16 FGMRES reduction" begin
     for T in (Float64, Float32)
         for graded in (false, true)
-            mR, mZ = _make_sno_meshes(T, 6, 5; graded = graded)
-            m = SNOMHDPotential(mR, mZ, 2)
-            pc = SNOMHDPreconditioner(m)
+            mR, mZ = _make_toroidal_meshes(T, 6, 5; graded = graded)
+            m = ToroidalMHDPotential(mR, mZ, 2)
+            pc = ToroidalMHDPreconditioner(m)
             @test eltype(pc) === T
 
             n = state_length(m)
-            u = blob_sno_mhd(m; blobs = _smooth_blobs(T), phi0 = convert(T, 0.02))
+            u = blob_toroidal_mhd(m; blobs = _smooth_blobs(T), phi0 = convert(T, 0.02))
             z = zeros(T, n)
             r = randn(MersenneTwister(33), T, n)
 
@@ -658,7 +658,7 @@ end
 
             # Invalid density_exponent
             for bad_de in (T(NaN), T(Inf), -T(Inf), true)
-                @test_throws r"^ArgumentError: SNOMHDPreconditioner: density_exponent must be a finite Real" SNOMHDPreconditioner(
+                @test_throws r"^ArgumentError: ToroidalMHDPreconditioner: density_exponent must be a finite Real" ToroidalMHDPreconditioner(
                     m; density_exponent = bad_de)
             end
 
@@ -698,7 +698,7 @@ end
             inv_sqrt_nR3_ref = (inv(sqrt(m.n_bg)) * inv(m.R0)) * inv(sqrt(m.R0))
 
             for gamma_p in (zero(T), convert(T, 0.5))
-                pc_g = SNOMHDPreconditioner(m; density_exponent = gamma_p)
+                pc_g = ToroidalMHDPreconditioner(m; density_exponent = gamma_p)
                 GeometricSolvers.refresh!(pc_g, u, c_val)
                 D_ref = Matrix{T}(undef, length(R_nodes), length(Z_nodes))
                 for j in eachindex(Z_nodes), i in eachindex(R_nodes)
@@ -743,8 +743,8 @@ end
             end
 
             # Distinct density_exponent (0.5 vs 0.0) must materially scale apply_preconditioner! output
-            pc_0 = SNOMHDPreconditioner(m; density_exponent = zero(T))
-            pc_half = SNOMHDPreconditioner(m; density_exponent = convert(T, 0.5))
+            pc_0 = ToroidalMHDPreconditioner(m; density_exponent = zero(T))
+            pc_half = ToroidalMHDPreconditioner(m; density_exponent = convert(T, 0.5))
             GeometricSolvers.refresh!(pc_0, u, c_val)
             GeometricSolvers.refresh!(pc_half, u, c_val)
             z_0 = zeros(T, n)
@@ -758,13 +758,13 @@ end
             # 0-byte apply_preconditioner! on Vector and SubArray
             # Skipped where a run forces --check-bounds=yes.
             if Base.JLOptions().check_bounds != 1
-                @test _sno_allocations(GeometricSolvers.apply_preconditioner!, z, pc, r) ==
+                @test _toroidal_allocations(GeometricSolvers.apply_preconditioner!, z, pc, r) ==
                       0
                 Rmat = randn(rng, T, n, 3)
                 Zmat = similar(Rmat)
                 r_sub = @view Rmat[:, 2]
                 z_sub = @view Zmat[:, 2]
-                @test _sno_allocations(
+                @test _toroidal_allocations(
                     GeometricSolvers.apply_preconditioner!, z_sub, pc, r_sub) == 0
             end
 
@@ -790,7 +790,7 @@ end
                 @test_throws r"^ArgumentError: refresh!: dt must yield a finite positive c" GeometricSolvers.refresh!(
                     pc, nothing, u, r, (; model = m, u_prev = u, dt = bad_c))
             end
-            m_other = SNOMHDPotential(mR, mZ, 2)
+            m_other = ToroidalMHDPotential(mR, mZ, 2)
             @test_throws r"^ArgumentError: refresh!: p\.model does not match preconditioner model" GeometricSolvers.refresh!(
                 pc, nothing, u, r, (; model = m_other, u_prev = u, dt = convert(T, 0.1)))
             @test_throws r"^ArgumentError: refresh!: p must expose model, u_prev, and dt" GeometricSolvers.refresh!(
@@ -798,7 +798,7 @@ end
             @test_throws r"^DimensionMismatch: apply_preconditioner!: z has length" GeometricSolvers.apply_preconditioner!(
                 zeros(T, n - 1), pc, r)
             @test_throws r"^ArgumentError: apply_preconditioner!: r must use 1-based indexing" GeometricSolvers.apply_preconditioner!(
-                z, pc, _SNOOffsetVec(copy(r)))
+                z, pc, _ToroidalOffsetVec(copy(r)))
             @test_throws r"^ArgumentError: apply_preconditioner!: z must not alias r" GeometricSolvers.apply_preconditioner!(
                 r, pc, r)
         end
@@ -807,25 +807,26 @@ end
     # Large R0 in Float32 where R0^3 overflows Float32 but sqrt(n_bg)*R0*sqrt(R0) is finite
     mR_big = UniformMesh(4, 1.5f13 .. (1.5f13 + 1.0f7))
     mZ_big = UniformMesh(4, -5.0f6 .. 5.0f6)
-    m_big = SNOMHDPotential(mR_big, mZ_big, 2; gamma = 1.1f0, n_bg = 0.1f0, T_bg = 1.0f0)
-    u_big = blob_sno_mhd(
+    m_big = ToroidalMHDPotential(
+        mR_big, mZ_big, 2; gamma = 1.1f0, n_bg = 0.1f0, T_bg = 1.0f0)
+    u_big = blob_toroidal_mhd(
         m_big; blobs = ((1.5f13 + 5.0f6, 0.0f0, 2.0f6, 0.05f0, 0.5f0),), phi0 = 0.0f0)
     @test isinf(m_big.R0^3)
     @test all(isfinite, u_big)
-    pc_big = SNOMHDPreconditioner(m_big)
+    pc_big = ToroidalMHDPreconditioner(m_big)
     GeometricSolvers.refresh!(pc_big, u_big, 0.01f0)
     z_big = zeros(Float32, state_length(m_big))
     r_big = ones(Float32, state_length(m_big))
     GeometricSolvers.apply_preconditioner!(z_big, pc_big, r_big)
     @test all(isfinite, z_big)
 
-    # 16x16 blob_sno_mhd step: FGMRES strictly reduces total GMRES iterations vs unpreconditioned
+    # 16x16 blob_toroidal_mhd step: FGMRES strictly reduces total GMRES iterations vs unpreconditioned
     # GMRES and matches the UMFPACKFactorization reference (cast to Float32 for Float32)
     for method in (DiscreteGradient(), ImplicitMidpoint())
         # Float64 16x16
-        mR64, mZ64 = _make_sno_meshes(Float64, 16, 16; graded = false)
-        m64 = SNOMHDPotential(mR64, mZ64, 1)
-        u0_64 = blob_sno_mhd(m64; phi0 = 0.01)
+        mR64, mZ64 = _make_toroidal_meshes(Float64, 16, 16; graded = false)
+        m64 = ToroidalMHDPotential(mR64, mZ64, 1)
+        u0_64 = blob_toroidal_mhd(m64; phi0 = 0.01)
         dt64 = 0.005
 
         u_nopc = copy(u0_64)
@@ -837,7 +838,7 @@ end
         @test r_nopc.converged
 
         u_pc = copy(u0_64)
-        pc64 = SNOMHDPreconditioner(m64)
+        pc64 = ToroidalMHDPreconditioner(m64)
         ls_pc = GeometricSolvers.GMRES(; maxiter = 300, restart = 60, flexible = true,
             preconditioner = pc64, forcing = GeometricSolvers.EisenstatWalkerChoice2())
         c_pc = init_integrator(m64, method, u_pc, dt64; linsolve = ls_pc, f_abstol = 1e-13)
@@ -853,9 +854,9 @@ end
         @test norm(u_pc .- u_umf) <= 1e-11 * max(norm(u_umf), 1.0)
 
         # Float32 16x16
-        mR32, mZ32 = _make_sno_meshes(Float32, 16, 16; graded = false)
-        m32 = SNOMHDPotential(mR32, mZ32, 1)
-        u0_32 = blob_sno_mhd(m32; phi0 = 0.01f0)
+        mR32, mZ32 = _make_toroidal_meshes(Float32, 16, 16; graded = false)
+        m32 = ToroidalMHDPotential(mR32, mZ32, 1)
+        u0_32 = blob_toroidal_mhd(m32; phi0 = 0.01f0)
         dt32 = 0.005f0
 
         u_nopc32 = copy(u0_32)
@@ -867,7 +868,7 @@ end
         @test r_nopc32.converged
 
         u_pc32 = copy(u0_32)
-        pc32 = SNOMHDPreconditioner(m32)
+        pc32 = ToroidalMHDPreconditioner(m32)
         ls_pc32 = GeometricSolvers.GMRES(; maxiter = 300, restart = 60, flexible = true,
             preconditioner = pc32, forcing = GeometricSolvers.EisenstatWalkerChoice2())
         c_pc32 = init_integrator(m32, method, u_pc32, dt32;
@@ -879,13 +880,13 @@ end
     end
 end
 
-@testset "blob_sno_mhd field evaluation, positivity, interchange evolution, and parameter guards" begin
+@testset "blob_toroidal_mhd field evaluation, positivity, interchange evolution, and parameter guards" begin
     for T in (Float64, Float32)
-        mR, mZ = _make_sno_meshes(T, 16, 16; graded = false)
-        m = SNOMHDPotential(mR, mZ, 2)
+        mR, mZ = _make_toroidal_meshes(T, 16, 16; graded = false)
+        m = ToroidalMHDPotential(mR, mZ, 2)
 
         # Default single blob starting from rest (phi0 = 0)
-        u0 = blob_sno_mhd(m)
+        u0 = blob_toroidal_mhd(m)
         @test eltype(u0) === T
         @test verify_structure(m, u0).passed
 
@@ -901,10 +902,10 @@ end
         # Direct value checks for internal_energy, excess_mass, excess_energy, and quadrature
         # minima (including R^(-2) and R^(2 - 2*gamma) factors and un-clamped negative values)
         for gamma_val in (convert(T, 5) / convert(T, 3), convert(T, 2))
-            mR_i, mZ_i = _make_sno_meshes(T, 6, 5; graded = true)
-            m_i = SNOMHDPotential(mR_i, mZ_i, 2; gamma = gamma_val,
+            mR_i, mZ_i = _make_toroidal_meshes(T, 6, 5; graded = true)
+            m_i = ToroidalMHDPotential(mR_i, mZ_i, 2; gamma = gamma_val,
                 n_bg = convert(T, 0.2), T_bg = convert(T, 1.5))
-            u_i = blob_sno_mhd(m_i; blobs = _smooth_blobs(T), phi0 = convert(T, 0.04))
+            u_i = blob_toroidal_mhd(m_i; blobs = _smooth_blobs(T), phi0 = convert(T, 0.04))
             inv_i = invariants(m_i, u_i)
 
             fs_i = field_space(m_i)[:m]
@@ -983,9 +984,9 @@ end
         l2_errs_m = T[]
         l2_errs_s = T[]
         for N_ref in (12, 24)
-            mR_r, mZ_r = _make_sno_meshes(T, N_ref, N_ref; graded = false)
-            m_r = SNOMHDPotential(mR_r, mZ_r, 2)
-            u_r = blob_sno_mhd(m_r)
+            mR_r, mZ_r = _make_toroidal_meshes(T, N_ref, N_ref; graded = false)
+            m_r = ToroidalMHDPotential(mR_r, mZ_r, 2)
+            u_r = blob_toroidal_mhd(m_r)
             fs_r = field_space(m_r)[:m]
             qR_r, qZ_r = SimpleSplines.quadratures(fs_r.quadrature)
             R_qr = collect(T, SimpleSplines.quadrature_nodes(qR_r))
@@ -1032,7 +1033,7 @@ end
         # Starting from rest (phi0 = 0) generates nonzero interchange-driven kinetic energy
         # while conserving total energy
         u = copy(u0)
-        pc = SNOMHDPreconditioner(m)
+        pc = ToroidalMHDPreconditioner(m)
         ls = GeometricSolvers.GMRES(; maxiter = 100, restart = 50, flexible = true,
             preconditioner = pc, forcing = GeometricSolvers.EisenstatWalkerChoice2())
         abstol = T === Float64 ? 1e-13 : 2.0f-6
@@ -1052,7 +1053,7 @@ end
             (convert(T, 10.1), convert(T, 0.15),
                 convert(T, 0.1), convert(T, 0.4), convert(T, 4.0))
         )
-        u_multi = blob_sno_mhd(m; blobs = two_blobs, phi0 = convert(T, 0.01))
+        u_multi = blob_toroidal_mhd(m; blobs = two_blobs, phi0 = convert(T, 0.01))
         @test verify_structure(m, u_multi).passed
         inv_multi = invariants(m, u_multi)
         @test inv_multi.min_density > zero(T)
@@ -1060,29 +1061,29 @@ end
         @test inv_multi.kinetic_energy > zero(T)
 
         # Invalid blob parameters throw ArgumentError
-        @test_throws r"^ArgumentError: blob_sno_mhd: blob width w must be a finite positive Real" blob_sno_mhd(
+        @test_throws r"^ArgumentError: blob_toroidal_mhd: blob width w must be a finite positive Real" blob_toroidal_mhd(
             m; blobs = ((convert(T, 9.85), zero(T), zero(T), one(T), one(T)),))
-        @test_throws r"^ArgumentError: blob_sno_mhd: blob width w must be a finite positive Real" blob_sno_mhd(
+        @test_throws r"^ArgumentError: blob_toroidal_mhd: blob width w must be a finite positive Real" blob_toroidal_mhd(
             m; blobs = ((convert(T, 9.85), zero(T), convert(T, -0.05), one(T), one(T)),))
-        @test_throws r"^ArgumentError: blob_sno_mhd: blob parameters must be finite Reals" blob_sno_mhd(
+        @test_throws r"^ArgumentError: blob_toroidal_mhd: blob parameters must be finite Reals" blob_toroidal_mhd(
             m; blobs = ((T(NaN), zero(T), convert(T, 0.1), one(T), one(T)),))
-        @test_throws r"^ArgumentError: blob_sno_mhd: density n\(R, Z\) must be strictly positive" blob_sno_mhd(
+        @test_throws r"^ArgumentError: blob_toroidal_mhd: density n\(R, Z\) must be strictly positive" blob_toroidal_mhd(
             m; blobs = ((
                 convert(T, 9.85), zero(T), convert(T, 0.1), convert(T, -1.0), one(T)),))
-        @test_throws r"^ArgumentError: blob_sno_mhd: temperature T\(R, Z\) must be strictly positive" blob_sno_mhd(
+        @test_throws r"^ArgumentError: blob_toroidal_mhd: temperature T\(R, Z\) must be strictly positive" blob_toroidal_mhd(
             m; blobs = ((
                 convert(T, 9.85), zero(T), convert(T, 0.1), one(T), convert(T, -5.0)),))
-        @test_throws r"^ArgumentError: blob_sno_mhd: phi0 must be a finite Real" blob_sno_mhd(
+        @test_throws r"^ArgumentError: blob_toroidal_mhd: phi0 must be a finite Real" blob_toroidal_mhd(
             m; phi0 = T(Inf))
-        @test_throws r"^ArgumentError: blob_sno_mhd: each blob must be a 5-tuple" blob_sno_mhd(
+        @test_throws r"^ArgumentError: blob_toroidal_mhd: each blob must be a 5-tuple" blob_toroidal_mhd(
             m; blobs = ((convert(T, 9.85), zero(T), convert(T, 0.1)),))
     end
 end
 
-@testset "SNOMHDClebsch construction, layout, and parameter guards" begin
+@testset "ToroidalMHDClebsch construction, layout, and parameter guards" begin
     for T in (Float64, Float32)
-        mR, mZ = _make_sno_meshes(T, 6, 5; graded = false)
-        m1 = SNOMHDClebsch(mR, mZ, 2)
+        mR, mZ = _make_toroidal_meshes(T, 6, 5; graded = false)
+        m1 = ToroidalMHDClebsch(mR, mZ, 2)
         @test m1 isa AbstractFieldModel
         @test eltype(m1) === T
         @test has_gauge(m1) === false
@@ -1093,9 +1094,9 @@ end
 
         # Convenience basis constructor with anisotropic degrees matches mesh constructor
         b_free = BSplineBasis(mR, 3, Free()) ⊗ BSplineBasis(mZ, 2, Free())
-        m2 = SNOMHDClebsch(b_free; gamma = convert(T, 2.0), n_bg = convert(T, 0.2),
+        m2 = ToroidalMHDClebsch(b_free; gamma = convert(T, 2.0), n_bg = convert(T, 0.2),
             T_bg = convert(T, 1.5))
-        m2_ref = SNOMHDClebsch(mR, mZ, (3, 2); gamma = convert(T, 2.0),
+        m2_ref = ToroidalMHDClebsch(mR, mZ, (3, 2); gamma = convert(T, 2.0),
             n_bg = convert(T, 0.2), T_bg = convert(T, 1.5))
         @test state_length(m2) == state_length(m2_ref)
         @test field_space(m2)[:m].lift ≈ field_space(m2_ref)[:m].lift rtol = 8 * eps(T)
@@ -1108,44 +1109,44 @@ end
         # Invalid domain (R_min <= 0)
         mR_zero = UniformMesh(6, zero(T) .. one(T))
         mR_neg = UniformMesh(6, convert(T, -1.0) .. one(T))
-        @test_throws r"^ArgumentError: SNOMHDClebsch: mR must satisfy R_min > 0" SNOMHDClebsch(
+        @test_throws r"^ArgumentError: ToroidalMHDClebsch: mR must satisfy R_min > 0" ToroidalMHDClebsch(
             mR_zero, mZ, 2)
-        @test_throws r"^ArgumentError: SNOMHDClebsch: mR must satisfy R_min > 0" SNOMHDClebsch(
+        @test_throws r"^ArgumentError: ToroidalMHDClebsch: mR must satisfy R_min > 0" ToroidalMHDClebsch(
             mR_neg, mZ, 2)
 
         # Invalid degree p
         for bad_p in (0, -1, true, (0, 2), (2, false))
-            @test_throws r"^ArgumentError: SNOMHDClebsch: p must be a positive Integer" SNOMHDClebsch(
+            @test_throws r"^ArgumentError: ToroidalMHDClebsch: p must be a positive Integer" ToroidalMHDClebsch(
                 mR, mZ, bad_p)
         end
 
         # Invalid gamma, n_bg, T_bg
         for bad_g in (one(T), convert(T, 0.5), zero(T), -one(T), T(NaN), T(Inf), true)
-            @test_throws r"^ArgumentError: SNOMHDClebsch: gamma must be a finite Real > 1" SNOMHDClebsch(
+            @test_throws r"^ArgumentError: ToroidalMHDClebsch: gamma must be a finite Real > 1" ToroidalMHDClebsch(
                 mR, mZ, 2; gamma = bad_g)
         end
         for bad_n in (zero(T), convert(T, -0.1), T(NaN), T(Inf), true)
-            @test_throws r"^ArgumentError: SNOMHDClebsch: n_bg must be a finite positive Real" SNOMHDClebsch(
+            @test_throws r"^ArgumentError: ToroidalMHDClebsch: n_bg must be a finite positive Real" ToroidalMHDClebsch(
                 mR, mZ, 2; n_bg = bad_n)
-            @test_throws r"^ArgumentError: SNOMHDClebsch: T_bg must be a finite positive Real" SNOMHDClebsch(
+            @test_throws r"^ArgumentError: ToroidalMHDClebsch: T_bg must be a finite positive Real" ToroidalMHDClebsch(
                 mR, mZ, 2; T_bg = bad_n)
         end
 
         # Invalid nq, rank-deficient quadrature, and bracket
         for bad_nq in (0, -2, true, (2, 0), (2, true), (2, 2, 2), 1.5)
-            @test_throws r"^ArgumentError: SNOMHDClebsch: nq must be" SNOMHDClebsch(
+            @test_throws r"^ArgumentError: ToroidalMHDClebsch: nq must be" ToroidalMHDClebsch(
                 mR, mZ, 2; nq = bad_nq)
         end
         mR_2 = UniformMesh(2, convert(T, 9.5) .. convert(T, 10.5))
         mZ_2 = UniformMesh(2, convert(T, -0.5) .. convert(T, 0.5))
-        @test_throws r"^ArgumentError: SNOMHDClebsch: quadrature order nq" SNOMHDClebsch(
+        @test_throws r"^ArgumentError: ToroidalMHDClebsch: quadrature order nq" ToroidalMHDClebsch(
             mR_2, mZ_2, 1; nq = 1)
-        @test_throws r"^ArgumentError: SNOMHDClebsch: bracket must be :cyclic or :raw" SNOMHDClebsch(
+        @test_throws r"^ArgumentError: ToroidalMHDClebsch: bracket must be :cyclic or :raw" ToroidalMHDClebsch(
             mR, mZ, 2; bracket = :bogus)
 
         # Background pressure n_bg * T_bg underflow rejected in Float32
         if T === Float32
-            @test_throws r"^ArgumentError: SNOMHDClebsch: background pressure n_bg \* T_bg" SNOMHDClebsch(
+            @test_throws r"^ArgumentError: ToroidalMHDClebsch: background pressure n_bg \* T_bg" ToroidalMHDClebsch(
                 mR, mZ, 2; n_bg = 1.0f-25, T_bg = 1.0f-25)
         end
 
@@ -1153,21 +1154,21 @@ end
         b_dir = BSplineBasis(mR, 2, Dirichlet()) ⊗ BSplineBasis(mZ, 2, Dirichlet())
         b_per = BSplineBasis(mR, 2, Periodic()) ⊗ BSplineBasis(mZ, 2, Periodic())
         b_mix = BSplineBasis(mR, 2, Free()) ⊗ BSplineBasis(mZ, 2, Dirichlet())
-        @test_throws r"^ArgumentError: SNOMHDClebsch: b_free must have Free\(\) boundary conditions" SNOMHDClebsch(
+        @test_throws r"^ArgumentError: ToroidalMHDClebsch: b_free must have Free\(\) boundary conditions" ToroidalMHDClebsch(
             b_dir)
-        @test_throws r"^ArgumentError: SNOMHDClebsch: b_free must have Free\(\) boundary conditions" SNOMHDClebsch(
+        @test_throws r"^ArgumentError: ToroidalMHDClebsch: b_free must have Free\(\) boundary conditions" ToroidalMHDClebsch(
             b_per)
-        @test_throws r"^ArgumentError: SNOMHDClebsch: b_free must have Free\(\) boundary conditions" SNOMHDClebsch(
+        @test_throws r"^ArgumentError: ToroidalMHDClebsch: b_free must have Free\(\) boundary conditions" ToroidalMHDClebsch(
             b_mix)
     end
 end
 
-@testset "SNOMHDClebsch vector, aliasing, and precision guards" begin
+@testset "ToroidalMHDClebsch vector, aliasing, and precision guards" begin
     for T in (Float64, Float32)
-        mR, mZ = _make_sno_meshes(T, 5, 4)
-        m = SNOMHDClebsch(mR, mZ, 2)
+        mR, mZ = _make_toroidal_meshes(T, 5, 4)
+        m = ToroidalMHDClebsch(mR, mZ, 2)
         n = state_length(m)
-        u = blob_sno_mhd(m; blobs = _smooth_blobs(T),
+        u = blob_toroidal_mhd(m; blobs = _smooth_blobs(T),
             alpha0 = convert(T, 1e-2), beta0 = convert(T, 1e-2))
         v = copy(u)
         out = similar(u)
@@ -1188,7 +1189,7 @@ end
         @test_throws r"^DimensionMismatch: momentum_map: u has length" momentum_map(m, short)
 
         # Offset vectors
-        off = _SNOOffsetVec(copy(u))
+        off = _ToroidalOffsetVec(copy(u))
         @test_throws r"^ArgumentError: mass_apply!: out must use 1-based indexing" mass_apply!(
             off, m, u)
         @test_throws r"^ArgumentError: residual!: u must use 1-based indexing" residual!(
@@ -1247,7 +1248,7 @@ end
         end
 
         # Starting from rest (alpha = beta = 0) produces exact phi == 0 even from nonzero phi guess
-        u_rest = blob_sno_mhd(m; blobs = _smooth_blobs(T))
+        u_rest = blob_toroidal_mhd(m; blobs = _smooth_blobs(T))
         field_view(u_rest, layout(m), :phi) .= one(T)
         @test project_constraints!(u_rest, m) === u_rest
         @test all(iszero, field_view(u_rest, layout(m), :phi))
@@ -1295,7 +1296,7 @@ end
         # Subnormal and floatmin(T) alpha/beta in project_constraints! must not overflow inv(b_max)
         for ab_tiny in (floatmin(T), floatmin(T) / convert(T, 1e4))
             for phi_init in (zero(T), one(T))
-                u_tiny = blob_sno_mhd(m; blobs = _smooth_blobs(T))
+                u_tiny = blob_toroidal_mhd(m; blobs = _smooth_blobs(T))
                 rng_t = MersenneTwister(19)
                 field_view(u_tiny, layout(m), :alpha) .= ab_tiny .*
                                                          randn(rng_t, T,
@@ -1310,7 +1311,7 @@ end
         end
 
         # Overflowing RHS in project_constraints! must throw at the RHS finiteness check
-        u_huge = blob_sno_mhd(m; blobs = _smooth_blobs(T))
+        u_huge = blob_toroidal_mhd(m; blobs = _smooth_blobs(T))
         rng_h = MersenneTwister(23)
         field_view(u_huge, layout(m), :alpha) .= (floatmax(T) / convert(T, 4)) .*
                                                  (rand(rng_h, T,
@@ -1320,17 +1321,17 @@ end
     end
 end
 
-@testset "SNOMHDClebsch analytic jvp! and dg_jvp! vs ForwardDiff" begin
+@testset "ToroidalMHDClebsch analytic jvp! and dg_jvp! vs ForwardDiff" begin
     for T in (Float64, Float32)
         for graded in (false, true)
             for p in 1:4
-                mR, mZ = _make_sno_meshes(T, 5, 4; graded = graded)
-                m = SNOMHDClebsch(mR, mZ, p; gamma = convert(T, 1.8),
+                mR, mZ = _make_toroidal_meshes(T, 5, 4; graded = graded)
+                m = ToroidalMHDClebsch(mR, mZ, p; gamma = convert(T, 1.8),
                     n_bg = convert(T, 0.15), T_bg = convert(T, 1.3))
                 n = state_length(m)
                 rng = MersenneTwister(2000 * p + (graded ? 10 : 0) +
                                       (T === Float64 ? 1 : 2))
-                u = blob_sno_mhd(m; blobs = _smooth_blobs(T),
+                u = blob_toroidal_mhd(m; blobs = _smooth_blobs(T),
                     alpha0 = convert(T, 0.05), beta0 = convert(T, 0.03))
                 u_prev = copy(u) .+ convert(T, 0.02) .* randn(rng, T, n)
                 u_next = copy(u) .+ convert(T, 0.03) .* randn(rng, T, n)
@@ -1357,44 +1358,44 @@ end
     end
 end
 
-@testset "SNOMHDClebsch hot-path 0-byte allocations" begin
+@testset "ToroidalMHDClebsch hot-path 0-byte allocations" begin
     # Skipped where a run forces --check-bounds=yes.
     if Base.JLOptions().check_bounds != 1
-        @test _sno_allocations(collect, ones(Float64, 4)) > 0
+        @test _toroidal_allocations(collect, ones(Float64, 4)) > 0
         for T in (Float64, Float32)
             for graded in (false, true)
-                mR, mZ = _make_sno_meshes(T, 6, 5; graded = graded)
-                m = SNOMHDClebsch(mR, mZ, 2)
+                mR, mZ = _make_toroidal_meshes(T, 6, 5; graded = graded)
+                m = ToroidalMHDClebsch(mR, mZ, 2)
                 n = state_length(m)
-                u = blob_sno_mhd(m; blobs = _smooth_blobs(T),
+                u = blob_toroidal_mhd(m; blobs = _smooth_blobs(T),
                     alpha0 = convert(T, 0.02), beta0 = convert(T, 0.01))
                 u2 = copy(u)
                 v = randn(MersenneTwister(43), T, n)
                 out = similar(u)
                 dt = convert(T, 0.05)
 
-                @test _sno_allocations(mass_apply!, out, m, u) == 0
-                @test _sno_allocations(residual!, out, m, u) == 0
-                @test _sno_allocations(jvp!, out, m, u, v) == 0
-                @test _sno_allocations(
+                @test _toroidal_allocations(mass_apply!, out, m, u) == 0
+                @test _toroidal_allocations(residual!, out, m, u) == 0
+                @test _toroidal_allocations(jvp!, out, m, u, v) == 0
+                @test _toroidal_allocations(
                     Magnetohydrodynamics.dg_residual!, out, m, u, u2, dt) == 0
-                @test _sno_allocations(
+                @test _toroidal_allocations(
                     Magnetohydrodynamics.dg_jvp!, out, m, u, u2, v, dt) == 0
-                @test _sno_allocations(project_constraints!, u2, m) == 0
-                @test _sno_allocations(invariants, m, u) == 0
+                @test _toroidal_allocations(project_constraints!, u2, m) == 0
+                @test _toroidal_allocations(invariants, m, u) == 0
             end
         end
     end
 end
 
-@testset "SNOMHDClebsch verify_structure, invariants, momentum_map, and blob_sno_mhd" begin
+@testset "ToroidalMHDClebsch verify_structure, invariants, momentum_map, and blob_toroidal_mhd" begin
     for T in (Float64, Float32)
         for graded in (false, true)
-            mR, mZ = _make_sno_meshes(T, 6, 5; graded = graded)
-            m = SNOMHDClebsch(mR, mZ, 2; gamma = convert(T, 5) / convert(T, 3))
+            mR, mZ = _make_toroidal_meshes(T, 6, 5; graded = graded)
+            m = ToroidalMHDClebsch(mR, mZ, 2; gamma = convert(T, 5) / convert(T, 3))
 
             # From rest (alpha0 = beta0 = 0): exact alpha = beta = phi = 0 and momentum_map == 0
-            u_rest = blob_sno_mhd(m; blobs = _smooth_blobs(T))
+            u_rest = blob_toroidal_mhd(m; blobs = _smooth_blobs(T))
             @test eltype(u_rest) === T
             @test all(iszero, field_view(u_rest, layout(m), :alpha))
             @test all(iszero, field_view(u_rest, layout(m), :beta))
@@ -1406,7 +1407,7 @@ end
             @test verify_structure(m, u_rest).passed
 
             # Nonzero alpha0 and beta0 exercises all terms including +k in r_alpha and -V in r_beta
-            u_flow = blob_sno_mhd(m; blobs = _smooth_blobs(T),
+            u_flow = blob_toroidal_mhd(m; blobs = _smooth_blobs(T),
                 alpha0 = convert(T, 0.05), beta0 = convert(T, 0.03))
             inv_flow = invariants(m, u_flow)
             @test inv_flow.kinetic_energy > zero(T)
@@ -1443,7 +1444,7 @@ end
             @test vs_jvp.jvp_error > convert(T, 1e-2)
 
             # Must fail on RawBracket
-            m_raw = SNOMHDClebsch(mR, mZ, 2; bracket = :raw)
+            m_raw = ToroidalMHDClebsch(mR, mZ, 2; bracket = :raw)
             vs_raw = verify_structure(m_raw, u_flow)
             @test !vs_raw.passed
             @test vs_raw.bracket_error > convert(T, 1e-2)
@@ -1452,10 +1453,10 @@ end
         # All 14 invariants fields numerically against quadrature reference, including negative-field
         # un-clamped minima
         for gamma_val in (convert(T, 5) / convert(T, 3), convert(T, 2))
-            mR_i, mZ_i = _make_sno_meshes(T, 6, 5; graded = true)
-            m_i = SNOMHDClebsch(mR_i, mZ_i, 2; gamma = gamma_val,
+            mR_i, mZ_i = _make_toroidal_meshes(T, 6, 5; graded = true)
+            m_i = ToroidalMHDClebsch(mR_i, mZ_i, 2; gamma = gamma_val,
                 n_bg = convert(T, 0.2), T_bg = convert(T, 1.5))
-            u_i = blob_sno_mhd(m_i; blobs = _smooth_blobs(T),
+            u_i = blob_toroidal_mhd(m_i; blobs = _smooth_blobs(T),
                 alpha0 = convert(T, 0.04), beta0 = convert(T, 0.02))
             inv_i = invariants(m_i, u_i)
             for v in values(inv_i)
@@ -1511,13 +1512,13 @@ end
 
         # Starting from rest (alpha0 = beta0 = 0) generates interchange-driven kinetic energy
         # via {sigma, beta} coupling in r_phi / project_constraints!
-        mR_e, mZ_e = _make_sno_meshes(T, 10, 10; graded = false)
-        m_e = SNOMHDClebsch(mR_e, mZ_e, 2)
-        u0_e = blob_sno_mhd(m_e)
+        mR_e, mZ_e = _make_toroidal_meshes(T, 10, 10; graded = false)
+        m_e = ToroidalMHDClebsch(mR_e, mZ_e, 2)
+        u0_e = blob_toroidal_mhd(m_e)
         inv0_e = invariants(m_e, u0_e)
         @test inv0_e.kinetic_energy == zero(T)
         u_e = copy(u0_e)
-        pc_e = SNOMHDPreconditioner(m_e)
+        pc_e = ToroidalMHDPreconditioner(m_e)
         ls_e = GeometricSolvers.GMRES(; maxiter = 100, restart = 50, flexible = true,
             preconditioner = pc_e, forcing = GeometricSolvers.EisenstatWalkerChoice2())
         abstol = T === Float64 ? 1e-13 : 2.0f-6
@@ -1536,38 +1537,38 @@ end
             (convert(T, 10.1), convert(T, 0.15),
                 convert(T, 0.1), convert(T, 0.4), convert(T, 4.0))
         )
-        u_multi = blob_sno_mhd(m_e; blobs = two_blobs,
+        u_multi = blob_toroidal_mhd(m_e; blobs = two_blobs,
             alpha0 = convert(T, 0.01), beta0 = convert(T, 0.01))
         @test verify_structure(m_e, u_multi).passed
         @test invariants(m_e, u_multi).kinetic_energy > zero(T)
 
         for bad_ab in (T(NaN), T(Inf), -T(Inf), true)
-            @test_throws r"^ArgumentError: blob_sno_mhd: alpha0 must be a finite Real" blob_sno_mhd(
+            @test_throws r"^ArgumentError: blob_toroidal_mhd: alpha0 must be a finite Real" blob_toroidal_mhd(
                 m_e; alpha0 = bad_ab)
-            @test_throws r"^ArgumentError: blob_sno_mhd: beta0 must be a finite Real" blob_sno_mhd(
+            @test_throws r"^ArgumentError: blob_toroidal_mhd: beta0 must be a finite Real" blob_toroidal_mhd(
                 m_e; beta0 = bad_ab)
         end
-        @test_throws r"^ArgumentError: blob_sno_mhd: blob width w must be a finite positive Real" blob_sno_mhd(
+        @test_throws r"^ArgumentError: blob_toroidal_mhd: blob width w must be a finite positive Real" blob_toroidal_mhd(
             m_e; blobs = ((convert(T, 9.85), zero(T), zero(T), one(T), one(T)),))
     end
 
     # Multi-scale gamma = 1 + 1e-6 passes verify_structure
-    mR_g, mZ_g = _make_sno_meshes(Float64, 5, 5; graded = false)
-    m_gam = SNOMHDClebsch(mR_g, mZ_g, 2; gamma = 1.0 + 1e-6)
-    u_gam = blob_sno_mhd(m_gam; blobs = _smooth_blobs(Float64), alpha0 = 0.02, beta0 = 0.01)
+    mR_g, mZ_g = _make_toroidal_meshes(Float64, 5, 5; graded = false)
+    m_gam = ToroidalMHDClebsch(mR_g, mZ_g, 2; gamma = 1.0 + 1e-6)
+    u_gam = blob_toroidal_mhd(m_gam; blobs = _smooth_blobs(Float64), alpha0 = 0.02, beta0 = 0.01)
     @test verify_structure(m_gam, u_gam).passed
 end
 
-@testset "SNOMHDClebsch symplectic ImplicitMidpoint, GaussLegendreRK(s), and canonical 2-form" begin
+@testset "ToroidalMHDClebsch symplectic ImplicitMidpoint, GaussLegendreRK(s), and canonical 2-form" begin
     # 1. Symplectic ImplicitMidpoint and GaussLegendreRK(1, 2, 3): Casimir conservation in Float64 & Float32
     for T in (Float64, Float32)
         abstol = T === Float64 ? 1e-13 : 2.0f-6
         bound = T === Float64 ? 1e-11 : 5.0f-4
         dt = convert(T, 0.01)
         for graded in (false, true)
-            mR, mZ = _make_sno_meshes(T, 5, 5; graded = graded)
-            m = SNOMHDClebsch(mR, mZ, 2)
-            u0 = blob_sno_mhd(m; blobs = _smooth_blobs(T),
+            mR, mZ = _make_toroidal_meshes(T, 5, 5; graded = graded)
+            m = ToroidalMHDClebsch(mR, mZ, 2)
+            u0 = blob_toroidal_mhd(m; blobs = _smooth_blobs(T),
                 alpha0 = convert(T, 0.03), beta0 = convert(T, 0.02))
 
             for method in (ImplicitMidpoint(), GaussLegendreRK(1),
@@ -1575,20 +1576,20 @@ end
                 m_use = if method isa ImplicitMidpoint || method isa GaussLegendreRK{1}
                     m
                 else
-                    mR_rk, mZ_rk = _make_sno_meshes(T, 4, 4; graded = graded)
-                    SNOMHDClebsch(mR_rk, mZ_rk, 1)
+                    mR_rk, mZ_rk = _make_toroidal_meshes(T, 4, 4; graded = graded)
+                    ToroidalMHDClebsch(mR_rk, mZ_rk, 1)
                 end
                 u_init = if m_use === m
                     u0
                 else
-                    blob_sno_mhd(m_use; blobs = _smooth_blobs(T),
+                    blob_toroidal_mhd(m_use; blobs = _smooth_blobs(T),
                         alpha0 = convert(T, 0.03), beta0 = convert(T, 0.02))
                 end
                 inv_init = invariants(m_use, u_init)
                 u = copy(u_init)
                 ls = if method isa ImplicitMidpoint || method isa GaussLegendreRK{1}
                     GeometricSolvers.GMRES(; maxiter = 100, restart = 50, flexible = true,
-                        preconditioner = SNOMHDPreconditioner(m_use),
+                        preconditioner = ToroidalMHDPreconditioner(m_use),
                         forcing = GeometricSolvers.EisenstatWalkerChoice2())
                 else
                     GeometricSolvers.LUFactorization()
@@ -1608,9 +1609,9 @@ end
     end
 
     # 2. Classical temporal convergence order 2s ± 0.15 and bounded O(dt^(2s)) energy hierarchy
-    mR, mZ = _make_sno_meshes(Float64, 4, 4; graded = false)
-    m64 = SNOMHDClebsch(mR, mZ, 1)
-    u0_64 = blob_sno_mhd(m64; blobs = _smooth_blobs(Float64), alpha0 = 0.01, beta0 = 0.005)
+    mR, mZ = _make_toroidal_meshes(Float64, 4, 4; graded = false)
+    m64 = ToroidalMHDClebsch(mR, mZ, 1)
+    u0_64 = blob_toroidal_mhd(m64; blobs = _smooth_blobs(Float64), alpha0 = 0.01, beta0 = 0.005)
     inv0_64 = invariants(m64, u0_64)
     T_end = 0.08
 
@@ -1656,14 +1657,14 @@ end
     @test energy_osc[3] < energy_osc[2]
 
     # Float32 ImplicitMidpoint temporal order 2.0 ± 0.15
-    mR32, mZ32 = _make_sno_meshes(Float32, 4, 4; graded = false)
-    m32 = SNOMHDClebsch(mR32, mZ32, 1)
-    u0_32 = blob_sno_mhd(m32; blobs = _smooth_blobs(Float32),
+    mR32, mZ32 = _make_toroidal_meshes(Float32, 4, 4; graded = false)
+    m32 = ToroidalMHDClebsch(mR32, mZ32, 1)
+    u0_32 = blob_toroidal_mhd(m32; blobs = _smooth_blobs(Float32),
         alpha0 = 0.01f0, beta0 = 0.005f0)
     T_end32 = 0.12f0
     u_ref32 = copy(u0_32)
     ls_ref32 = GeometricSolvers.GMRES(; maxiter = 100, restart = 50, flexible = true,
-        preconditioner = SNOMHDPreconditioner(m32),
+        preconditioner = ToroidalMHDPreconditioner(m32),
         forcing = GeometricSolvers.EisenstatWalkerChoice2())
     c_ref32 = init_integrator(m32, ImplicitMidpoint(), u_ref32, T_end32 / 32;
         linsolve = ls_ref32, f_abstol = 1.0f-6)
@@ -1672,7 +1673,7 @@ end
     for ns in (2, 4, 8)
         u = copy(u0_32)
         ls = GeometricSolvers.GMRES(; maxiter = 100, restart = 50, flexible = true,
-            preconditioner = SNOMHDPreconditioner(m32),
+            preconditioner = ToroidalMHDPreconditioner(m32),
             forcing = GeometricSolvers.EisenstatWalkerChoice2())
         c = init_integrator(m32, ImplicitMidpoint(), u, T_end32 / ns;
             linsolve = ls, f_abstol = 1.0f-6)
@@ -1753,7 +1754,7 @@ end
     end
 end
 
-@testset "SNOMHDClebsch DiscreteGradient 50-step conservation, order, and RawBracket control" begin
+@testset "ToroidalMHDClebsch DiscreteGradient 50-step conservation, order, and RawBracket control" begin
     # 50-step exact energy & Casimir conservation across p in 1:4, uniform & graded, Float64 & Float32
     for T in (Float64, Float32)
         abstol = T === Float64 ? 1e-13 : 2.0f-6
@@ -1762,14 +1763,14 @@ end
         for graded in (false, true)
             for p in 1:4
                 N = p == 1 ? 5 : 4
-                mR_d, mZ_d = _make_sno_meshes(T, N, N; graded = graded)
-                m = SNOMHDClebsch(mR_d, mZ_d, p)
-                u0 = blob_sno_mhd(m; blobs = _smooth_blobs(T),
+                mR_d, mZ_d = _make_toroidal_meshes(T, N, N; graded = graded)
+                m = ToroidalMHDClebsch(mR_d, mZ_d, p)
+                u0 = blob_toroidal_mhd(m; blobs = _smooth_blobs(T),
                     alpha0 = convert(T, 0.02), beta0 = convert(T, 0.01))
                 inv0 = invariants(m, u0)
 
                 u = copy(u0)
-                pc = SNOMHDPreconditioner(m)
+                pc = ToroidalMHDPreconditioner(m)
                 ls = GeometricSolvers.GMRES(; maxiter = 100, restart = 50, flexible = true,
                     preconditioner = pc, forcing = GeometricSolvers.EisenstatWalkerChoice2())
                 c = init_integrator(m, DiscreteGradient(), u, dt;
@@ -1789,10 +1790,10 @@ end
         end
 
         # RawBracket control at nq = 2 over 50 steps at dt = 0.01
-        mR_r, mZ_r = _make_sno_meshes(T, 6, 6; graded = false)
-        m_cyc_q = SNOMHDClebsch(mR_r, mZ_r, 2; nq = 2, bracket = :cyclic)
-        m_raw_q = SNOMHDClebsch(mR_r, mZ_r, 2; nq = 2, bracket = :raw)
-        u0_q = blob_sno_mhd(m_cyc_q; blobs = _smooth_blobs(T),
+        mR_r, mZ_r = _make_toroidal_meshes(T, 6, 6; graded = false)
+        m_cyc_q = ToroidalMHDClebsch(mR_r, mZ_r, 2; nq = 2, bracket = :cyclic)
+        m_raw_q = ToroidalMHDClebsch(mR_r, mZ_r, 2; nq = 2, bracket = :raw)
+        u0_q = blob_toroidal_mhd(m_cyc_q; blobs = _smooth_blobs(T),
             alpha0 = convert(T, 0.04), beta0 = convert(T, 0.02))
         inv0_q = invariants(m_cyc_q, u0_q)
         dt_q = convert(T, 0.01)
@@ -1801,7 +1802,7 @@ end
         c_cq = init_integrator(m_cyc_q, DiscreteGradient(), u_cq, dt_q;
             linsolve = GeometricSolvers.GMRES(;
                 maxiter = 100, restart = 50, flexible = true,
-                preconditioner = SNOMHDPreconditioner(m_cyc_q),
+                preconditioner = ToroidalMHDPreconditioner(m_cyc_q),
                 forcing = GeometricSolvers.EisenstatWalkerChoice2()),
             f_abstol = abstol)
         @test integrate!(u_cq, c_cq, 50).converged
@@ -1817,7 +1818,7 @@ end
         c_raw = init_integrator(m_raw_q, DiscreteGradient(), u_raw, dt_q;
             linsolve = GeometricSolvers.GMRES(;
                 maxiter = 100, restart = 50, flexible = true,
-                preconditioner = SNOMHDPreconditioner(m_raw_q),
+                preconditioner = ToroidalMHDPreconditioner(m_raw_q),
                 forcing = GeometricSolvers.EisenstatWalkerChoice2()),
             f_abstol = abstol)
         @test integrate!(u_raw, c_raw, 50).converged
@@ -1835,11 +1836,11 @@ end
         end
     end
 
-    # DiscreteGradient temporal order 2.0 ± 0.15 on SNOMHDClebsch
+    # DiscreteGradient temporal order 2.0 ± 0.15 on ToroidalMHDClebsch
     let
-        mR_o, mZ_o = _make_sno_meshes(Float64, 4, 4; graded = false)
-        m_o = SNOMHDClebsch(mR_o, mZ_o, 1)
-        u0_o = blob_sno_mhd(m_o; blobs = _smooth_blobs(Float64), alpha0 = 0.01, beta0 = 0.005)
+        mR_o, mZ_o = _make_toroidal_meshes(Float64, 4, 4; graded = false)
+        m_o = ToroidalMHDClebsch(mR_o, mZ_o, 1)
+        u0_o = blob_toroidal_mhd(m_o; blobs = _smooth_blobs(Float64), alpha0 = 0.01, beta0 = 0.005)
         T_end_o = 0.08
         u_ref_dg = copy(u0_o)
         c_ref_dg = init_integrator(m_o, DiscreteGradient(), u_ref_dg, T_end_o / 64;
@@ -1858,7 +1859,7 @@ end
     end
 end
 
-@testset "SNOMHDClebsch momentum_map and O(h^(p+1)) equivalence with SNOMHDPotential" begin
+@testset "ToroidalMHDClebsch momentum_map and O(h^(p+1)) equivalence with ToroidalMHDPotential" begin
     # Starting from rest (alpha = beta = phi = 0) with a compactly supported interior blob
     # (vanishing to < 1e-8 on the walls so exact vorticity respects the Dirichlet space V^0_0),
     # momentum_map agrees with -zeta_pot at t = 0 and converges to -zeta_pot (along with m,
@@ -1874,12 +1875,12 @@ end
         err_phi = Float64[]
 
         for N in Ns
-            mR, mZ = _make_sno_meshes(Float64, N, N; graded = false)
-            m_cl = SNOMHDClebsch(mR, mZ, p)
-            m_pot = SNOMHDPotential(mR, mZ, p)
+            mR, mZ = _make_toroidal_meshes(Float64, N, N; graded = false)
+            m_cl = ToroidalMHDClebsch(mR, mZ, p)
+            m_pot = ToroidalMHDPotential(mR, mZ, p)
 
-            u_cl = blob_sno_mhd(m_cl; blobs = blobs)
-            u_pot = blob_sno_mhd(m_pot; blobs = blobs)
+            u_cl = blob_toroidal_mhd(m_cl; blobs = blobs)
+            u_pot = blob_toroidal_mhd(m_pot; blobs = blobs)
 
             # Exact t = 0 agreement from rest
             @test all(iszero, momentum_map(m_cl, u_cl))
@@ -1890,12 +1891,12 @@ end
 
             c_cl = init_integrator(m_cl, DiscreteGradient(), u_cl, dt;
                 linsolve = GeometricSolvers.GMRES(; maxiter = 150, restart = 60,
-                    flexible = true, preconditioner = SNOMHDPreconditioner(m_cl),
+                    flexible = true, preconditioner = ToroidalMHDPreconditioner(m_cl),
                     forcing = GeometricSolvers.EisenstatWalkerChoice2()),
                 f_abstol = 1e-13)
             c_pot = init_integrator(m_pot, DiscreteGradient(), u_pot, dt;
                 linsolve = GeometricSolvers.GMRES(; maxiter = 150, restart = 60,
-                    flexible = true, preconditioner = SNOMHDPreconditioner(m_pot),
+                    flexible = true, preconditioner = ToroidalMHDPreconditioner(m_pot),
                     forcing = GeometricSolvers.EisenstatWalkerChoice2()),
                 f_abstol = 1e-13)
             @test integrate!(u_cl, c_cl, nsteps).converged
@@ -1933,17 +1934,17 @@ end
     end
 end
 
-@testset "SNOMHDPreconditioner for SNOMHDClebsch: SPD symmetry, scaling, 0-byte apply, guards, and 16x16 FGMRES" begin
+@testset "ToroidalMHDPreconditioner for ToroidalMHDClebsch: SPD symmetry, scaling, 0-byte apply, guards, and 16x16 FGMRES" begin
     for T in (Float64, Float32)
         for graded in (false, true)
-            mR, mZ = _make_sno_meshes(T, 6, 5; graded = graded)
-            m = SNOMHDClebsch(mR, mZ, 2)
-            pc = SNOMHDPreconditioner(m)
+            mR, mZ = _make_toroidal_meshes(T, 6, 5; graded = graded)
+            m = ToroidalMHDClebsch(mR, mZ, 2)
+            pc = ToroidalMHDPreconditioner(m)
             @test eltype(pc) === T
 
             n = state_length(m)
             lay = layout(m)
-            u = blob_sno_mhd(m; blobs = _smooth_blobs(T),
+            u = blob_toroidal_mhd(m; blobs = _smooth_blobs(T),
                 alpha0 = convert(T, 0.02), beta0 = convert(T, 0.01))
             z = zeros(T, n)
             r = randn(MersenneTwister(34), T, n)
@@ -1954,7 +1955,7 @@ end
 
             # Invalid density_exponent
             for bad_de in (T(NaN), T(Inf), -T(Inf), true)
-                @test_throws r"^ArgumentError: SNOMHDPreconditioner: density_exponent must be a finite Real" SNOMHDPreconditioner(
+                @test_throws r"^ArgumentError: ToroidalMHDPreconditioner: density_exponent must be a finite Real" ToroidalMHDPreconditioner(
                     m; density_exponent = bad_de)
             end
 
@@ -1992,7 +1993,7 @@ end
             inv_sqrt_nR3_ref = (inv(sqrt(m.n_bg)) * inv(m.R0)) * inv(sqrt(m.R0))
 
             for gamma_p in (zero(T), convert(T, 0.5))
-                pc_g = SNOMHDPreconditioner(m; density_exponent = gamma_p)
+                pc_g = ToroidalMHDPreconditioner(m; density_exponent = gamma_p)
                 GeometricSolvers.refresh!(pc_g, u, c_val)
                 D_ref = Matrix{T}(undef, length(R_nodes), length(Z_nodes))
                 for j in eachindex(Z_nodes), i in eachindex(R_nodes)
@@ -2021,8 +2022,8 @@ end
             end
 
             # Distinct density_exponent (0.5 vs 0.0) materially changes output
-            pc_0 = SNOMHDPreconditioner(m; density_exponent = zero(T))
-            pc_half = SNOMHDPreconditioner(m; density_exponent = convert(T, 0.5))
+            pc_0 = ToroidalMHDPreconditioner(m; density_exponent = zero(T))
+            pc_half = ToroidalMHDPreconditioner(m; density_exponent = convert(T, 0.5))
             GeometricSolvers.refresh!(pc_0, u, c_val)
             GeometricSolvers.refresh!(pc_half, u, c_val)
             z_0 = zeros(T, n)
@@ -2036,13 +2037,13 @@ end
             # 0-byte apply_preconditioner! on Vector and SubArray
             # Skipped where a run forces --check-bounds=yes.
             if Base.JLOptions().check_bounds != 1
-                @test _sno_allocations(GeometricSolvers.apply_preconditioner!, z, pc, r) ==
+                @test _toroidal_allocations(GeometricSolvers.apply_preconditioner!, z, pc, r) ==
                       0
                 Rmat = randn(rng, T, n, 3)
                 Zmat = similar(Rmat)
                 r_sub = @view Rmat[:, 2]
                 z_sub = @view Zmat[:, 2]
-                @test _sno_allocations(
+                @test _toroidal_allocations(
                     GeometricSolvers.apply_preconditioner!, z_sub, pc, r_sub) == 0
             end
 
@@ -2051,14 +2052,14 @@ end
             u_alt = copy(u)
             field_view(u_alt, lay, :m) .*= convert(T, 2.0)
             c_rk1 = init_integrator(m, GaussLegendreRK(1), u, convert(T, 0.1))
-            pc_rk1 = SNOMHDPreconditioner(m; density_exponent = convert(T, 0.5))
-            pc_direct = SNOMHDPreconditioner(m; density_exponent = convert(T, 0.5))
+            pc_rk1 = ToroidalMHDPreconditioner(m; density_exponent = convert(T, 0.5))
+            pc_direct = ToroidalMHDPreconditioner(m; density_exponent = convert(T, 0.5))
             GeometricSolvers.refresh!(pc_rk1, nothing, u_alt, r, c_rk1.params)
             GeometricSolvers.refresh!(pc_direct, u_alt, convert(T, 0.05))
             @test norm(pc_rk1.D .- pc_direct.D) <= 64 * eps(T) * norm(pc_direct.D)
 
             c_mid = init_integrator(m, ImplicitMidpoint(), u, convert(T, 0.1))
-            pc_mid = SNOMHDPreconditioner(m; density_exponent = convert(T, 0.5))
+            pc_mid = ToroidalMHDPreconditioner(m; density_exponent = convert(T, 0.5))
             GeometricSolvers.refresh!(pc_mid, nothing, u_alt, r, c_mid.params)
             @test norm(pc_mid.D .- pc_direct.D) > convert(T, 1e-2) * norm(pc_direct.D)
 
@@ -2074,7 +2075,7 @@ end
                 @test_throws r"^ArgumentError: refresh!: dt must yield a finite positive c" GeometricSolvers.refresh!(
                     pc, nothing, u, r, (; model = m, u_prev = u, dt = bad_c))
             end
-            m_other = SNOMHDClebsch(mR, mZ, 2)
+            m_other = ToroidalMHDClebsch(mR, mZ, 2)
             @test_throws r"^ArgumentError: refresh!: p\.model does not match preconditioner model" GeometricSolvers.refresh!(
                 pc, nothing, u, r, (; model = m_other, u_prev = u, dt = convert(T, 0.1)))
             @test_throws r"^ArgumentError: refresh!: p must expose model, u_prev, and dt" GeometricSolvers.refresh!(
@@ -2082,19 +2083,19 @@ end
             @test_throws r"^DimensionMismatch: apply_preconditioner!: z has length" GeometricSolvers.apply_preconditioner!(
                 zeros(T, n - 1), pc, r)
             @test_throws r"^ArgumentError: apply_preconditioner!: r must use 1-based indexing" GeometricSolvers.apply_preconditioner!(
-                z, pc, _SNOOffsetVec(copy(r)))
+                z, pc, _ToroidalOffsetVec(copy(r)))
             @test_throws r"^ArgumentError: apply_preconditioner!: z must not alias r" GeometricSolvers.apply_preconditioner!(
                 r, pc, r)
         end
     end
 
-    # 16x16 blob_sno_mhd(model_clebsch) step: FGMRES strictly reduces total GMRES iterations
+    # 16x16 blob_toroidal_mhd(model_clebsch) step: FGMRES strictly reduces total GMRES iterations
     # vs unpreconditioned GMRES and matches the UMFPACKFactorization reference (cast to Float32 for Float32)
     for method in (DiscreteGradient(), ImplicitMidpoint())
         # Float64 16x16
-        mR64, mZ64 = _make_sno_meshes(Float64, 16, 16; graded = false)
-        m64 = SNOMHDClebsch(mR64, mZ64, 1)
-        u0_64 = blob_sno_mhd(m64; alpha0 = 0.01, beta0 = 0.01)
+        mR64, mZ64 = _make_toroidal_meshes(Float64, 16, 16; graded = false)
+        m64 = ToroidalMHDClebsch(mR64, mZ64, 1)
+        u0_64 = blob_toroidal_mhd(m64; alpha0 = 0.01, beta0 = 0.01)
         dt64 = 0.005
 
         u_nopc = copy(u0_64)
@@ -2106,7 +2107,7 @@ end
         @test r_nopc.converged
 
         u_pc = copy(u0_64)
-        pc64 = SNOMHDPreconditioner(m64)
+        pc64 = ToroidalMHDPreconditioner(m64)
         ls_pc = GeometricSolvers.GMRES(; maxiter = 300, restart = 60, flexible = true,
             preconditioner = pc64, forcing = GeometricSolvers.EisenstatWalkerChoice2())
         c_pc = init_integrator(m64, method, u_pc, dt64; linsolve = ls_pc, f_abstol = 1e-13)
@@ -2122,9 +2123,9 @@ end
         @test norm(u_pc .- u_umf) <= 1e-11 * max(norm(u_umf), 1.0)
 
         # Float32 16x16
-        mR32, mZ32 = _make_sno_meshes(Float32, 16, 16; graded = false)
-        m32 = SNOMHDClebsch(mR32, mZ32, 1)
-        u0_32 = blob_sno_mhd(m32; alpha0 = 0.01f0, beta0 = 0.01f0)
+        mR32, mZ32 = _make_toroidal_meshes(Float32, 16, 16; graded = false)
+        m32 = ToroidalMHDClebsch(mR32, mZ32, 1)
+        u0_32 = blob_toroidal_mhd(m32; alpha0 = 0.01f0, beta0 = 0.01f0)
         dt32 = 0.005f0
 
         u_nopc32 = copy(u0_32)
@@ -2136,7 +2137,7 @@ end
         @test r_nopc32.converged
 
         u_pc32 = copy(u0_32)
-        pc32 = SNOMHDPreconditioner(m32)
+        pc32 = ToroidalMHDPreconditioner(m32)
         ls_pc32 = GeometricSolvers.GMRES(; maxiter = 300, restart = 60, flexible = true,
             preconditioner = pc32, forcing = GeometricSolvers.EisenstatWalkerChoice2())
         c_pc32 = init_integrator(m32, method, u_pc32, dt32;
@@ -2148,21 +2149,21 @@ end
     end
 end
 
-@testset "SNOMHDPotential SNODissipation attachment and multi_blob_sno_mhd smoke check" begin
+@testset "ToroidalMHDPotential ToroidalMHDDissipation attachment and multi_blob_toroidal_mhd smoke check" begin
     for T in (Float64, Float32)
-        mR, mZ = _make_sno_meshes(T, 16, 16; graded = false)
-        diss = SNODissipation(convert(T, 2e-4), convert(T, 5e-4), convert(T, 2e-4))
-        m = SNOMHDPotential(mR, mZ, 2; dissipation = diss)
-        @test m.dissipation === SNODissipation{T}(
+        mR, mZ = _make_toroidal_meshes(T, 16, 16; graded = false)
+        diss = ToroidalMHDDissipation(convert(T, 2e-4), convert(T, 5e-4), convert(T, 2e-4))
+        m = ToroidalMHDPotential(mR, mZ, 2; dissipation = diss)
+        @test m.dissipation === ToroidalMHDDissipation{T}(
             convert(T, 2e-4), convert(T, 5e-4), convert(T, 2e-4))
-        u0 = multi_blob_sno_mhd(m; n_blobs = 3, seed = 42, phi0 = convert(T, 0.01))
+        u0 = multi_blob_toroidal_mhd(m; n_blobs = 3, seed = 42, phi0 = convert(T, 0.01))
         @test eltype(u0) === T
         iv0 = invariants(m, u0)
         @test iv0.min_density > zero(T)
         @test iv0.min_temperature > zero(T)
         @test verify_structure(m, u0).passed
 
-        pc = SNOMHDPreconditioner(m)
+        pc = ToroidalMHDPreconditioner(m)
         ls = GeometricSolvers.GMRES(; maxiter = 100, restart = 50, flexible = true,
             preconditioner = pc, forcing = GeometricSolvers.EisenstatWalkerChoice2())
         cache = init_integrator(m, DiscreteGradient(), u0, convert(T, 0.005);

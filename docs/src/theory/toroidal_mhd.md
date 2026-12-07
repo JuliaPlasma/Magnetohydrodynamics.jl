@@ -2,10 +2,10 @@
 CurrentModule = Magnetohydrodynamics
 ```
 
-# [Dissipative MHD](@id theory-dissipative-mhd)
+# [Axisymmetric Toroidal MHD](@id theory-toroidal-mhd)
 
-[`SNOMHDPotential`](@ref), [`SNOMHDClebsch`](@ref), [`SNODissipation`](@ref), and
-[`SNOMHDPreconditioner`](@ref) implement structure-preserving B-spline Galerkin
+[`ToroidalMHDPotential`](@ref), [`ToroidalMHDClebsch`](@ref), [`ToroidalMHDDissipation`](@ref), and
+[`ToroidalMHDPreconditioner`](@ref) implement structure-preserving B-spline Galerkin
 discretizations of the axisymmetric toroidal reduced MHD plasma-blob model derived from the
 JOREK reduced MHD equations (Franck et al. 2015; Hoelzl et al. 2021; Gopakumar et al. 2024)
 and its Lie–Poisson / canonical Clebsch geometric structure (see [References](@ref references-page)).
@@ -67,7 +67,7 @@ the ``R`` factor in ``\{g, h\}`` and the ``1/R`` factor in ``d\mu`` cancel ident
 every weak bracket integral, so the **unweighted** [`CyclicBracket`](@ref) evaluates
 ``\int_\Omega f \{g, h\}\,d\mu`` exactly!
 
-## Ideal Lie–Poisson Structure and Potential Form (`SNOMHDPotential`)
+## Ideal Lie–Poisson Structure and Potential Form (`ToroidalMHDPotential`)
 
 In the advected variables ``(m, \sigma, \zeta)`` with kinetic energy density
 ``k = \frac{1}{2}|\mathbf{v}|^2 = \frac{1}{2} R^2 |\nabla\Phi|^2`` and curvature potential
@@ -92,9 +92,9 @@ and infinite family of Casimirs ``C_f = \int_\Omega f(m, \sigma)\,d\mu`` (includ
 mass ``M = \int_\Omega m\,d\mu``, ``\int_\Omega \sigma\,d\mu``, and the quadratic Casimirs
 ``\int_\Omega m^2\,d\mu``, ``\int_\Omega \sigma^2\,d\mu``, and ``\int_\Omega m\sigma\,d\mu``).
 
-### Spatial Discretization of `SNOMHDPotential`
+### Spatial Discretization of `ToroidalMHDPotential`
 
-[`SNOMHDPotential`](@ref) pairs `Free()` scalar B-spline spaces ``V^0_{\mathrm{Free}}`` for
+[`ToroidalMHDPotential`](@ref) pairs `Free()` scalar B-spline spaces ``V^0_{\mathrm{Free}}`` for
 ``(m, \sigma)`` (storing ``L^2(\Omega, \mu)`` background projections
 ``m_{\mathrm{bg}}(R) = n_{\mathrm{bg}} R^2`` and
 ``\sigma_{\mathrm{bg}}(R) = n_{\mathrm{bg}} T_{\mathrm{bg}} R^{2\gamma}`` in
@@ -134,7 +134,7 @@ The ideal semi-discrete DAE system in flat state ``u = (m, \sigma, \zeta, \Phi)`
 Note that ``\mathbb{M}_{\mu,\mathrm{free}}^{-1}`` is a fast factored `KroneckerMass` solve,
 and no elliptic solve is nested inside [`residual!`](@ref) or [`jvp!`](@ref).
 
-## Canonical Clebsch Representation (`SNOMHDClebsch`)
+## Canonical Clebsch Representation (`ToroidalMHDClebsch`)
 
 Introducing canonical conjugate momenta ``(\alpha, \beta)`` paired with ``(m, \sigma)`` on
 ``L^2(\Omega, \mu)`` realizes the Lie–Poisson system as the image of a canonical Hamiltonian
@@ -145,7 +145,7 @@ J(m, \sigma, \alpha, \beta) = (\varpi, m, \sigma), \qquad
 \varpi = \{m, \alpha\} + \{\sigma, \beta\}.
 ```
 
-[`SNOMHDClebsch`](@ref) discretizes the flat coupled state ``u = (m, \sigma, \alpha, \beta, \Phi)``
+[`ToroidalMHDClebsch`](@ref) discretizes the flat coupled state ``u = (m, \sigma, \alpha, \beta, \Phi)``
 with ``(m, \sigma, \alpha, \beta) \in V^0_{\mathrm{Free}}`` and algebraic
 ``\Phi \in V^0_0``:
 
@@ -168,12 +168,12 @@ vorticity projection
 R_{\mathrm{dir}}^\top\bigl(\bar{T}(m, \alpha) + \bar{T}(\sigma, \beta)\bigr),
 ```
 
-which converges at rate ``O(h^{p+1})`` to ``-\hat{\zeta}`` of [`SNOMHDPotential`](@ref).
+which converges at rate ``O(h^{p+1})`` to ``-\hat{\zeta}`` of [`ToroidalMHDPotential`](@ref).
 
 ## Polarized Discrete-Gradient Exact Energy Conservation
 
 Unlike [`ReducedMHD`](@ref), [`IdealMHD`](@ref), and [`InertialMHD`](@ref), the axisymmetric
-toroidal dissipative MHD kinetic energy
+toroidal MHD kinetic energy
 
 ```math
 K(m, \Phi) = \frac{1}{2}\,\Phi^\top \mathbb{S}_m \Phi
@@ -245,15 +245,15 @@ and ``\Delta\sigma``:
 ```
 
 identically by total antisymmetry of ``\bar{T}``! The same calculation holds for
-[`SNOMHDClebsch`](@ref) (where ``\mathbb{S}_{m^k}\Phi^k = R_{\mathrm{dir}}^\top(\bar{T}(m^k, \alpha^k) + \bar{T}(\sigma^k, \beta^k))``
+[`ToroidalMHDClebsch`](@ref) (where ``\mathbb{S}_{m^k}\Phi^k = R_{\mathrm{dir}}^\top(\bar{T}(m^k, \alpha^k) + \bar{T}(\sigma^k, \beta^k))``
 and ``k_{\mathrm{DG}}`` enters the ``\alpha`` equation directly). Furthermore, testing
 ``\Delta m`` and ``\Delta\sigma`` against ``1, m^{1/2}, \sigma^{1/2}`` proves exact discrete
 conservation of mass, ``\int\sigma\,d\mu``, and all three quadratic Casimirs simultaneously.
 
-## Axisymmetric Dissipation and Wall-Dirichlet Pinning (`SNODissipation`)
+## Axisymmetric Dissipation and Wall-Dirichlet Pinning (`ToroidalMHDDissipation`)
 
-[`SNODissipation`](@ref)`(D, eta, chi)` attaches the three dissipative channels of the
-axisymmetric toroidal blob model to [`SNOMHDPotential`](@ref):
+[`ToroidalMHDDissipation`](@ref)`(D, eta, chi)` attaches the three dissipative channels of the
+axisymmetric toroidal blob model to [`ToroidalMHDPotential`](@ref):
 
 1. **Particle diffusion (``D > 0``) and wall pinning:**
    Boundary DOFs of ``m`` are pinned to the background wall lift `m.lift`
@@ -303,7 +303,7 @@ axisymmetric toroidal blob model to [`SNOMHDPotential`](@ref):
 
 ## Congruent Density Scaling and Viscous Schur Preconditioning
 
-Inside [`SNOMHDPreconditioner`](@ref) (and the matrix-free PCG elliptic projection in
+Inside [`ToroidalMHDPreconditioner`](@ref) (and the matrix-free PCG elliptic projection in
 [`project_constraints!`](@ref)), the variable-coefficient elliptic operator ``\mathbb{S}_m``
 is preconditioned by a congruent symmetric positive-definite scaling around a constant-coefficient
 `PoissonSolvers.PoissonSolverSpline` solve:
@@ -318,7 +318,7 @@ evaluated at the interior Greville nodes ``(R_i, Z_j)`` with default exponent
 
 When wall pinning is active (``D > 0`` or ``\chi > 0``), the pinned mass+BC blocks for ``m``
 and ``\sigma`` are inverted exactly in upper-triangular form without allocations. When
-viscosity is active (``\eta > 0``), [`SNOMHDPreconditioner`](@ref) forms the exact 1D
+viscosity is active (``\eta > 0``), [`ToroidalMHDPreconditioner`](@ref) forms the exact 1D
 ``R^3``-weighted generalized eigenpairs
 
 ```math

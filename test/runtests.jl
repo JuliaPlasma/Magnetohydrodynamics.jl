@@ -24,8 +24,8 @@ if "slow" in GROUPS
     @safetestset "DoubleBracketDissipation" include("models/double_bracket.jl")
     @safetestset "IdealMHD" include("models/ideal_mhd.jl")
     @safetestset "InertialMHD" include("models/inertial_mhd.jl")
-    @safetestset "SNOMHDPotential" include("models/sno_mhd.jl")
-    @safetestset "SNODissipation" include("models/sno_dissipation.jl")
+    @safetestset "ToroidalMHDPotential" include("models/toroidal_mhd.jl")
+    @safetestset "ToroidalMHDDissipation" include("models/toroidal_dissipation.jl")
 end
 
 if "integrators" in GROUPS

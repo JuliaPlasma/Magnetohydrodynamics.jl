@@ -29,8 +29,8 @@ fast 2D tensor-product elliptic solvers from
 | `ReducedMHD` (`:reduced` / `:coupled`) | 2D Periodic or Dirichlet `FieldSpace` | $(\omega, \bar{\psi})$ or $(\omega, \psi, \phi, j[, \lambda])$ | Energy $E$, $C_{\mathrm{MH}}$, $C_{L^2}$, $C_{\mathrm{CH}}$, circulation | `ChaconPreconditioner` |
 | `IdealMHD` | 2D Periodic or Dirichlet `DeRhamComplex` | $(V, B, P[, \lambda]) \in V^1_h \times V^1_h \times V^0_h$ | Energy $E$, $C_{\mathrm{CH}}$, weak $\nabla \cdot V = \nabla \cdot B = 0$, fluxes | `IdealMHDPreconditioner` |
 | `InertialMHD` ($d_e \ge 0$) | 2D Periodic or Dirichlet `DeRhamComplex` | $(V, \bar{B}, B, P[, \lambda])$ | Energy $\bar{E}$, $\bar{C}_{\mathrm{CH}}$, weak $\nabla \cdot V = \nabla \cdot \bar{B} = \nabla \cdot B = 0$, fluxes | `InertialMHDPreconditioner` |
-| `SNOMHDPotential` | Axisymmetric $(R, Z)$ `Free()`/`Dirichlet()`, $d\mu = dR\,dZ / R$ | $(m, \sigma, \zeta, \Phi)$ | Energy $H = K + U$ (via `DiscreteGradient`), mass, quadratic Casimirs | `SNOMHDPreconditioner` |
-| `SNOMHDClebsch` | Axisymmetric $(R, Z)$ `Free()`/`Dirichlet()`, $d\mu = dR\,dZ / R$ | $(m, \sigma, \alpha, \beta, \Phi)$ | Canonical symplectic structure, energy $H$ (`DiscreteGradient`), weak `momentum_map` | `SNOMHDPreconditioner` |
+| `ToroidalMHDPotential` | Axisymmetric $(R, Z)$ `Free()`/`Dirichlet()`, $d\mu = dR\,dZ / R$ | $(m, \sigma, \zeta, \Phi)$ | Energy $H = K + U$ (via `DiscreteGradient`), mass, quadratic Casimirs | `ToroidalMHDPreconditioner` |
+| `ToroidalMHDClebsch` | Axisymmetric $(R, Z)$ `Free()`/`Dirichlet()`, $d\mu = dR\,dZ / R$ | $(m, \sigma, \alpha, \beta, \Phi)$ | Canonical symplectic structure, energy $H$ (`DiscreteGradient`), weak `momentum_map` | `ToroidalMHDPreconditioner` |
 
 ## Capabilities
 
@@ -48,11 +48,11 @@ fast 2D tensor-product elliptic solvers from
   zero nested linear solves in `residual!`, weak magnetic potential reconstruction
   `reconstruct_potential`, and block-diagonal/block-triangular `IdealMHDPreconditioner` and
   `InertialMHDPreconditioner`.
-- **Axisymmetric Toroidal Dissipative MHD:** `SNOMHDPotential` and canonical `SNOMHDClebsch` on
+- **Axisymmetric Toroidal MHD:** `ToroidalMHDPotential` and canonical `ToroidalMHDClebsch` on
   `Free()`/`Dirichlet()` spaces with geometric measure $d\mu = dR\,dZ / R$, weak momentum-map
-  projection `momentum_map`, composable axisymmetric `SNODissipation(D, eta, chi)` with
+  projection `momentum_map`, composable axisymmetric `ToroidalMHDDissipation(D, eta, chi)` with
   wall-Dirichlet pinning, momentum correction, and symmetric positive-semidefinite 4th-order
-  viscosity $\mathbb{B}_\eta$, and `SNOMHDPreconditioner` with congruent density scaling and
+  viscosity $\mathbb{B}_\eta$, and `ToroidalMHDPreconditioner` with congruent density scaling and
   1D $R^3$-weighted viscous Schur preconditioning.
 - **Structure-preserving time integrators and predictors:** `ImplicitMidpoint`, $s$-stage
   symplectic `GaussLegendreRK` ($s \in \{1, 2, 3\}$), polarized two-point `DiscreteGradient`
@@ -61,7 +61,7 @@ fast 2D tensor-product elliptic solvers from
   `init_integrator`, `step!`, `integrate!`, and `reset!` backed by `GeometricSolvers.Newton`
   with analytic `JVPFunction`, `GMRES`, `UMFPACKFactorization`, or `LUFactorization`.
 - **Physics-based preconditioners:** `ChaconPreconditioner`, `IdealMHDPreconditioner`,
-  `InertialMHDPreconditioner`, and `SNOMHDPreconditioner` extending
+  `InertialMHDPreconditioner`, and `ToroidalMHDPreconditioner` extending
   `GeometricSolvers.refresh!` and `GeometricSolvers.apply_preconditioner!` for mesh-independent
   flexible `GMRES`.
 - **Benchmarks, HDF5 I/O, and plotting:** seven RMHD benchmarks (`orszag_tang`, `alfven_wave`,
@@ -69,7 +69,7 @@ fast 2D tensor-product elliptic solvers from
   `loop_advection`), four primitive Ideal MHD benchmarks (`alfven_wave_ideal_mhd`,
   `orszag_tang_ideal_mhd`, `loop_advection_ideal_mhd`, `current_sheet_ideal_mhd`), the
   primitive Inertial MHD reconnection benchmark (`reconnection_inertial_mhd`), the axisymmetric
-  toroidal dissipative MHD single- and multi-blob benchmarks (`blob_sno_mhd`, `multi_blob_sno_mhd`),
+  toroidal MHD single- and multi-blob benchmarks (`blob_toroidal_mhd`, `multi_blob_toroidal_mhd`),
   self-contained `RMHDCheckpoint` HDF5 serialization (`h5save` / `h5load`), and weak-dependency
   `CairoMakie` plotting (`plot_fields`, `plot_invariants`, `plot_reconnection_growth`).
 
@@ -100,11 +100,11 @@ The full [documentation](https://JuliaPlasma.github.io/Magnetohydrodynamics.jl/d
 
 - **Mathematical Formulation:** 2D B-spline Galerkin spaces, the factored matrix-free cyclic
   bracket, the primal 2D B-spline de Rham complex, formal action principles and conservation
-  proofs for `ReducedMHD`, `IdealMHD`, `InertialMHD`, and axisymmetric `SNOMHDPotential` /
-  `SNOMHDClebsch`, polarized discrete-gradient energy conservation, dissipation operators, and
+  proofs for `ReducedMHD`, `IdealMHD`, `InertialMHD`, and axisymmetric `ToroidalMHDPotential` /
+  `ToroidalMHDClebsch`, polarized discrete-gradient energy conservation, dissipation operators, and
   physics-based preconditioning.
 - **User Manual:** runnable tutorials for getting started, Reduced MHD, Ideal and Inertial MHD,
-  Dissipative MHD, benchmarks, HDF5 checkpoint/restart I/O, and `CairoMakie` plotting.
+  Toroidal MHD, benchmarks, HDF5 checkpoint/restart I/O, and `CairoMakie` plotting.
 - **Library Reference & Bibliography:** modular API reference pages for every exported type and
   function, plus verified literature references.
 
@@ -129,9 +129,9 @@ with their own `scripts/Project.toml`:
   $p \in \{1, 2, 3, 4\}$.
 - `scripts/benchmark_preconditioner.jl`: `ChaconPreconditioner` + flexible `GMRES` scaling
   against unpreconditioned `GMRES` and `UMFPACKFactorization`.
-- `scripts/verify_sno_mhd.jl`: ideal `SNOMHDPotential` conservation under `DiscreteGradient`,
-  `SNOMHDClebsch` momentum-map equivalence, and dissipative multi-blob evolution with
-  `SNOMHDPreconditioner` and positivity diagnostics.
+- `scripts/verify_toroidal_mhd.jl`: ideal `ToroidalMHDPotential` conservation under `DiscreteGradient`,
+  `ToroidalMHDClebsch` momentum-map equivalence, and dissipative multi-blob evolution with
+  `ToroidalMHDPreconditioner` and positivity diagnostics.
 
 ### Model Example Drivers
 
@@ -146,11 +146,11 @@ markdown summaries under `--results-dir`:
   `loop_cone`, `loop_smooth`, `current_sheet_sharp`, `current_sheet_smooth`).
 - `scripts/inertial_mhd_examples.jl`: two `InertialMHD` runs (`current_sheet_ideal`,
   `magnetic_reconnection`).
-- `scripts/dissipative_mhd_examples.jl`: four axisymmetric toroidal dissipative MHD runs using
-  `SNOMHDPotential`, `SNOMHDClebsch`, and `SNODissipation` (`ideal_single_blob`,
+- `scripts/toroidal_mhd_examples.jl`: four axisymmetric toroidal MHD runs using
+  `ToroidalMHDPotential`, `ToroidalMHDClebsch`, and `ToroidalMHDDissipation` (`ideal_single_blob`,
   `clebsch_vs_potential`, `dissipative_single_blob`, `dissipative_multi_blob`).
 - `scripts/run_all_examples.jl`: master runner across `reduced_mhd`, `ideal_mhd`,
-  `inertial_mhd`, and `dissipative_mhd` (accepting `--models all|<comma-list>`, `--runs-dir`,
+  `inertial_mhd`, and `toroidal_mhd` (accepting `--models all|<comma-list>`, `--runs-dir`,
   `--results-dir`, `--animate`/`--no-animate`, `--high-resolution`, `--fps`, and `--nt`).
 
 Each script accepts `--runs-dir` and `--results-dir` (either `--flag value` or `--flag=value`)

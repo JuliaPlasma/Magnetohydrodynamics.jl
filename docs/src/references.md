@@ -137,12 +137,12 @@ discretizations, integrators, preconditioners, and benchmarks implemented in
 ## Unpublished Manuscripts and Working Notes
 
 - *Long-Time Prediction of Plasma Blob Dynamics by a Symplectic Neural Operator Based on the
-  Lie–Poisson Structure* (unpublished manuscript, LP-SNO formulation). Source of the
+  Lie–Poisson Structure* (unpublished manuscript). Source of the
   axisymmetric toroidal reduced MHD blob equations, weighted area form
   ``\omega = dR \wedge dZ / R``, Lie–Poisson and canonical Clebsch representations, positive
   semidefinite 4th-order viscosity block, and congruent density-scaled elliptic preconditioner
-  discretized in [`SNOMHDPotential`](@ref), [`SNOMHDClebsch`](@ref), [`SNODissipation`](@ref),
-  and [`SNOMHDPreconditioner`](@ref).
+  discretized in [`ToroidalMHDPotential`](@ref), [`ToroidalMHDClebsch`](@ref),
+  [`ToroidalMHDDissipation`](@ref), and [`ToroidalMHDPreconditioner`](@ref).
 - **M. Kraus**. *Metriplectic Formulations of Toroidal Reduced Magnetohydrodynamics: Velocity,
   Potential, and Clebsch Representations* (unpublished working note). Develops the
   thermodynamic diagnosis and metriplectic analysis of the axisymmetric toroidal reduced MHD

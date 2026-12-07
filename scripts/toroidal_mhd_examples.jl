@@ -1,6 +1,6 @@
-# Runs all four axisymmetric toroidal dissipative MHD plasma blob interchange examples on
-# Omega = [9.5, 10.5] x [-0.5, 0.5] using SNOMHDPotential, SNOMHDClebsch,
-# SNODissipation, DiscreteGradient(), and SNOMHDPreconditioner + flexible GMRES:
+# Runs all four axisymmetric toroidal MHD plasma blob interchange examples on
+# Omega = [9.5, 10.5] x [-0.5, 0.5] using ToroidalMHDPotential, ToroidalMHDClebsch,
+# ToroidalMHDDissipation, DiscreteGradient(), and ToroidalMHDPreconditioner + flexible GMRES:
 #   1. ideal_single_blob       -- Ideal Lie-Poisson single-blob interchange (exact H & M conservation)
 #   2. clebsch_vs_potential    -- Dynamical Clebsch vs Potential momentum-map equivalence
 #   3. dissipative_single_blob -- Dissipative single-blob radial mushrooming + wall pinning
@@ -9,16 +9,16 @@
 @isdefined(parse_example_cli_args) ||
     Base.include(@__MODULE__, joinpath(@__DIR__, "examples_common.jl"))
 
-const DISSIPATIVE_MHD_EXAMPLES = (
+const TOROIDAL_MHD_EXAMPLES = (
     "ideal_single_blob",
     "clebsch_vs_potential",
     "dissipative_single_blob",
     "dissipative_multi_blob"
 )
 
-function parse_dissipative_mhd_args(args::AbstractVector{<:AbstractString})
+function parse_toroidal_mhd_args(args::AbstractVector{<:AbstractString})
     return parse_example_cli_args(
-        "dissipative_mhd_examples", args, DISSIPATIVE_MHD_EXAMPLES;
+        "toroidal_mhd_examples", args, TOROIDAL_MHD_EXAMPLES;
         default_fps = 20, default_frame_stride = 1, default_plot_grid = 80
     )
 end
@@ -38,13 +38,13 @@ function _fmt_coeff(x::Real)
     return "$(ms)e$(e)"
 end
 
-function _format_dissipation(d::SNODissipation)
+function _format_dissipation(d::ToroidalMHDDissipation)
     return "D=$(_fmt_coeff(d.D)), η=$(_fmt_coeff(d.eta)), χ=$(_fmt_coeff(d.chi))"
 end
 
-function _run_dissipative_clebsch_vs_potential(opts)
+function _run_toroidal_clebsch_vs_potential(opts)
     name = "clebsch_vs_potential"
-    title = "Clebsch vs Potential Equivalence (Dissipative MHD)"
+    title = "Clebsch vs Potential Equivalence (Toroidal MHD)"
     nr = something(opts.nx, opts.high_resolution ? 32 : 24)
     nz = something(opts.ny, opts.high_resolution ? 32 : 24)
     p = something(opts.degree, 2)
@@ -56,21 +56,21 @@ function _run_dissipative_clebsch_vs_potential(opts)
     mZ = UniformMesh(nz, -0.5 .. 0.5)
     blobs = ((9.82, 0.0, 0.13, 0.8, 4.0),)
 
-    m_pot = SNOMHDPotential(mR, mZ, p)
-    m_cl = SNOMHDClebsch(mR, mZ, p)
-    u_pot0 = blob_sno_mhd(m_pot; blobs = blobs, phi0 = 0.0)
-    u_cl0 = blob_sno_mhd(m_cl; blobs = blobs, alpha0 = 0.0, beta0 = 0.0)
+    m_pot = ToroidalMHDPotential(mR, mZ, p)
+    m_cl = ToroidalMHDClebsch(mR, mZ, p)
+    u_pot0 = blob_toroidal_mhd(m_pot; blobs = blobs, phi0 = 0.0)
+    u_cl0 = blob_toroidal_mhd(m_cl; blobs = blobs, alpha0 = 0.0, beta0 = 0.0)
 
     c_pot = init_integrator(
         m_pot, DiscreteGradient(), u_pot0, dt;
-        linsolve = make_flexible_gmres(SNOMHDPreconditioner(m_pot)),
+        linsolve = make_flexible_gmres(ToroidalMHDPreconditioner(m_pot)),
         predictor = LinearExtrapolation(),
         f_abstol = 1e-12,
         max_iterations = 20
     )
     c_cl = init_integrator(
         m_cl, DiscreteGradient(), u_cl0, dt;
-        linsolve = make_flexible_gmres(SNOMHDPreconditioner(m_cl)),
+        linsolve = make_flexible_gmres(ToroidalMHDPreconditioner(m_cl)),
         predictor = LinearExtrapolation(),
         f_abstol = 1e-12,
         max_iterations = 20
@@ -126,10 +126,10 @@ function _run_dissipative_clebsch_vs_potential(opts)
     for step_idx in 1:nt
         stp = step!(u_pot, c_pot)
         stp.code == SUCCESS ||
-            error("dissipative_mhd_examples ($name): potential step $step_idx failed with $(stp.code)")
+            error("toroidal_mhd_examples ($name): potential step $step_idx failed with $(stp.code)")
         stc = step!(u_cl, c_cl)
         stc.code == SUCCESS ||
-            error("dissipative_mhd_examples ($name): clebsch step $step_idx failed with $(stc.code)")
+            error("toroidal_mhd_examples ($name): clebsch step $step_idx failed with $(stc.code)")
         total_newton += Int(stp.iterations) + Int(stc.iterations)
 
         k = step_idx + 1
@@ -284,9 +284,9 @@ function _run_dissipative_clebsch_vs_potential(opts)
     )
 end
 
-function _run_dissipative_potential_case(name::String, opts)
+function _run_toroidal_potential_case(name::String, opts)
     if name == "ideal_single_blob"
-        title = "Ideal Single-Blob Interchange (Dissipative MHD)"
+        title = "Ideal Single-Blob Interchange (Toroidal MHD)"
         nr = something(opts.nx, opts.high_resolution ? 48 : 32)
         nz = something(opts.ny, opts.high_resolution ? 48 : 32)
         p = something(opts.degree, 2)
@@ -296,11 +296,11 @@ function _run_dissipative_potential_case(name::String, opts)
         diss = nothing
         mR = UniformMesh(nr, 9.5 .. 10.5)
         mZ = UniformMesh(nz, -0.5 .. 0.5)
-        model = SNOMHDPotential(mR, mZ, p)
-        u0 = blob_sno_mhd(model; blobs = ((9.82, 0.0, 0.12, 1.0, 6.0),), phi0 = 0.0)
+        model = ToroidalMHDPotential(mR, mZ, p)
+        u0 = blob_toroidal_mhd(model; blobs = ((9.82, 0.0, 0.12, 1.0, 6.0),), phi0 = 0.0)
         frame_stride = max(1, opts.frame_stride)
     elseif name == "dissipative_single_blob"
-        title = "Dissipative Single-Blob Interchange (Dissipative MHD)"
+        title = "Dissipative Single-Blob Interchange (Toroidal MHD)"
         nr = something(opts.nx, opts.high_resolution ? 48 : 32)
         nz = something(opts.ny, opts.high_resolution ? 48 : 32)
         p = something(opts.degree, 2)
@@ -309,31 +309,31 @@ function _run_dissipative_potential_case(name::String, opts)
         dissipative = true
         # Physical normalized viscosity eta = 1e-2 with resolved scalar diffusivities
         # D = 2e-3, chi = 4e-3 ensuring strict positivity.
-        diss = SNODissipation(2e-3, 1.0e-2, 4e-3)
+        diss = ToroidalMHDDissipation(2e-3, 1.0e-2, 4e-3)
         mR = UniformMesh(nr, 9.5 .. 10.5)
         mZ = UniformMesh(nz, -0.5 .. 0.5)
-        model = SNOMHDPotential(mR, mZ, p; dissipation = diss)
-        u0 = blob_sno_mhd(model; blobs = ((9.80, 0.0, 0.10, 1.5, 15.0),), phi0 = 0.0)
+        model = ToroidalMHDPotential(mR, mZ, p; dissipation = diss)
+        u0 = blob_toroidal_mhd(model; blobs = ((9.80, 0.0, 0.10, 1.5, 15.0),), phi0 = 0.0)
         frame_stride = max(1, opts.frame_stride)
     elseif name == "dissipative_multi_blob"
-        title = "Dissipative Multi-Blob Interchange (Dissipative MHD)"
+        title = "Dissipative Multi-Blob Interchange (Toroidal MHD)"
         nr = something(opts.nx, opts.high_resolution ? 48 : 32)
         nz = something(opts.ny, opts.high_resolution ? 48 : 32)
         p = something(opts.degree, 2)
         dt = something(opts.dt, 0.006)
         nt = something(opts.nt, 130)
         dissipative = true
-        diss = SNODissipation(2e-3, 1.2e-2, 5e-3)
+        diss = ToroidalMHDDissipation(2e-3, 1.2e-2, 5e-3)
         mR = UniformMesh(nr, 9.5 .. 10.5)
         mZ = UniformMesh(nz, -0.5 .. 0.5)
-        model = SNOMHDPotential(mR, mZ, p; dissipation = diss)
-        u0 = multi_blob_sno_mhd(model; n_blobs = 3, seed = 42, phi0 = 0.0)
+        model = ToroidalMHDPotential(mR, mZ, p; dissipation = diss)
+        u0 = multi_blob_toroidal_mhd(model; n_blobs = 3, seed = 42, phi0 = 0.0)
         frame_stride = max(1, opts.frame_stride)
     else
-        throw(ArgumentError("dissipative_mhd_examples: unknown example $name"))
+        throw(ArgumentError("toroidal_mhd_examples: unknown example $name"))
     end
 
-    pc = SNOMHDPreconditioner(model)
+    pc = ToroidalMHDPreconditioner(model)
     ls = make_flexible_gmres(pc)
     cache = init_integrator(
         model, DiscreteGradient(), u0, dt;
@@ -389,7 +389,7 @@ function _run_dissipative_potential_case(name::String, opts)
     for step_idx in 1:nt
         st = step!(u, cache)
         st.code == SUCCESS ||
-            error("dissipative_mhd_examples ($name): step $step_idx failed with $(st.code)")
+            error("toroidal_mhd_examples ($name): step $step_idx failed with $(st.code)")
         total_newton += Int(st.iterations)
 
         k = step_idx + 1
@@ -424,9 +424,9 @@ function _run_dissipative_potential_case(name::String, opts)
     min_T = minimum(min_T_vec)
     dR = _blob_rcm(ts.Rs, n_frames[end], model.n_bg) -
          _blob_rcm(ts.Rs, n_frames[1], model.n_bg)
-    all(isfinite, u) || error("dissipative_mhd_examples ($name): non-finite final state")
+    all(isfinite, u) || error("toroidal_mhd_examples ($name): non-finite final state")
     (min_n > 0.0 && min_T > 0.0) ||
-        error("dissipative_mhd_examples ($name): positivity violated (min_n=$min_n, min_T=$min_T)")
+        error("toroidal_mhd_examples ($name): positivity violated (min_n=$min_n, min_T=$min_T)")
 
     csv_path = joinpath(opts.runs_dir, "$(name)_trace.csv")
     save_traces_csv(
@@ -575,22 +575,22 @@ function _run_dissipative_potential_case(name::String, opts)
     )
 end
 
-function run_dissipative_mhd_examples(opts)
+function run_toroidal_mhd_examples(opts)
     mkpath(opts.runs_dir)
     mkpath(opts.results_dir)
     results = NamedTuple[]
     for name in opts.selected
         if name == "clebsch_vs_potential"
-            push!(results, _run_dissipative_clebsch_vs_potential(opts))
+            push!(results, _run_toroidal_clebsch_vs_potential(opts))
         else
-            push!(results, _run_dissipative_potential_case(name, opts))
+            push!(results, _run_toroidal_potential_case(name, opts))
         end
     end
 
-    md_path = joinpath(opts.results_dir, "dissipative_mhd_summary.md")
+    md_path = joinpath(opts.results_dir, "toroidal_mhd_summary.md")
     open(md_path, "w") do io
         println(io,
-            "# Axisymmetric Toroidal Dissipative MHD Examples (`SNOMHDPotential` / `SNOMHDClebsch`)\n")
+            "# Axisymmetric Toroidal MHD Examples (`ToroidalMHDPotential` / `ToroidalMHDClebsch`)\n")
         println(io,
             "| Example | Grid | dt | Steps | T_end | Wall (s) | ΔH/H₀ | min n | min T | ΔR_cm (m) | Notes |")
         println(io, "|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|")
@@ -606,9 +606,9 @@ end
 
 if !@isdefined(_IN_RUN_ALL_EXAMPLES)
     function main(args::AbstractVector{<:AbstractString} = ARGS)
-        opts = parse_dissipative_mhd_args(args)
-        out = run_dissipative_mhd_examples(opts)
-        println("Dissipative MHD examples completed:")
+        opts = parse_toroidal_mhd_args(args)
+        out = run_toroidal_mhd_examples(opts)
+        println("Toroidal MHD examples completed:")
         for r in out.results
             @printf("  %-25s %-14s T=%5.2f  time=%5.1fs  dH=%.2e  min_n=%.4f  min_T=%.3f  dR=%+.3f\n",
                 r.name, r.grid, r.T_end, r.elapsed, r.drift_E, r.min_n, r.min_T, r.dR)

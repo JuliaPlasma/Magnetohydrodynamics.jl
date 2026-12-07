@@ -332,15 +332,15 @@ end
     end
 end
 
-@testset "JET report_opt on SNOMHDPotential, DiscreteGradient, and SNOMHDPreconditioner hot paths" begin
+@testset "JET report_opt on ToroidalMHDPotential, DiscreteGradient, and ToroidalMHDPreconditioner hot paths" begin
     for T in (Float64, Float32)
         for graded in (false, true)
             mR = graded ? GradedMesh(6, convert(T, 9.5) .. convert(T, 10.5)) :
                  UniformMesh(6, convert(T, 9.5) .. convert(T, 10.5))
             mZ = graded ? GradedMesh(5, convert(T, -0.5) .. convert(T, 0.5)) :
                  UniformMesh(5, convert(T, -0.5) .. convert(T, 0.5))
-            m = SNOMHDPotential(mR, mZ, 2)
-            pc = SNOMHDPreconditioner(m)
+            m = ToroidalMHDPotential(mR, mZ, 2)
+            pc = ToroidalMHDPreconditioner(m)
             n = state_length(m)
             u = zeros(T, n)
             u2 = zeros(T, n)
@@ -415,15 +415,15 @@ end
     end
 end
 
-@testset "JET report_opt on SNOMHDClebsch, momentum_map, and SNOMHDPreconditioner hot paths" begin
+@testset "JET report_opt on ToroidalMHDClebsch, momentum_map, and ToroidalMHDPreconditioner hot paths" begin
     for T in (Float64, Float32)
         for graded in (false, true)
             mR = graded ? GradedMesh(6, convert(T, 9.5) .. convert(T, 10.5)) :
                  UniformMesh(6, convert(T, 9.5) .. convert(T, 10.5))
             mZ = graded ? GradedMesh(5, convert(T, -0.5) .. convert(T, 0.5)) :
                  UniformMesh(5, convert(T, -0.5) .. convert(T, 0.5))
-            m = SNOMHDClebsch(mR, mZ, 2)
-            pc = SNOMHDPreconditioner(m)
+            m = ToroidalMHDClebsch(mR, mZ, 2)
+            pc = ToroidalMHDPreconditioner(m)
             n = state_length(m)
             u = zeros(T, n)
             u2 = zeros(T, n)
@@ -511,16 +511,16 @@ end
     end
 end
 
-@testset "JET report_opt on dissipative SNOMHDPotential and viscous SNOMHDPreconditioner hot paths" begin
+@testset "JET report_opt on dissipative ToroidalMHDPotential and viscous ToroidalMHDPreconditioner hot paths" begin
     for T in (Float64, Float32)
         for graded in (false, true)
             mR = graded ? GradedMesh(6, convert(T, 9.5) .. convert(T, 10.5)) :
                  UniformMesh(6, convert(T, 9.5) .. convert(T, 10.5))
             mZ = graded ? GradedMesh(5, convert(T, -0.5) .. convert(T, 0.5)) :
                  UniformMesh(5, convert(T, -0.5) .. convert(T, 0.5))
-            diss = SNODissipation(convert(T, 0.005), convert(T, 0.003), convert(T, 0.007))
-            m = SNOMHDPotential(mR, mZ, 2; dissipation = diss)
-            pc = SNOMHDPreconditioner(m)
+            diss = ToroidalMHDDissipation(convert(T, 0.005), convert(T, 0.003), convert(T, 0.007))
+            m = ToroidalMHDPotential(mR, mZ, 2; dissipation = diss)
+            pc = ToroidalMHDPreconditioner(m)
             n = state_length(m)
             u = zeros(T, n)
             u2 = zeros(T, n)

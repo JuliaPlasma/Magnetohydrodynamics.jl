@@ -10,7 +10,7 @@ CurrentModule = Magnetohydrodynamics
 AbstractFieldModel
 AbstractDissipation
 DoubleBracketDissipation
-SNODissipation
+ToroidalMHDDissipation
 ```
 
 ## Spatial Field Models
@@ -19,8 +19,8 @@ SNODissipation
 ReducedMHD
 IdealMHD
 InertialMHD
-SNOMHDPotential
-SNOMHDClebsch
+ToroidalMHDPotential
+ToroidalMHDClebsch
 ```
 
 ## Model Contract and Diagnostics

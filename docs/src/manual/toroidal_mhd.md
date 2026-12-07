@@ -7,49 +7,49 @@ DocTestSetup = quote
 end
 ```
 
-# [Dissipative MHD](@id dissipative-mhd-manual)
+# [Axisymmetric Toroidal MHD](@id toroidal-mhd-manual)
 
 This manual covers practical workflows for axisymmetric toroidal potential-form and
-canonical Clebsch dissipative MHD in `Magnetohydrodynamics.jl`: spatial discretization on
+canonical Clebsch MHD in `Magnetohydrodynamics.jl`: spatial discretization on
 `Free()`/`Dirichlet()` B-spline spaces with geometric measure ``d\mu = dR\,dZ / R``,
 polarized discrete-gradient integration, composable axisymmetric dissipation with
 wall-Dirichlet pinning, viscous Schur preconditioning, and single/multi-blob benchmarks.
 For full mathematical derivations and the exact discrete energy conservation proof, see
-[Dissipative MHD Theory](@ref theory-dissipative-mhd).
+[Axisymmetric Toroidal MHD Theory](@ref theory-toroidal-mhd).
 
 ## Potential-Form and Canonical Clebsch Formulations
 
-Two axisymmetric toroidal dissipative MHD models share the same `Free()`/`Dirichlet()` B-spline
+Two axisymmetric toroidal MHD models share the same `Free()`/`Dirichlet()` B-spline
 geometry and Gauss–Legendre quadrature grid on
 ``\Omega = [R_{\min}, R_{\max}] \times [Z_{\min}, Z_{\max}]`` with ``R_{\min} > 0``:
 
-- [`SNOMHDPotential`](@ref): coupled flat state ``(m, \sigma, \zeta, \Phi)`` with dynamical
+- [`ToroidalMHDPotential`](@ref): coupled flat state ``(m, \sigma, \zeta, \Phi)`` with dynamical
   fields ``(m, \sigma) \in V^0_{\mathrm{Free}}`` (carrying ``L^2(\Omega, \mu)`` background
   lifts ``m_{\mathrm{bg}}(R) = n_{\mathrm{bg}} R^2`` and
   ``\sigma_{\mathrm{bg}}(R) = n_{\mathrm{bg}} T_{\mathrm{bg}} R^{2\gamma}`` in
   `FieldSpace.lift`) and vorticity/streamfunction ``(\zeta, \Phi) \in V^0_0`` coupled
   through ``\mathbb{S}_m \hat{\Phi} + \mathbb{M}_{\mu,\mathrm{dir}} \hat{\zeta} = 0``.
-- [`SNOMHDClebsch`](@ref): canonical Hamiltonian Clebsch formulation in coupled flat state
+- [`ToroidalMHDClebsch`](@ref): canonical Hamiltonian Clebsch formulation in coupled flat state
   ``(m, \sigma, \alpha, \beta, \Phi)`` with dynamical fields
   ``(m, \sigma, \alpha, \beta) \in V^0_{\mathrm{Free}}`` and algebraic ``\Phi \in V^0_0``
   satisfying
   ``\mathbb{S}_m \hat{\Phi} = R_{\mathrm{dir}}^\top(\bar{T}(m, \alpha) + \bar{T}(\sigma, \beta))``.
   The weak momentum-map projection [`momentum_map`](@ref) maps a Clebsch state to canonical
-  vorticity ``\hat{\varpi}_h``, matching ``-\hat{\zeta}`` of [`SNOMHDPotential`](@ref) at
+  vorticity ``\hat{\varpi}_h``, matching ``-\hat{\zeta}`` of [`ToroidalMHDPotential`](@ref) at
   ``O(h^{p+1})`` accuracy under mesh refinement.
 
-```jldoctest sno_models
+```jldoctest toroidal_models
 julia> mR = UniformMesh(8, 9.5 .. 10.5);
 
 julia> mZ = UniformMesh(8, -0.5 .. 0.5);
 
-julia> pot = SNOMHDPotential(mR, mZ, 2);
+julia> pot = ToroidalMHDPotential(mR, mZ, 2);
 
-julia> cl = SNOMHDClebsch(mR, mZ, 2);
+julia> cl = ToroidalMHDClebsch(mR, mZ, 2);
 
 julia> smooth = ((9.85, 0.05, 0.18, 0.5, 2.0),);
 
-julia> u_cl = blob_sno_mhd(cl; blobs = smooth, alpha0 = 0.01, beta0 = 0.01);
+julia> u_cl = blob_toroidal_mhd(cl; blobs = smooth, alpha0 = 0.01, beta0 = 0.01);
 
 julia> varpi = momentum_map(cl, u_cl);
 
@@ -59,23 +59,23 @@ true
 
 ## Polarized Discrete-Gradient Integration
 
-Because the axisymmetric toroidal dissipative MHD kinetic energy
+Because the axisymmetric toroidal MHD kinetic energy
 ``K(m, \Phi) = \frac{1}{2}\hat{\Phi}^\top \mathbb{S}_m \hat{\Phi}`` is cubic in
 ``(m, \Phi)``, [`DiscreteGradient`](@ref) provides a single-stage, symmetric, second-order
 time integrator using the polarized kinetic-energy load
 ``k_{\mathrm{DG}} = \frac{1}{2} R^2 (\nabla\Phi^n \cdot \nabla\Phi^{n+1})``. On ideal
-[`SNOMHDPotential`](@ref) and [`SNOMHDClebsch`](@ref), [`DiscreteGradient`](@ref)
+[`ToroidalMHDPotential`](@ref) and [`ToroidalMHDClebsch`](@ref), [`DiscreteGradient`](@ref)
 conserves total energy ``H = K + U``, mass, and quadratic Casimirs to solver tolerance
 without extra elliptic solves.
 
-```jldoctest sno_dg
+```jldoctest toroidal_dg
 julia> mR = UniformMesh(8, 9.5 .. 10.5);
 
 julia> mZ = UniformMesh(8, -0.5 .. 0.5);
 
-julia> pot = SNOMHDPotential(mR, mZ, 2);
+julia> pot = ToroidalMHDPotential(mR, mZ, 2);
 
-julia> u0 = blob_sno_mhd(pot; blobs = ((9.85, 0.05, 0.18, 0.5, 2.0),), phi0 = 0.02);
+julia> u0 = blob_toroidal_mhd(pot; blobs = ((9.85, 0.05, 0.18, 0.5, 2.0),), phi0 = 0.02);
 
 julia> cache = init_integrator(pot, DiscreteGradient(), u0, 0.02; f_abstol = 1e-12);
 
@@ -91,9 +91,9 @@ true
 
 ## Axisymmetric Dissipation and Wall Pinning
 
-[`SNODissipation`](@ref) attaches composable axisymmetric particle diffusion (``D \ge 0``),
+[`ToroidalMHDDissipation`](@ref) attaches composable axisymmetric particle diffusion (``D \ge 0``),
 4th-order symmetric positive-semidefinite viscosity (``\eta \ge 0``), and heat conduction
-(``\chi \ge 0``) to [`SNOMHDPotential`](@ref):
+(``\chi \ge 0``) to [`ToroidalMHDPotential`](@ref):
 
 - When ``D > 0``, boundary DOFs of ``m`` are pinned to `model.space.dynamical.m.lift`,
   interior DOFs carry weak ``-D \int R(\nabla\psi_I \cdot \nabla n)\,dR\,dZ``
@@ -109,37 +109,37 @@ true
   ``\mathbb{B}_\eta = \eta\,\mathbb{S}_1\,\mathbb{M}_{R^3,\mathrm{dir}}^{-1}\,\mathbb{S}_1``,
   guaranteeing ``\dot{K}_{\mathrm{visc}} = -\hat{\Phi}^\top \mathbb{B}_\eta \hat{\Phi} \le 0``.
 - Setting ``D = \eta = \chi = 0`` allocates no dissipation workspace and reduces
-  bit-for-bit to ideal [`SNOMHDPotential`](@ref).
+  bit-for-bit to ideal [`ToroidalMHDPotential`](@ref).
 
 ## Viscous Schur Preconditioning and Multi-Blob Benchmark
 
-[`SNOMHDPreconditioner`](@ref) supports both ideal and dissipative [`SNOMHDPotential`](@ref)
-(and [`SNOMHDClebsch`](@ref)) with zero-allocation `apply_preconditioner!`. When wall
+[`ToroidalMHDPreconditioner`](@ref) supports both ideal and dissipative [`ToroidalMHDPotential`](@ref)
+(and [`ToroidalMHDClebsch`](@ref)) with zero-allocation `apply_preconditioner!`. When wall
 pinning is active (``D > 0`` or ``\chi > 0``), it inverts the upper-triangular pinned
 mass+BC blocks exactly. When ``\eta > 0``, it precomputes the 1D ``R^3``-weighted
 generalized eigenpairs ``(K_{R,R^3}, M_{R,R^3})`` and ``(K_Z, M_Z)`` to invert the viscous
 Schur block ``(\mathbb{S}_m + c\,\mathbb{B}_\eta)`` via congruent density scaling and
 back-substitutes ``z_\zeta = \mathbb{M}_{\mu,\mathrm{dir}}^{-1}(r_\zeta + c\,\mathbb{B}_\eta z_\Phi)``.
 
-[`blob_sno_mhd`](@ref) constructs single- or custom-blob initial conditions, and
-[`multi_blob_sno_mhd`](@ref) deterministically samples JOREK/BOUT++ multi-blob interchange
+[`blob_toroidal_mhd`](@ref) constructs single- or custom-blob initial conditions, and
+[`multi_blob_toroidal_mhd`](@ref) deterministically samples JOREK/BOUT++ multi-blob interchange
 configurations seeded by `MersenneTwister(seed)`. Calling [`invariants`](@ref) returns
 `energy`, `kinetic_energy`, `internal_energy`, `mass`, `sigma_integral`, `excess_mass`,
 `excess_energy`, `m_l2`, `sigma_l2`, `m_sigma_cross`, plus non-clamped quadrature-grid
 positivity diagnostics `min_density`, `min_temperature`, `min_m`, and `min_sigma`.
 
-```jldoctest sno_dissipation_precond
+```jldoctest toroidal_dissipation_precond
 julia> mR = UniformMesh(16, 9.5 .. 10.5);
 
 julia> mZ = UniformMesh(16, -0.5 .. 0.5);
 
-julia> diss = SNODissipation(; D = 2e-4, eta = 5e-4, chi = 2e-4);
+julia> diss = ToroidalMHDDissipation(; D = 2e-4, eta = 5e-4, chi = 2e-4);
 
-julia> model = SNOMHDPotential(mR, mZ, 2; dissipation = diss);
+julia> model = ToroidalMHDPotential(mR, mZ, 2; dissipation = diss);
 
-julia> u0 = multi_blob_sno_mhd(model; n_blobs = 3, seed = 42, phi0 = 0.01);
+julia> u0 = multi_blob_toroidal_mhd(model; n_blobs = 3, seed = 42, phi0 = 0.01);
 
-julia> pc = SNOMHDPreconditioner(model);
+julia> pc = ToroidalMHDPreconditioner(model);
 
 julia> ls = GMRES(;
            maxiter = 100, restart = 50, flexible = true,
@@ -160,23 +160,23 @@ true
 
 ## Verification and Example Scripts
 
-The reproducible verification script `scripts/verify_sno_mhd.jl` checks ideal
-[`SNOMHDPotential`](@ref) conservation, [`SNOMHDClebsch`](@ref) momentum-map equivalence,
+The reproducible verification script `scripts/verify_toroidal_mhd.jl` checks ideal
+[`ToroidalMHDPotential`](@ref) conservation, [`ToroidalMHDClebsch`](@ref) momentum-map equivalence,
 and dissipative multi-blob evolution with positivity diagnostics. It accepts `--runs-dir`
 and `--results-dir` (plus `--nr`, `--nz`, `--degree`, `--nt`, `--dt`, `--n-blobs`,
 `--seed`, `--D`, `--eta`, `--chi`), writes CSV and HDF5 outputs to `--runs-dir`, and saves a
 `CairoMakie` summary figure and markdown report to `--results-dir`:
 
 ```sh
-julia --startup-file=no --project=scripts scripts/verify_sno_mhd.jl \
+julia --startup-file=no --project=scripts scripts/verify_toroidal_mhd.jl \
     --runs-dir=runs --results-dir=results
 ```
 
 For full benchmark suites with diagnostic snapshot panels, invariant drift plots, and MP4
 animations across `ideal_single_blob`, `clebsch_vs_potential`, `dissipative_single_blob`,
-and `dissipative_multi_blob`, run `scripts/dissipative_mhd_examples.jl`:
+and `dissipative_multi_blob`, run `scripts/toroidal_mhd_examples.jl`:
 
 ```sh
-julia --startup-file=no --project=scripts scripts/dissipative_mhd_examples.jl \
-    --runs-dir=runs/dissipative_mhd --results-dir=results/dissipative_mhd
+julia --startup-file=no --project=scripts scripts/toroidal_mhd_examples.jl \
+    --runs-dir=runs/toroidal_mhd --results-dir=results/toroidal_mhd
 ```

@@ -88,8 +88,8 @@ to nonlinear solver tolerance.
 ## Polarized Discrete Gradient (`DiscreteGradient`)
 
 For models with non-quadratic Hamiltonians—such as the cubic kinetic energy
-``K(m, \Phi) = \frac{1}{2}\Phi^\top \mathbb{S}_m \Phi`` of [`SNOMHDPotential`](@ref) and
-[`SNOMHDClebsch`](@ref)—[`DiscreteGradient`](@ref) implements a 1-stage, symmetric,
+``K(m, \Phi) = \frac{1}{2}\Phi^\top \mathbb{S}_m \Phi`` of [`ToroidalMHDPotential`](@ref) and
+[`ToroidalMHDClebsch`](@ref)—[`DiscreteGradient`](@ref) implements a 1-stage, symmetric,
 second-order two-point discrete-gradient step solving
 
 ```math
@@ -145,4 +145,4 @@ owning all scratch buffers independently of `model.work`:
 | [`ChaconPreconditioner`](@ref) | [`ReducedMHD`](@ref) (`:reduced` & `:coupled`, ``d_e \ge 0``) | Outer Jacobi sweeps solving the SPD weak Alfvén Schur complement ``Q = \mathbb{M} - c^2 B(\psi_{1/2})\mathbb{M}^{-1} B(\psi_{1/2})`` (or ``\bar{Q} = \mathbb{M} + d_e^2 \mathbb{K}_{\mathrm{defl}} - c^2 B(\psi_{1/2})\mathbb{M}^{-1} B(\psi_{1/2})``) via matrix-free inner PCG preconditioned by `mass_solver` / `helmholtz_solver` (Chacón, Knoll, and Finn 2002). |
 | [`IdealMHDPreconditioner`](@ref) | [`IdealMHD`](@ref) | Exact 1-form `KroneckerMass` inverses on ``(V, B)`` coupled to the exact pressure Schur complement ``S = c^2 G^\top \mathbb{M}_1 G = c^2 \mathbb{K}_0`` via `PoissonSolverSpline` (with analytic periodic gauge handling). |
 | [`InertialMHDPreconditioner`](@ref) | [`InertialMHD`](@ref) (``d_e \ge 0``) | Exact ``(V, P, \lambda)`` saddle-point inverse plus lower block-triangular ``(\bar{B}, B)`` inverse: ``\delta\bar{B} = \mathbb{M}_1^{-1} r_{\bar{B}}`` and ``(\mathbb{M}_1 + d_e^2 C^\top \mathbb{M}_2 C)\,\delta B = c^{-1} r_B + r_{\bar{B}}`` via `KroneckerMass` (``d_e = 0``) or pre-factored sparse SPD Cholesky (``d_e > 0``). |
-| [`SNOMHDPreconditioner`](@ref) | [`SNOMHDPotential`](@ref) (ideal & dissipative) and [`SNOMHDClebsch`](@ref) | Exact `KroneckerMass` (or exact upper-triangular pinned-boundary mass+BC) inverses on dynamical fields, plus congruent density-scaled `PoissonSolverSpline` (``\eta = 0``) or 1D ``R^3``-weighted generalized-eigenpair viscous Schur inversion of ``(\mathbb{S}_m + c\,\mathbb{B}_\eta)`` with exact back-substitution (``\eta > 0``). |
+| [`ToroidalMHDPreconditioner`](@ref) | [`ToroidalMHDPotential`](@ref) (ideal & dissipative) and [`ToroidalMHDClebsch`](@ref) | Exact `KroneckerMass` (or exact upper-triangular pinned-boundary mass+BC) inverses on dynamical fields, plus congruent density-scaled `PoissonSolverSpline` (``\eta = 0``) or 1D ``R^3``-weighted generalized-eigenpair viscous Schur inversion of ``(\mathbb{S}_m + c\,\mathbb{B}_\eta)`` with exact back-substitution (``\eta > 0``). |

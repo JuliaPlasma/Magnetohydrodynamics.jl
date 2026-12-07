@@ -46,12 +46,12 @@ vectors from ``(\phi, \psi)`` callables (computing ``\omega = -\Delta\phi``,
 | [`current_sheet_ideal_mhd`](@ref) | [`IdealMHD`](@ref) | ``[0, 2]^2`` | Double current sheet (`:smooth` or `:sharp`) |
 | [`reconnection_inertial_mhd`](@ref) | [`InertialMHD`](@ref) | ``[-\pi, \pi]^2`` | Collisionless tearing-mode current sheet with exact consistent ``\bar{B}`` |
 
-### Axisymmetric Toroidal Dissipative MHD Benchmarks
+### Axisymmetric Toroidal MHD Benchmarks
 
 | Constructor | Target Model | Canonical Domain | Description |
 |:--|:--|:--|:--|
-| [`blob_sno_mhd`](@ref) | [`SNOMHDPotential`](@ref), [`SNOMHDClebsch`](@ref) | ``[9.5, 10.5] \times [-0.5, 0.5]`` | Single or custom Gaussian density/temperature blob(s) above `(n_bg, T_bg)` |
-| [`multi_blob_sno_mhd`](@ref) | [`SNOMHDPotential`](@ref) | ``[9.5, 10.5] \times [-0.5, 0.5]`` | Deterministic JOREK/BOUT++ multi-blob interchange benchmark (`1:10` blobs, positivity-preserving lumped-mass excess projection) |
+| [`blob_toroidal_mhd`](@ref) | [`ToroidalMHDPotential`](@ref), [`ToroidalMHDClebsch`](@ref) | ``[9.5, 10.5] \times [-0.5, 0.5]`` | Single or custom Gaussian density/temperature blob(s) above `(n_bg, T_bg)` |
+| [`multi_blob_toroidal_mhd`](@ref) | [`ToroidalMHDPotential`](@ref) | ``[9.5, 10.5] \times [-0.5, 0.5]`` | Deterministic JOREK/BOUT++ multi-blob interchange benchmark (`1:10` blobs, positivity-preserving lumped-mass excess projection) |
 
 ## HDF5 Checkpoint and Restart I/O
 
@@ -136,9 +136,9 @@ with their own `scripts/Project.toml`.
 - `scripts/benchmark_preconditioner.jl`: benchmarks [`ChaconPreconditioner`](@ref) +
   flexible `GMRES` against unpreconditioned `GMRES` and `UMFPACKFactorization` across grid
   resolutions for ``d_e \in \{0, 0.2\}`` on both `:reduced` and `:coupled` formulations.
-- `scripts/verify_sno_mhd.jl`: verifies ideal [`SNOMHDPotential`](@ref) conservation under
-  [`DiscreteGradient`](@ref), [`SNOMHDClebsch`](@ref) momentum-map equivalence, and
-  dissipative multi-blob evolution with [`SNOMHDPreconditioner`](@ref) and positivity
+- `scripts/verify_toroidal_mhd.jl`: verifies ideal [`ToroidalMHDPotential`](@ref) conservation under
+  [`DiscreteGradient`](@ref), [`ToroidalMHDClebsch`](@ref) momentum-map equivalence, and
+  dissipative multi-blob evolution with [`ToroidalMHDPreconditioner`](@ref) and positivity
   diagnostics.
 
 ### Model Example Drivers
@@ -156,12 +156,12 @@ collect all 20 benchmark runs by model family:
   and writes `ideal_mhd_summary.md`.
 - `scripts/inertial_mhd_examples.jl`: runs both [`InertialMHD`](@ref) examples
   (`current_sheet_ideal`, `magnetic_reconnection`) and writes `inertial_mhd_summary.md`.
-- `scripts/dissipative_mhd_examples.jl`: runs all four axisymmetric toroidal dissipative MHD
-  examples using [`SNOMHDPotential`](@ref), [`SNOMHDClebsch`](@ref), [`SNODissipation`](@ref),
+- `scripts/toroidal_mhd_examples.jl`: runs all four axisymmetric toroidal MHD
+  examples using [`ToroidalMHDPotential`](@ref), [`ToroidalMHDClebsch`](@ref), [`ToroidalMHDDissipation`](@ref),
   and [`DiscreteGradient`](@ref) (`ideal_single_blob`, `clebsch_vs_potential`,
-  `dissipative_single_blob`, `dissipative_multi_blob`) and writes `dissipative_mhd_summary.md`.
+  `dissipative_single_blob`, `dissipative_multi_blob`) and writes `toroidal_mhd_summary.md`.
 - `scripts/run_all_examples.jl`: master runner dispatching across
-  `("reduced_mhd", "ideal_mhd", "inertial_mhd", "dissipative_mhd")`, writing per-model outputs to
+  `("reduced_mhd", "ideal_mhd", "inertial_mhd", "toroidal_mhd")`, writing per-model outputs to
   `<runs-dir>/<model>/` and `<results-dir>/<model>/` plus a consolidated
   `<results-dir>/all_examples_summary.md`.
 

@@ -242,31 +242,31 @@
 - **kind:** found late
 - **found:** 2026-12-05 (`reconnection_inertial_mhd` clause)
 
-### K25 · `invariants` on `SNOMHDPotential` and `SNOMHDClebsch` returns `min_temperature = NaN` on a zero state
+### K25 · `invariants` on `ToroidalMHDPotential` and `ToroidalMHDClebsch` returns `min_temperature = NaN` on a zero state
 
-- **location:** `src/models/sno_mhd.jl:1925, 1931`
-- **evidence:** Because shared `invariants(::_AbstractSNOMHDModel, u)` evaluates the un-clamped
+- **location:** `src/models/toroidal_mhd.jl:1935, 1939`
+- **evidence:** Because shared `invariants(::_AbstractToroidalMHDModel, u)` evaluates the un-clamped
   quadrature-grid temperature `tv = (sv / mv) * R_pow_2m2g_q[i]` without clamping `m` away from
-  zero, calling `invariants(m, zeros(T, state_length(m)))` on `SNOMHDPotential` or
-  `SNOMHDClebsch` computes `0 / 0 = NaN` and returns `min_temperature = NaN` in `Float64` and
+  zero, calling `invariants(m, zeros(T, state_length(m)))` on `ToroidalMHDPotential` or
+  `ToroidalMHDClebsch` computes `0 / 0 = NaN` and returns `min_temperature = NaN` in `Float64` and
   `Float32`.
 - **kind:** found late
-- **found:** 2026-12-05 (`SNOMHDPotential` and `SNOMHDClebsch` `invariants` clauses)
+- **found:** 2026-12-05 (`ToroidalMHDPotential` and `ToroidalMHDClebsch` `invariants` clauses)
 
-### K26 · `SNOMHDPotential`, `SNOMHDClebsch` cold constructors and `init_integrator(..., DiscreteGradient(), ...)` are not `@inferred`
+### K26 · `ToroidalMHDPotential`, `ToroidalMHDClebsch` cold constructors and `init_integrator(..., DiscreteGradient(), ...)` are not `@inferred`
 
-- **location:** `src/models/sno_mhd.jl:499, 521-536, 637, 656-668`, `src/integrators/discrete_gradient.jl:160-203`
-- **evidence:** `SNOMHDPotential(mR, mZ, p; bracket)`, `SNOMHDPotential(b_free; bracket)`,
-  `SNOMHDClebsch(mR, mZ, p; bracket)`, and `SNOMHDClebsch(b_free; bracket)` branch on the
+- **location:** `src/models/toroidal_mhd.jl:499, 522-536, 637, 656-668`, `src/integrators/discrete_gradient.jl:160-203`
+- **evidence:** `ToroidalMHDPotential(mR, mZ, p; bracket)`, `ToroidalMHDPotential(b_free; bracket)`,
+  `ToroidalMHDClebsch(mR, mZ, p; bracket)`, and `ToroidalMHDClebsch(b_free; bracket)` branch on the
   runtime keyword `bracket::Symbol` between `CyclicBracket` and `RawBracket`, and
   `init_integrator(m, DiscreteGradient(), u0, dt)` branches on runtime `linsolve` and
   `_uses_default_dg_hooks`. Cold constructors therefore return a small `Union` under
   `@inferred`, while all hot paths (`mass_apply!`, `residual!`, `jvp!`, `dg_residual!`,
   `dg_jvp!`, `project_constraints!`, `momentum_map`, `invariants`, `refresh!`,
-  `apply_preconditioner!`, `step!`, `integrate!`, `reset!`, `blob_sno_mhd`) infer concretely,
+  `apply_preconditioner!`, `step!`, `integrate!`, `reset!`, `blob_toroidal_mhd`) infer concretely,
   pass `JET.report_opt`, and allocate 0 bytes where specified.
 - **kind:** defect
-- **found:** 2026-12-05 (`SNOMHDPotential`, `SNOMHDClebsch`, and `DiscreteGradient` clauses)
+- **found:** 2026-12-05 (`ToroidalMHDPotential`, `ToroidalMHDClebsch`, and `DiscreteGradient` clauses)
 
 ### K28 · `AbstractTimeIntegrator` docstring omits `DiscreteGradient`
 
@@ -278,9 +278,9 @@
 - **kind:** docs
 - **found:** 2026-12-05 (`DiscreteGradient` documentation clause)
 
-### K29 · `verify_structure` on `SNOMHDPotential` fails at `zeta .= floatmin(T)` due to IEEE 754 subnormal precision loss
+### K29 · `verify_structure` on `ToroidalMHDPotential` fails at `zeta .= floatmin(T)` due to IEEE 754 subnormal precision loss
 
-- **location:** `src/models/sno_mhd.jl:2056-2071`
+- **location:** `src/models/toroidal_mhd.jl:2060-2075`
 - **evidence:** When `zeta .= floatmin(T)` on `R ∈ [9.5, 10.5]` (`phi_max = 9.65e-313` in
   `Float64`, `5.10f-43` in `Float32`) or `R ∈ [0.05, 0.1]` (subnormal `b_max`),
   `project_constraints!` matches `floatmin(T) * (zeta = 1 solve)` to `0.0` relative error,
@@ -290,22 +290,22 @@
   / `6.64e-4`) and `1.25e-11` (`Float64`) / `5.75e-3` (`Float32`) on `R ∈ [0.05, 0.1]`, with
   `passed === false`.
 - **kind:** found late
-- **found:** 2026-12-05 (`SNOMHDPotential` `verify_structure` clause)
+- **found:** 2026-12-05 (`ToroidalMHDPotential` `verify_structure` clause)
 
-### K30 · Three extreme-parameter `SNOMHDPotential` and `SNOMHDPreconditioner` edge probes were not run in final review
+### K30 · Three extreme-parameter `ToroidalMHDPotential` and `ToroidalMHDPreconditioner` edge probes were not run in final review
 
-- **location:** `src/solvers/sno_preconditioner.jl:548-552, 612-629`, `src/models/sno_mhd.jl:2043-2512`
-- **evidence:** Five-argument `refresh!` at `dt = floatmin(T) / 2`, `SNOMHDPreconditioner`
+- **location:** `src/solvers/toroidal_preconditioner.jl:548-552, 612-629`, `src/models/toroidal_mhd.jl:2047-2516`
+- **evidence:** Five-argument `refresh!` at `dt = floatmin(T) / 2`, `ToroidalMHDPreconditioner`
   on a tiny-`n_bg` model near `inv_sqrt_nR3` overflow/underflow, and `verify_structure` at
   `gamma = 1 + 1e-12` could not be executed in the second review pass after its REPL session
   disconnected (while the test suite, including `gamma = 1 + 1e-6` and three-argument
   subnormal `c` checks, passed).
 - **kind:** not verified
-- **found:** 2026-12-05 (`SNOMHDPotential` and `SNOMHDPreconditioner` clauses)
+- **found:** 2026-12-05 (`ToroidalMHDPotential` and `ToroidalMHDPreconditioner` clauses)
 
-### K31 · `Int32` widening test for `residual!` on `Float32` `SNOMHDPotential` uses a `Float32`-exact input
+### K31 · `Int32` widening test for `residual!` on `Float32` `ToroidalMHDPotential` uses a `Float32`-exact input
 
-- **location:** `test/models/sno_mhd.jl:279-287`
+- **location:** `test/models/toroidal_mhd.jl:280-287`
 - **evidence:** `u_i32 = fill(Int32(10^9), n)` is exactly representable in `Float32`
   (`10^9 = 5^9 * 2^9`, 21 mantissa bits), whereas `v_i32 = Int32[Int32(10^8 + i) for i in 1:n]`
   requires more than 24 bits. The `residual!` assertion therefore checks `Float64` versus
@@ -314,22 +314,22 @@
   `Int32(10^9 + i % 7)` gives `0.0` relative difference). Using
   `Int32[Int32(10^9 + (i % 7)) for i in 1:n]` closes the gap.
 - **kind:** missing test
-- **found:** 2026-12-05 (`SNOMHDPotential` vector and precision guards clause)
+- **found:** 2026-12-05 (`ToroidalMHDPotential` vector and precision guards clause)
 
-### K32 · `SNOMHDPotential` and `SNOMHDClebsch` compute `Int64` inputs into `Vector{BigFloat}` output using `Float64` scratch
+### K32 · `ToroidalMHDPotential` and `ToroidalMHDClebsch` compute `Int64` inputs into `Vector{BigFloat}` output using `Float64` scratch
 
-- **location:** `src/models/sno_mhd.jl:743-748, 758-760, 789-799`
-- **evidence:** `_sno_calc_eltype(Float64, Int64)` returns `float(Int64) === Float64`, so
+- **location:** `src/models/toroidal_mhd.jl:743-748, 758-760, 790-801`
+- **evidence:** `_toroidal_calc_eltype(Float64, Int64)` returns `float(Int64) === Float64`, so
   calling `residual!`, `jvp!`, `dg_residual!`, or `dg_jvp!` with `out::Vector{BigFloat}` and
-  `u::Vector{Int64}` on a `Float64` `SNOMHDPotential` or `SNOMHDClebsch` passes
-  `_check_sno_out` (`precision(BigFloat) = 256 >= 63`) while allocating a `Float64` workspace
+  `u::Vector{Int64}` on a `Float64` `ToroidalMHDPotential` or `ToroidalMHDClebsch` passes
+  `_check_toroidal_out` (`precision(BigFloat) = 256 >= 63`) while allocating a `Float64` workspace
   and computing intermediate products in `Float64` rather than `BigFloat`.
 - **kind:** found late
-- **found:** 2026-12-05 (`SNOMHDPotential` and `SNOMHDClebsch` vector and precision guards clauses)
+- **found:** 2026-12-05 (`ToroidalMHDPotential` and `ToroidalMHDClebsch` vector and precision guards clauses)
 
 ### K33 · `_eval_congruent_scaling!` overflows `inv(n_bg)` in `Float32` for subnormal `n_bg`
 
-- **location:** `src/solvers/sno_preconditioner.jl:46, 57`
+- **location:** `src/solvers/toroidal_preconditioner.jl:46, 57`
 - **evidence:** `_eval_congruent_scaling!` computes `inv_nbg = inv(n_bg)` and
   `((nv * inv_nbg)^neg_exp) * inv_sqrt_nR3`, overflowing `Float32` to `Inf32` for subnormal
   `n_bg < 1 / floatmax(Float32) ≈ 2.94f-39` even when `nv / n_bg` is `O(1)`. With
@@ -338,7 +338,7 @@
   whereas `n_bg = 1.0f-38` passes with `all(isfinite, z)`. Dividing `nv / n_bg` directly avoids
   the `inv(n_bg)` overflow.
 - **kind:** found late
-- **found:** 2026-12-06 (`SNOMHDClebsch` and `SNOMHDPreconditioner` clauses)
+- **found:** 2026-12-06 (`ToroidalMHDClebsch` and `ToroidalMHDPreconditioner` clauses)
 
 ### K34 · `MagnetohydrodynamicsCairoMakieExt` imports five non-public helpers, failing `ExplicitImports` when loaded first
 
@@ -362,49 +362,49 @@
   on a `Float32` `CyclicBracket` into a `Float64` output rounds the inputs to `Float32`
   internally (`rel_err = 2.64e7`).
 - **kind:** defect
-- **found:** 2026-12-06 (`SNOMHDClebsch` vector and precision guards clause)
+- **found:** 2026-12-06 (`ToroidalMHDClebsch` vector and precision guards clause)
 
-### K36 · `SNOMHDClebsch` `ForwardDiff` JVP tests check `<= 16 * eps(T)` instead of `8 * eps(T)`
+### K36 · `ToroidalMHDClebsch` `ForwardDiff` JVP tests check `<= 16 * eps(T)` instead of `8 * eps(T)`
 
-- **location:** `test/models/sno_mhd.jl:1346, 1352`
-- **evidence:** Matching the `SNOMHDClebsch` Scenario 1 clause bound,
-  `test/models/sno_mhd.jl:1346, 1352` asserts `norm(Jv .- Jv_ad) <= 16 * eps(T) * max(norm(Jv_ad), one(T))`
+- **location:** `test/models/toroidal_mhd.jl:1347, 1353-1354`
+- **evidence:** Matching the `ToroidalMHDClebsch` Scenario 1 clause bound,
+  `test/models/toroidal_mhd.jl:1347, 1353-1354` asserts `norm(Jv .- Jv_ad) <= 16 * eps(T) * max(norm(Jv_ad), one(T))`
   and the same for `dg_jvp!` rather than `8 * eps(real(T))`. Independent `ForwardDiff` probes
   across `Float64` and `Float32` on uniform and graded meshes measure relative errors between
   `0.833 * eps(T)` and `1.494 * eps(T)` (`<= 8 * eps(T)`).
 - **kind:** missing test
-- **found:** 2026-12-06 (`SNOMHDClebsch` `ForwardDiff` JVP clause)
+- **found:** 2026-12-06 (`ToroidalMHDClebsch` `ForwardDiff` JVP clause)
 
-### K37 · `Float32` `16x16` `SNOMHDPreconditioner(::SNOMHDClebsch)` FGMRES test compares only against downcast `Float64` `UMFPACKFactorization`
+### K37 · `Float32` `16x16` `ToroidalMHDPreconditioner(::ToroidalMHDClebsch)` FGMRES test compares only against downcast `Float64` `UMFPACKFactorization`
 
-- **location:** `test/models/sno_mhd.jl:2147`
+- **location:** `test/models/toroidal_mhd.jl:2148`
 - **evidence:** Matching the Scenario 3 `UMFPACKFactorization` clause, the `Float32` `16x16`
   FGMRES accuracy test checks `u_pc32` against downcast `Float32.(u_umf)` (`<= 1.0f-4`) without
   also comparing against native `Float32` `LUFactorization()`. An independent native `Float32`
   `LUFactorization()` `DiscreteGradient()` check agrees to `1.34e-7` relative.
 - **kind:** missing test
-- **found:** 2026-12-06 (`SNOMHDPreconditioner(::SNOMHDClebsch)` FGMRES clause)
+- **found:** 2026-12-06 (`ToroidalMHDPreconditioner(::ToroidalMHDClebsch)` FGMRES clause)
 
-### K38 · Dissipative `SNOMHDPotential` and `SNOMHDPreconditioner` cold constructors return a small `Union` under `@inferred`
+### K38 · Dissipative `ToroidalMHDPotential` and `ToroidalMHDPreconditioner` cold constructors return a small `Union` under `@inferred`
 
-- **location:** `src/models/sno_mhd.jl:517-536`, `src/solvers/sno_preconditioner.jl:557-571`
-- **evidence:** Because `SNODissipation(0, 0, 0)` and active `SNODissipation(D, eta, chi)` share
-  the concrete type `SNODissipation{T}` while zero dissipation allocates no dissipation workspace
-  or viscous Schur data to reduce bit-for-bit to ideal `SNOMHDPotential` and
-  `SNOMHDPreconditioner`, `SNOMHDPotential(...; dissipation)` branches `diss_work` between
-  `Nothing` and `_SNODissipationWorkspace` and `SNOMHDPreconditioner(::SNOMHDPotential)`
-  branches `visc_data` between `Nothing` and `_SNOViscousSchurData`. Cold constructors therefore
+- **location:** `src/models/toroidal_mhd.jl:517-536`, `src/solvers/toroidal_preconditioner.jl:557-571`
+- **evidence:** Because `ToroidalMHDDissipation(0, 0, 0)` and active `ToroidalMHDDissipation(D, eta, chi)` share
+  the concrete type `ToroidalMHDDissipation{T}` while zero dissipation allocates no dissipation workspace
+  or viscous Schur data to reduce bit-for-bit to ideal `ToroidalMHDPotential` and
+  `ToroidalMHDPreconditioner`, `ToroidalMHDPotential(...; dissipation)` branches `diss_work` between
+  `Nothing` and `_ToroidalDissipationWorkspace` and `ToroidalMHDPreconditioner(::ToroidalMHDPotential)`
+  branches `visc_data` between `Nothing` and `_ToroidalViscousSchurData`. Cold constructors therefore
   return a small `Union` under `@inferred`, while all hot paths (`mass_apply!`, `residual!`,
   `jvp!`, `dg_residual!`, `dg_jvp!`, `project_constraints!`, `invariants`, `refresh!`,
-  `apply_preconditioner!`, `multi_blob_sno_mhd`) infer concretely, pass `JET.report_opt`, and
+  `apply_preconditioner!`, `multi_blob_toroidal_mhd`) infer concretely, pass `JET.report_opt`, and
   allocate 0 bytes where specified.
 - **kind:** defect
-- **found:** 2026-12-06 (`SNODissipation` and viscous `SNOMHDPreconditioner` clauses; K26)
+- **found:** 2026-12-06 (`ToroidalMHDDissipation` and viscous `ToroidalMHDPreconditioner` clauses; K26)
 
-### K39 · `_verify_sno_dissipative_jvp` fails `verify_structure` under extreme `gamma`, negative-excess, or tiny-`R` scaling with active `chi > 0`
+### K39 · `_verify_toroidal_dissipative_jvp` fails `verify_structure` under extreme `gamma`, negative-excess, or tiny-`R` scaling with active `chi > 0`
 
-- **location:** `src/models/sno_mhd.jl:2227-2318`
-- **evidence:** Under `chi > 0`, `_verify_sno_dissipative_jvp` shrinks the finite-difference
+- **location:** `src/models/toroidal_mhd.jl:2231-2322`
+- **evidence:** Under `chi > 0`, `_verify_toroidal_dissipative_jvp` shrinks the finite-difference
   step `h` by `r_target = min(0.25, eps(T)^(1/4))` so `m ± h * dm > 0`. At extreme
   `gamma = 1 + 1e-6`, the equilibrium potential `V_hat ~ 1 / (gamma - 1)` reaches
   `norm(V_hat) ≈ 7.48e6`, so floating-point roundoff in `bracket!(..., sigma, V_hat)` is
@@ -415,37 +415,37 @@
   scaling also fails `verify_structure` on extreme negative-excess `Float64` states and on
   tiny-`R` `Float32` domains (`R ∈ [1.0f-11, 2.0f-11]`) with active `chi > 0`.
 - **kind:** found late
-- **found:** 2026-12-06 (`SNODissipation` `verify_structure` clause)
+- **found:** 2026-12-06 (`ToroidalMHDDissipation` `verify_structure` clause)
 
-### K41 · `_build_sno_dissipation_workspace` checks `inv_R_q`/`inv_R3_q` redundantly before the `M_R_r3`/`K_R_r3` guard
+### K41 · `_build_toroidal_dissipation_workspace` checks `inv_R_q`/`inv_R3_q` redundantly before the `M_R_r3`/`K_R_r3` guard
 
-- **location:** `src/models/sno_dissipation.jl:219-223`
+- **location:** `src/models/toroidal_dissipation.jl:222-226`
 - **evidence:** The `inv_R_q`/`inv_R3_q` positivity and finiteness guard at
-  `src/models/sno_dissipation.jl:219-223` is redundant with the `M_R_r3`/`K_R_r3` guard at
-  `src/models/sno_dissipation.jl:251-256`: `R ∈ [1.0f-13, 2.0f-13]` trips both guards,
+  `src/models/toroidal_dissipation.jl:222-226` is redundant with the `M_R_r3`/`K_R_r3` guard at
+  `src/models/toroidal_dissipation.jl:254-259`: `R ∈ [1.0f-13, 2.0f-13]` trips both guards,
   whereas `1.0f10 .. 2.0f10`, `1.0f-12 .. 2.0f-12`, `1.0e80 .. 2.0e80`, and
-  `1.0e-90 .. 2.0e-90` trip only the `M_R_r3`/`K_R_r3` guard, so deleting lines 219-223
+  `1.0e-90 .. 2.0e-90` trip only the `M_R_r3`/`K_R_r3` guard, so deleting lines 222-226
   still passes all `R^3` overflow and underflow tests.
 - **kind:** dead code
-- **found:** 2026-12-06 (`SNODissipation` domain-guard clause)
+- **found:** 2026-12-06 (`ToroidalMHDDissipation` domain-guard clause)
 
-### K42 · `_project_sno_blobs_positive!` allocates four load matrices unconditionally and inherits `FieldSpace.lift` ringing on extreme coarse high-degree aspect ratios
+### K42 · `_project_toroidal_blobs_positive!` allocates four load matrices unconditionally and inherits `FieldSpace.lift` ringing on extreme coarse high-degree aspect ratios
 
-- **location:** `src/models/sno_mhd.jl:2881-2945`
-- **evidence:** `_project_sno_blobs_positive!` allocates both `(m_load_q, s_load_q)` and
+- **location:** `src/models/toroidal_mhd.jl:2885-2951`
+- **evidence:** `_project_toroidal_blobs_positive!` allocates both `(m_load_q, s_load_q)` and
   `(dm_load_q, ds_load_q)` unconditionally per call even when `nonneg_excess` remains `true`,
   and on extreme wide-aspect-ratio coarse `p >= 3` grids (`6×6` `p = 3, 4`, `R = 0.01 .. 100.0`)
   the consistent `L^2(Ω, μ)` background `FieldSpace.lift` `(m_bg, sigma_bg)` exhibits negative
-  ringing inherited from `SNOMHDPotential` background projection.
+  ringing inherited from `ToroidalMHDPotential` background projection.
 - **kind:** found late
-- **found:** 2026-12-06 (`multi_blob_sno_mhd` positivity clause)
+- **found:** 2026-12-06 (`multi_blob_toroidal_mhd` positivity clause)
 
-### K43 · `_project_sno_blobs_positive!` and `_project_sno_blobs!` form `0 / 0 = NaN` at extreme `wk` and underflow `s_val` for subnormal `Float32` pressure
+### K43 · `_project_toroidal_blobs_positive!` and `_project_toroidal_blobs!` form `0 / 0 = NaN` at extreme `wk` and underflow `s_val` for subnormal `Float32` pressure
 
-- **location:** `src/models/sno_mhd.jl:2895, 2914`
-- **evidence:** Shared with `_project_sno_blobs!` (`src/models/sno_mhd.jl:2654, 2667`),
+- **location:** `src/models/toroidal_mhd.jl:2899, 2918`
+- **evidence:** Shared with `_project_toroidal_blobs!` (`src/models/toroidal_mhd.jl:2658, 2671`),
   `exp(-d2 / (two * wk * wk))` forms `0 / 0 = NaN` at `wk = floatmin(T)` or `Rk = 1.0f20`,
   `wk = 1.0f20` in `Float32`, and `s_val = p_val * r2g` underflows to `0.0f0` for subnormal
   pressure (`n_bg = 1.0f-10`, `T_bg = 1.0f-28`).
 - **kind:** found late
-- **found:** 2026-12-06 (`multi_blob_sno_mhd` domain-positivity clause)
+- **found:** 2026-12-06 (`multi_blob_toroidal_mhd` domain-positivity clause)
