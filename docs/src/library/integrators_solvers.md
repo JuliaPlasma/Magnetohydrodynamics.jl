@@ -40,6 +40,7 @@ ChaconPreconditioner
 IdealMHDPreconditioner
 InertialMHDPreconditioner
 ToroidalMHDPreconditioner
+MetriplecticMHDPreconditioner
 ```
 
 ## Index

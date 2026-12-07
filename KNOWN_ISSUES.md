@@ -449,3 +449,85 @@
   pressure (`n_bg = 1.0f-10`, `T_bg = 1.0f-28`).
 - **kind:** found late
 - **found:** 2026-12-06 (`multi_blob_toroidal_mhd` domain-positivity clause)
+
+### K44 · `_verify_metriplectic_jvp` exceeds `128 * eps(Float64)` on minimal `1×1` `p = 2` meshes due to finite-difference cancellation floor
+
+- **location:** `src/models/metriplectic_mhd.jl:2262-2359`
+- **evidence:** On a minimal `1×1` `p = 2` mesh (`UniformMesh(1, 9.5 .. 10.5) × UniformMesh(1, -0.5 .. 0.5)`,
+  20 DOFs, `blob_metriplectic_mhd(mod; phi0 = 0.01)`), `jvp!` agrees with `ForwardDiff` to
+  `8.12e-16`, but large cancellation between the pressure-gradient bracket terms gives a
+  minimum 2-step Richardson finite-difference error of `8.27e-14` (`2.51e-13` at the default
+  step `h`), exceeding `128 * eps(Float64) ≈ 2.84e-14` and returning `passed === false` in
+  `Float64` (`Float32` passes with `jvp_error = 2.00f-6`).
+- **kind:** found late
+- **found:** 2026-12-07 (`MetriplecticMHDPotential` `verify_structure` clause)
+
+### K45 · `logmean` nested second-order `ForwardDiff` returns `NaN` in `_logmean_borchardt` at `floatmin(T)` and wide subnormal-to-`floatmax` ratios give `da = Inf`
+
+- **location:** `src/models/thermodynamics.jl:233-261`
+- **evidence:** Evaluating nested second-order `ForwardDiff` (`ForwardDiff.derivative(x -> ForwardDiff.derivative(y -> logmean(x, y), x), floatmin(T))`
+  and `ForwardDiff.hessian(v -> logmean(v[1], v[2]), T[floatmin(T), floatmin(T)])`) through
+  `_logmean_borchardt` returns `NaN` in `Float64` and `NaN32` in `Float32`; in addition,
+  `_logmean_with_partials(nextfloat(zero(T)), floatmax(T) / convert(T, 2))` returns
+  `da = Inf` (`Float64`) and `Inf32` (`Float32`) while `db` stays finite (`6.88e-4` and
+  `5.20f-3`).
+- **kind:** found late
+- **found:** 2026-12-07 (`logmean` accuracy and derivatives clause)
+
+### K46 · `DiscreteGradient()` on a coarse `5×5` mesh with the default sharp `w = 0.08` blob hits `NONFINITE` or `MAXITERS` at higher spline degrees
+
+- **location:** `src/models/metriplectic_mhd.jl:1700-1934`
+- **evidence:** Integrating `blob_metriplectic_mhd(mod; phi0 = convert(T, 0.03))` (default sharp
+  width `w = 0.08`) on a coarse `5×5` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`, `dt = 0.01`,
+  `f_abstol = 1e-13` / `2f-6`) with `DiscreteGradient()` and `MetriplecticMHDPreconditioner`
+  behaves identically under both `wall_bc = :isolated` and `wall_bc = :dirichlet`: `Float64`
+  `p = 3` returns `NONFINITE` at step `8`, `Float64` `p = 4` returns `MAXITERS` at step `1`,
+  and `Float32` `p in 2:4` returns `MAXITERS` at step `1`, whereas smooth blobs (`w = 0.18`)
+  or finer meshes (`12×12`) converge across all `p in 1:4`.
+- **kind:** found late
+- **found:** 2026-12-07 (`DiscreteGradient` conservation clause)
+
+### K47 · `_dg_m_step_with_partials` forms `0 * Inf = NaN` in `dhm_dm2` at extreme negative `stilde`
+
+- **location:** `src/models/thermodynamics.jl:621-623`
+- **evidence:** At extreme negative entropy density (`m = 1.0, stilde = -1.0e160` in `Float64` or
+  `m = 1.0f0, stilde = -1.0f20` in `Float32`), `phi2_p * psi` overflows to `Inf` while
+  `E = V_eff * exp(phibar)` underflows to `0`, so `E * (half * phi2_p * psi * (sc + dsc) + dpsi_dm2 * sc)`
+  evaluates `0 * Inf = NaN` in `dhm_dm2` and propagates `NaN` into `dg_jvp!` (while `residual!`
+  and `jvp!` stay finite).
+- **kind:** found late
+- **found:** 2026-12-07 (`dg_internal_energy` analytic partials clause)
+
+### K48 · `_dg_rescale_triple` overflows `ldexp(st, k)` at extreme small `m` with huge negative `stilde`, producing `NaN` in `dg_internal_energy`
+
+- **location:** `src/models/thermodynamics.jl:491, 521-568, 581-640`
+- **evidence:** When `_dg_scale_shift` picks `k > 0` for small `m` and `stilde` has large
+  negative magnitude (`(1e-200, -1e200)`, `(0.1, -1e308)` in `Float64`; `(1f-25, -1f25)`,
+  `(0.1f0, -1f38)` in `Float32`), `ldexp(st, k)` overflows to `-Inf`, causing `_dg_s_step_val`,
+  `_dg_s_step_with_partials`, `_dg_m_step_val`, and `_dg_m_step_with_partials` to form
+  `0 * Inf = NaN` or `(0 - 0) / 0 = NaN` in `dg_internal_energy`, `dg_residual!`, and `dg_jvp!`
+  (while `residual!` and `jvp!` stay finite).
+- **kind:** found late
+- **found:** 2026-12-07 (`dg_internal_energy` extreme-scale clause)
+
+### K49 · `_dg_add_tangent` corrupts primal `acc` to `NaN` when called with `coeff = NaN` and zero-primal nonzero-tangent `d`
+
+- **location:** `src/models/thermodynamics.jl:471`
+- **evidence:** When `coeff` is `NaN` and `d` has zero primal with nonzero tangent (such as
+  `ForwardDiff.Dual(0.0, 1.0)`, where `iszero(d)` is `false`), `_dg_add_tangent(acc, coeff, d)`
+  falls through to `acc + coeff * d` and turns a finite primal `acc` (e.g. `2.5`) into `NaN`
+  rather than preserving the primal value.
+- **kind:** found late
+- **found:** 2026-12-07 (`dg_internal_energy` AD tangent-accumulation clause)
+
+### K50 · `_dg_apply_pow2_scale` `NaN`/`0`/`Inf` early-return guards lack direct unit tests for `abs(shift) > 8192`
+
+- **location:** `src/models/thermodynamics.jl:500-505`
+- **evidence:** `_dg_apply_pow2_scale` returns early on `isnan(val) || isnan(V)` (lines 500-502)
+  and `iszero(val) || isinf(val)` (lines 503-505) so the `!(abs(shift) <= 8192.0)` clamp on
+  line 507 does not convert `NaN`, `0`, or `Inf` to signed `0` or `Inf`, yet
+  `test/models/metriplectic_mhd.jl` does not directly test `_dg_apply_pow2_scale` on
+  `(NaN, 1.0)`, `(0.0, 1.0)`, and `(Inf, 1.0)` when `abs(shift) > 8192` (mutating either guard
+  leaves all `3906/3906` tests passing).
+- **kind:** missing test
+- **found:** 2026-12-07 (`dg_internal_energy` extreme-scale clause)
