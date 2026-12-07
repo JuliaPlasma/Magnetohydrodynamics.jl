@@ -1139,7 +1139,7 @@ end
                             model; blobs = _smooth_blobs(T), phi0 = convert(T, 0.03))
                         u2 = copy(u1)
                         du = convert(T, 0.01) .* convert.(T, randn(rng, n))
-                        # Keep m positive and wall-pinned if :dirichlet
+                        # Perturb u1 while keeping m positive and enforcing constraints
                         u2 .+= du
                         project_constraints!(u2, model)
                         v = convert.(T, randn(rng, n))

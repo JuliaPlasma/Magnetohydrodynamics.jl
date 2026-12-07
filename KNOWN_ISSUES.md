@@ -486,3 +486,48 @@
   or finer meshes (`12×12`) converge across all `p in 1:4`.
 - **kind:** found late
 - **found:** 2026-12-07 (`DiscreteGradient` conservation clause)
+
+### K47 · `_dg_m_step_with_partials` forms `0 * Inf = NaN` in `dhm_dm2` at extreme negative `stilde`
+
+- **location:** `src/models/thermodynamics.jl:621-623`
+- **evidence:** At extreme negative entropy density (`m = 1.0, stilde = -1.0e160` in `Float64` or
+  `m = 1.0f0, stilde = -1.0f20` in `Float32`), `phi2_p * psi` overflows to `Inf` while
+  `E = V_eff * exp(phibar)` underflows to `0`, so `E * (half * phi2_p * psi * (sc + dsc) + dpsi_dm2 * sc)`
+  evaluates `0 * Inf = NaN` in `dhm_dm2` and propagates `NaN` into `dg_jvp!` (while `residual!`
+  and `jvp!` stay finite).
+- **kind:** found late
+- **found:** 2026-12-07 (`dg_internal_energy` analytic partials clause)
+
+### K48 · `_dg_rescale_triple` overflows `ldexp(st, k)` at extreme small `m` with huge negative `stilde`, producing `NaN` in `dg_internal_energy`
+
+- **location:** `src/models/thermodynamics.jl:491, 521-568, 581-640`
+- **evidence:** When `_dg_scale_shift` picks `k > 0` for small `m` and `stilde` has large
+  negative magnitude (`(1e-200, -1e200)`, `(0.1, -1e308)` in `Float64`; `(1f-25, -1f25)`,
+  `(0.1f0, -1f38)` in `Float32`), `ldexp(st, k)` overflows to `-Inf`, causing `_dg_s_step_val`,
+  `_dg_s_step_with_partials`, `_dg_m_step_val`, and `_dg_m_step_with_partials` to form
+  `0 * Inf = NaN` or `(0 - 0) / 0 = NaN` in `dg_internal_energy`, `dg_residual!`, and `dg_jvp!`
+  (while `residual!` and `jvp!` stay finite).
+- **kind:** found late
+- **found:** 2026-12-07 (`dg_internal_energy` extreme-scale clause)
+
+### K49 · `_dg_add_tangent` corrupts primal `acc` to `NaN` when called with `coeff = NaN` and zero-primal nonzero-tangent `d`
+
+- **location:** `src/models/thermodynamics.jl:471`
+- **evidence:** When `coeff` is `NaN` and `d` has zero primal with nonzero tangent (such as
+  `ForwardDiff.Dual(0.0, 1.0)`, where `iszero(d)` is `false`), `_dg_add_tangent(acc, coeff, d)`
+  falls through to `acc + coeff * d` and turns a finite primal `acc` (e.g. `2.5`) into `NaN`
+  rather than preserving the primal value.
+- **kind:** found late
+- **found:** 2026-12-07 (`dg_internal_energy` AD tangent-accumulation clause)
+
+### K50 · `_dg_apply_pow2_scale` `NaN`/`0`/`Inf` early-return guards lack direct unit tests for `abs(shift) > 8192`
+
+- **location:** `src/models/thermodynamics.jl:500-505`
+- **evidence:** `_dg_apply_pow2_scale` returns early on `isnan(val) || isnan(V)` (lines 500-502)
+  and `iszero(val) || isinf(val)` (lines 503-505) so the `!(abs(shift) <= 8192.0)` clamp on
+  line 507 does not convert `NaN`, `0`, or `Inf` to signed `0` or `Inf`, yet
+  `test/models/metriplectic_mhd.jl` does not directly test `_dg_apply_pow2_scale` on
+  `(NaN, 1.0)`, `(0.0, 1.0)`, and `(Inf, 1.0)` when `abs(shift) > 8192` (mutating either guard
+  leaves all `3906/3906` tests passing).
+- **kind:** missing test
+- **found:** 2026-12-07 (`dg_internal_energy` extreme-scale clause)
