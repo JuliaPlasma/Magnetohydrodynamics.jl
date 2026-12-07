@@ -9,7 +9,7 @@ spaces from `SimpleSplines.jl`. Two spatial primitives support all three model f
 
 1. Scalar 2D B-spline Galerkin spaces ([`FieldSpace`](@ref)) paired with a factored
    matrix-free cyclically averaged Poisson bracket ([`CyclicBracket`](@ref)), used by
-   [`ReducedMHD`](@ref), [`SNOMHDPotential`](@ref), and [`SNOMHDClebsch`](@ref).
+   [`ReducedMHD`](@ref), [`ToroidalMHDPotential`](@ref), and [`ToroidalMHDClebsch`](@ref).
 2. A compatible primal 2D B-spline de Rham complex (`SimpleSplines.DeRhamComplex`), used by
    [`IdealMHD`](@ref) and [`InertialMHD`](@ref).
 
@@ -42,7 +42,7 @@ A [`FieldSpace`](@ref) precomputes and stores:
   operator when a separable weight is used), enabling ``O(p N)`` matrix-vector products and
   fast mass solves;
 - an optional background coefficient matrix `lift` representing a non-homogeneous wall or
-  equilibrium reference field (used in [`SNOMHDPotential`](@ref) and [`SNOMHDClebsch`](@ref)
+  equilibrium reference field (used in [`ToroidalMHDPotential`](@ref) and [`ToroidalMHDClebsch`](@ref)
   to store ``m_{\mathrm{bg}}`` and ``\sigma_{\mathrm{bg}}``).
 
 A [`MultiFieldSpace`](@ref) groups named scalar [`FieldSpace`](@ref) objects into
@@ -107,7 +107,7 @@ integrand satisfies ``\{a, b\} = -\{b, a\}`` pointwise at every quadrature node,
 
 This algebraic identity is the sole ingredient needed to guarantee exact semi-discrete
 conservation of total energy and quadratic Casimirs across [`ReducedMHD`](@ref),
-[`SNOMHDPotential`](@ref), and [`SNOMHDClebsch`](@ref).
+[`ToroidalMHDPotential`](@ref), and [`ToroidalMHDClebsch`](@ref).
 
 ### Sum-Factorized Matrix-Free Evaluation and Analytic JVP
 

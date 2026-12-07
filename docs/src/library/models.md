@@ -10,7 +10,7 @@ CurrentModule = Magnetohydrodynamics
 AbstractFieldModel
 AbstractDissipation
 DoubleBracketDissipation
-SNODissipation
+ToroidalMHDDissipation
 AbstractMetriplecticDissipation
 CompositeDissipation
 ```
@@ -21,8 +21,8 @@ CompositeDissipation
 ReducedMHD
 IdealMHD
 InertialMHD
-SNOMHDPotential
-SNOMHDClebsch
+ToroidalMHDPotential
+ToroidalMHDClebsch
 MetriplecticMHDPotential
 ```
 

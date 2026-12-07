@@ -11,6 +11,18 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **Renamed axisymmetric toroidal MHD API, files, scripts, and documentation (`ToroidalMHD*`).**
+  Renamed the axisymmetric toroidal MHD public types and constructors without deprecation
+  aliases: `SNOMHDPotential` -> `ToroidalMHDPotential`, `SNOMHDClebsch` -> `ToroidalMHDClebsch`,
+  `SNODissipation` -> `ToroidalMHDDissipation`, `SNOMHDPreconditioner` -> `ToroidalMHDPreconditioner`,
+  `blob_sno_mhd` -> `blob_toroidal_mhd`, and `multi_blob_sno_mhd` -> `multi_blob_toroidal_mhd`.
+  Renamed the source, test, verification, example, and documentation files (`src/models/toroidal_mhd.jl`,
+  `src/models/toroidal_dissipation.jl`, `src/solvers/toroidal_preconditioner.jl`,
+  `test/models/toroidal_mhd.jl`, `test/models/toroidal_dissipation.jl`,
+  `scripts/verify_toroidal_mhd.jl`, `scripts/toroidal_mhd_examples.jl`,
+  `docs/src/theory/toroidal_mhd.md`, and `docs/src/manual/toroidal_mhd.md`) and updated the
+  `scripts/run_all_examples.jl` model group name from `dissipative_mhd` to `toroidal_mhd`.
+
 - **Dependency compatibility.** Tightened `[compat]` in `Project.toml` and `scripts/Project.toml`
   to `SimpleSplines = "0.6"` (for `DeRhamComplex`) and `PoissonSolvers = "0.9.1"`.
 - **CI test groups and dependency compatibility.** Added `test/ci-groups.toml` splitting the test

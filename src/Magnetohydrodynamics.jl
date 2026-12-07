@@ -16,9 +16,9 @@ export FieldSpace, MultiFieldSpace, FieldLayout
 export dynamical_fields, algebraic_fields, field_view
 export CyclicBracket, RawBracket
 export bracket!, bracket, bracket_jvp!, bracket_jvp, trilinear_form
-export AbstractFieldModel, ReducedMHD, IdealMHD, InertialMHD, SNOMHDPotential,
-       SNOMHDClebsch, MetriplecticMHDPotential
-export AbstractDissipation, DoubleBracketDissipation, SNODissipation,
+export AbstractFieldModel, ReducedMHD, IdealMHD, InertialMHD, ToroidalMHDPotential,
+       ToroidalMHDClebsch, MetriplecticMHDPotential
+export AbstractDissipation, DoubleBracketDissipation, ToroidalMHDDissipation,
        AbstractMetriplecticDissipation, CompositeDissipation
 export field_space, layout, state_length, has_gauge
 export mass_apply!, residual!, jvp!, project_constraints!
@@ -28,13 +28,13 @@ export AbstractTimeIntegrator, ImplicitMidpoint, GaussLegendreRK, DiscreteGradie
 export AbstractPredictor, PreviousState, LinearExtrapolation, HermiteExtrapolation
 export IntegratorCache, init_integrator, step!, reset!, integrate!
 export ChaconPreconditioner, IdealMHDPreconditioner, InertialMHDPreconditioner,
-       SNOMHDPreconditioner, MetriplecticMHDPreconditioner
+       ToroidalMHDPreconditioner, MetriplecticMHDPreconditioner
 export project_l2, project_initial_condition
 export orszag_tang, alfven_wave, island_coalescence, current_sheet
 export collisionless_reconnection, lamb_dipole, loop_advection
 export alfven_wave_ideal_mhd, orszag_tang_ideal_mhd
 export loop_advection_ideal_mhd, current_sheet_ideal_mhd
-export reconnection_inertial_mhd, blob_sno_mhd, multi_blob_sno_mhd,
+export reconnection_inertial_mhd, blob_toroidal_mhd, multi_blob_toroidal_mhd,
        blob_metriplectic_mhd, multi_blob_metriplectic_mhd
 export RMHDCheckpoint, h5save, h5load
 export plot_fields, plot_invariants, plot_reconnection_growth
@@ -53,9 +53,9 @@ include("solvers/chacon_preconditioner.jl")
 include("problems/benchmarks.jl")
 include("models/ideal_mhd.jl")
 include("models/inertial_mhd.jl")
-include("models/sno_dissipation.jl")
-include("models/sno_mhd.jl")
-include("solvers/sno_preconditioner.jl")
+include("models/toroidal_dissipation.jl")
+include("models/toroidal_mhd.jl")
+include("solvers/toroidal_preconditioner.jl")
 include("models/thermodynamics.jl")
 include("models/metriplectic_mhd.jl")
 include("solvers/metriplectic_preconditioner.jl")

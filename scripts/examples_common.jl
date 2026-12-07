@@ -1,7 +1,7 @@
 # Shared utilities for running, diagnosing, and animating Magnetohydrodynamics.jl model examples:
 # - Common CLI parsing helpers (--runs-dir, --results-dir, --example, --animate, etc.)
 # - Precomputed 2D B-spline evaluation samplers for ReducedMHD, IdealMHD, InertialMHD,
-#   and axisymmetric toroidal models (SNOMHDPotential, SNOMHDClebsch)
+#   and axisymmetric toroidal models (ToroidalMHDPotential, ToroidalMHDClebsch)
 # - Diagnostic PNG snapshot panels, invariant drift plots, HDF5/CSV archiving,
 #   and smooth CairoMakie.record MP4 animations.
 
@@ -307,7 +307,7 @@ function ToroidalSampler(model, nR_plot::Int, nZ_plot::Int)
 end
 
 function sample_toroidal_state(
-        model::SNOMHDPotential{T}, u::AbstractVector{T}, ts::ToroidalSampler{T}
+        model::ToroidalMHDPotential{T}, u::AbstractVector{T}, ts::ToroidalSampler{T}
 ) where {T}
     lay = layout(model)
     m_c = field_view(u, lay, :m)
@@ -326,7 +326,7 @@ function sample_toroidal_state(
 end
 
 function sample_toroidal_state(
-        model::SNOMHDClebsch{T}, u::AbstractVector{T}, ts::ToroidalSampler{T}
+        model::ToroidalMHDClebsch{T}, u::AbstractVector{T}, ts::ToroidalSampler{T}
 ) where {T}
     lay = layout(model)
     m_c = field_view(u, lay, :m)

@@ -1,18 +1,18 @@
-# Composable axisymmetric dissipation operator (SNODissipation) for SNOMHDPotential:
+# Composable axisymmetric dissipation operator (ToroidalMHDDissipation) for ToroidalMHDPotential:
 # weak 1st-derivative particle diffusion (D * Delta n), heat conduction (chi * Delta T),
 # momentum correction (+L[v * D * Delta n]), symmetric PSD viscosity B_eta, and
 # wall-Dirichlet boundary-DOF pinning helpers.
 
 @doc raw"""
-    SNODissipation(D, eta, chi)
-    SNODissipation(; D = 0.0, eta = 0.0, chi = 0.0)
-    SNODissipation{T}(D, eta, chi)
+    ToroidalMHDDissipation(D, eta, chi)
+    ToroidalMHDDissipation(; D = 0.0, eta = 0.0, chi = 0.0)
+    ToroidalMHDDissipation{T}(D, eta, chi)
 
-Composable axisymmetric dissipation operator for [`SNOMHDPotential`](@ref) parameterized by
+Composable axisymmetric dissipation operator for [`ToroidalMHDPotential`](@ref) parameterized by
 non-negative particle diffusivity ``D \ge 0``, kinematic viscosity ``\eta \ge 0``, and
 thermal diffusivity ``\chi \ge 0``.
 
-When attached via `SNOMHDPotential(...; dissipation = SNODissipation(D, eta, chi))`:
+When attached via `ToroidalMHDPotential(...; dissipation = ToroidalMHDDissipation(D, eta, chi))`:
 
 - **Particle diffusion (``D > 0``):** adds weak 1st-derivative axisymmetric diffusion
   ``(r_m^{\mathrm{diff}})_I = -D \int_\Omega R(\nabla\psi_I \cdot \nabla n)\,dR\,dZ``
@@ -32,23 +32,23 @@ When attached via `SNOMHDPotential(...; dissipation = SNODissipation(D, eta, chi
   on `Dirichlet()` DOFs of ``\zeta``, satisfying ``\dot{K}_{\mathrm{visc}} = -\hat{\Phi}^\top \mathbb{B}_\eta \hat{\Phi} \le 0``.
 
 Setting ``D = \eta = \chi = 0`` short-circuits dissipation evaluation with zero dissipation
-workspace allocated and matches ideal [`SNOMHDPotential`](@ref) bit-for-bit.
+workspace allocated and matches ideal [`ToroidalMHDPotential`](@ref) bit-for-bit.
 """
-struct SNODissipation{T <: AbstractFloat} <: AbstractDissipation
+struct ToroidalMHDDissipation{T <: AbstractFloat} <: AbstractDissipation
     D::T
     eta::T
     chi::T
-    function SNODissipation{T}(D, eta, chi) where {T <: AbstractFloat}
+    function ToroidalMHDDissipation{T}(D, eta, chi) where {T <: AbstractFloat}
         isconcretetype(T) || throw(ArgumentError(
-            "SNODissipation: type parameter T must be a concrete AbstractFloat type, got $T"))
-        D_T = _validate_sno_diss_coeff("SNODissipation", "D", D, T)
-        eta_T = _validate_sno_diss_coeff("SNODissipation", "eta", eta, T)
-        chi_T = _validate_sno_diss_coeff("SNODissipation", "chi", chi, T)
+            "ToroidalMHDDissipation: type parameter T must be a concrete AbstractFloat type, got $T"))
+        D_T = _validate_toroidal_diss_coeff("ToroidalMHDDissipation", "D", D, T)
+        eta_T = _validate_toroidal_diss_coeff("ToroidalMHDDissipation", "eta", eta, T)
+        chi_T = _validate_toroidal_diss_coeff("ToroidalMHDDissipation", "chi", chi, T)
         return new{T}(D_T, eta_T, chi_T)
     end
 end
 
-function _validate_sno_diss_coeff(
+function _validate_toroidal_diss_coeff(
         owner::String, name::String, @nospecialize(val), ::Type{T}
 ) where {T <: AbstractFloat}
     if !(val isa Real) || val isa Bool || !isfinite(val) || val < 0
@@ -70,60 +70,63 @@ function _validate_sno_diss_coeff(
     return iszero(val_T) ? zero(T) : val_T
 end
 
-function _promote_sno_diss_arg(name::String, @nospecialize(val))
+function _promote_toroidal_diss_arg(name::String, @nospecialize(val))
     if !(val isa Real) || val isa Bool || !isfinite(val) || val < 0
         throw(ArgumentError(
-            "SNODissipation: $name must be a finite Real >= 0 (not Bool), got $(repr(val))"))
+            "ToroidalMHDDissipation: $name must be a finite Real >= 0 (not Bool), got $(repr(val))"))
     end
     val_f = val isa AbstractFloat ? val : float(val)
     if !(val_f isa AbstractFloat)
         throw(ArgumentError(
-            "SNODissipation: float($name) must be an AbstractFloat, got $(typeof(val_f)) for $name = $(repr(val))"))
+            "ToroidalMHDDissipation: float($name) must be an AbstractFloat, got $(typeof(val_f)) for $name = $(repr(val))"))
     end
     return val_f
 end
 
-function SNODissipation(D, eta, chi)
-    D_f = _promote_sno_diss_arg("D", D)
-    eta_f = _promote_sno_diss_arg("eta", eta)
-    chi_f = _promote_sno_diss_arg("chi", chi)
+function ToroidalMHDDissipation(D, eta, chi)
+    D_f = _promote_toroidal_diss_arg("D", D)
+    eta_f = _promote_toroidal_diss_arg("eta", eta)
+    chi_f = _promote_toroidal_diss_arg("chi", chi)
     T = promote_type(typeof(D_f), typeof(eta_f), typeof(chi_f))
-    return SNODissipation{T}(D, eta, chi)
+    return ToroidalMHDDissipation{T}(D, eta, chi)
 end
 
-SNODissipation(; D = 0.0, eta = 0.0, chi = 0.0) = SNODissipation(D, eta, chi)
+function ToroidalMHDDissipation(; D = 0.0, eta = 0.0, chi = 0.0)
+    ToroidalMHDDissipation(D, eta, chi)
+end
 
-function SNODissipation{T}(; D = zero(T), eta = zero(T), chi = zero(T)) where {
+function ToroidalMHDDissipation{T}(; D = zero(T), eta = zero(T), chi = zero(T)) where {
         T <: AbstractFloat}
-    return SNODissipation{T}(D, eta, chi)
+    return ToroidalMHDDissipation{T}(D, eta, chi)
 end
 
-Base.eltype(::SNODissipation{T}) where {T} = T
-Base.eltype(::Type{<:SNODissipation{T}}) where {T} = T
+Base.eltype(::ToroidalMHDDissipation{T}) where {T} = T
+Base.eltype(::Type{<:ToroidalMHDDissipation{T}}) where {T} = T
 
-@inline _has_active_dissipation(d::SNODissipation) = !iszero(d.D) || !iszero(d.eta) ||
-                                                     !iszero(d.chi)
+@inline _has_active_dissipation(d::ToroidalMHDDissipation) = !iszero(d.D) ||
+                                                             !iszero(d.eta) ||
+                                                             !iszero(d.chi)
 
-function _validate_sno_dissipation(dissipation, ::Type{T}) where {T <: AbstractFloat}
+function _validate_toroidal_dissipation(dissipation, ::Type{T}) where {T <: AbstractFloat}
     dissipation === nothing && return nothing
-    if !(dissipation isa SNODissipation)
+    if !(dissipation isa ToroidalMHDDissipation)
         throw(ArgumentError(
-            "SNOMHDPotential: unsupported dissipation $(typeof(dissipation)), " *
-            "expected nothing or SNODissipation"))
+            "ToroidalMHDPotential: unsupported dissipation $(typeof(dissipation)), " *
+            "expected nothing or ToroidalMHDDissipation"))
     end
-    D_T = _validate_sno_diss_coeff("SNOMHDPotential", "dissipation D", dissipation.D, T)
-    eta_T = _validate_sno_diss_coeff(
-        "SNOMHDPotential", "dissipation eta", dissipation.eta, T)
-    chi_T = _validate_sno_diss_coeff(
-        "SNOMHDPotential", "dissipation chi", dissipation.chi, T)
-    return SNODissipation{T}(D_T, eta_T, chi_T)
+    D_T = _validate_toroidal_diss_coeff("ToroidalMHDPotential", "dissipation D", dissipation.D, T)
+    eta_T = _validate_toroidal_diss_coeff(
+        "ToroidalMHDPotential", "dissipation eta", dissipation.eta, T)
+    chi_T = _validate_toroidal_diss_coeff(
+        "ToroidalMHDPotential", "dissipation chi", dissipation.chi, T)
+    return ToroidalMHDDissipation{T}(D_T, eta_T, chi_T)
 end
 
 # ---------------------------------------------------------------------------
 # Preallocated axisymmetric dissipation workspace and generic scratch
 # ---------------------------------------------------------------------------
 
-struct _SNODissipationScratch{R, WR3}
+struct _ToroidalDissipationScratch{R, WR3}
     tmp_qR_f::Matrix{R}
     m_q::Matrix{R}
     mR_q::Matrix{R}
@@ -152,7 +155,7 @@ struct _SNODissipationScratch{R, WR3}
     work_r3::WR3
 end
 
-function _SNODissipationScratch(
+function _ToroidalDissipationScratch(
         ::Type{R},
         nR_f::Int, nZ_f::Int,
         nR_d::Int, nZ_d::Int,
@@ -160,7 +163,7 @@ function _SNODissipationScratch(
         M_r3_dir::SimpleSplines.KroneckerMass
 ) where {R}
     wr3 = SimpleSplines.mass_workspace(M_r3_dir, R)
-    return _SNODissipationScratch{R, typeof(wr3)}(
+    return _ToroidalDissipationScratch{R, typeof(wr3)}(
         Matrix{R}(undef, Q_R, nZ_f),
         Matrix{R}(undef, Q_R, Q_Z),
         Matrix{R}(undef, Q_R, Q_Z),
@@ -190,7 +193,7 @@ function _SNODissipationScratch(
     )
 end
 
-struct _SNODissipationWorkspace{T, MR3 <: SimpleSplines.KroneckerMass{T, 2}, WR3}
+struct _ToroidalDissipationWorkspace{T, MR3 <: SimpleSplines.KroneckerMass{T, 2}, WR3}
     inv_R_q::Vector{T}
     inv_R3_q::Vector{T}
     two_gm2::T
@@ -200,10 +203,10 @@ struct _SNODissipationWorkspace{T, MR3 <: SimpleSplines.KroneckerMass{T, 2}, WR3
     K_R_r3::SparseArrays.SparseMatrixCSC{T, Int}
     K_Z_dir_T::SparseArrays.SparseMatrixCSC{T, Int}
     M_r3_dir::MR3
-    scratch::_SNODissipationScratch{T, WR3}
+    scratch::_ToroidalDissipationScratch{T, WR3}
 end
 
-function _build_sno_dissipation_workspace(
+function _build_toroidal_dissipation_workspace(
         fs_f::FieldSpace{T},
         fs_d::FieldSpace{T},
         R_q::Vector{T},
@@ -219,7 +222,7 @@ function _build_sno_dissipation_workspace(
     if !(all(x -> isfinite(x) && x > zero(T), inv_R_q) &&
          all(x -> isfinite(x) && x > zero(T), inv_R3_q))
         throw(ArgumentError(
-            "SNOMHDPotential: dissipative R^3 operators overflow or underflow $T on the given domain"))
+            "ToroidalMHDPotential: dissipative R^3 operators overflow or underflow $T on the given domain"))
     end
     two_gm2 = convert(T, 2) * gamma - convert(T, 2)
     exp_2gm1 = convert(T, 2) * gamma - one(T)
@@ -234,7 +237,7 @@ function _build_sno_dissipation_workspace(
         v2 = (r^two_gm2) * W_u[i, j]
         if !(isfinite(v1) && isfinite(v2))
             throw(ArgumentError(
-                "SNOMHDPotential: dissipative quadrature weights overflow $T on the given domain"))
+                "ToroidalMHDPotential: dissipative quadrature weights overflow $T on the given domain"))
         end
         R_2gm1_Wu[i, j] = v1
         R_2gm2_Wu[i, j] = v2
@@ -252,7 +255,7 @@ function _build_sno_dissipation_workspace(
          all(isfinite, K_Z_dir_T.nzval) &&
          all(i -> M_R_r3[i, i] > zero(T), 1:size(M_R_r3, 1)))
         throw(ArgumentError(
-            "SNOMHDPotential: dissipative R^3 operators overflow or underflow $T on the given domain"))
+            "ToroidalMHDPotential: dissipative R^3 operators overflow or underflow $T on the given domain"))
     end
 
     M_r3_dir = SimpleSplines.KroneckerMass(
@@ -260,22 +263,22 @@ function _build_sno_dissipation_workspace(
         SimpleSplines.mass_operator(qZ_d)
     )
 
-    scratch = _SNODissipationScratch(
+    scratch = _ToroidalDissipationScratch(
         T, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, M_r3_dir)
-    return _SNODissipationWorkspace{T, typeof(M_r3_dir), typeof(scratch.work_r3)}(
+    return _ToroidalDissipationWorkspace{T, typeof(M_r3_dir), typeof(scratch.work_r3)}(
         inv_R_q, inv_R3_q, two_gm2, R_2gm1_Wu, R_2gm2_Wu,
         M_R_r3, K_R_r3, K_Z_dir_T, M_r3_dir, scratch
     )
 end
 
-@inline function _get_sno_diss_scratch(
-        dw::_SNODissipationWorkspace{T}, ::Type{R},
+@inline function _get_toroidal_diss_scratch(
+        dw::_ToroidalDissipationWorkspace{T}, ::Type{R},
         nR_f::Int, nZ_f::Int, nR_d::Int, nZ_d::Int, Q_R::Int, Q_Z::Int
 ) where {T, R}
     if R === T
         return dw.scratch
     else
-        return _SNODissipationScratch(
+        return _ToroidalDissipationScratch(
             R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, dw.M_r3_dir)
     end
 end
@@ -423,7 +426,7 @@ function _compute_particle_diffusion!(
         inv_R2_q::Vector{T},
         inv_R3_q::Vector{T},
         m_mat::AbstractMatrix,
-        ds::_SNODissipationScratch{R}
+        ds::_ToroidalDissipationScratch{R}
 ) where {T, R}
     _eval_free_val_grad!(ds.m_q, ds.mR_q, ds.mZ_q, ds.tmp_qR_f, fs_f, m_mat)
 
@@ -466,7 +469,7 @@ function _compute_heat_conduction_residual!(
         R_2gm2_Wu::Matrix{T},
         m_mat::AbstractMatrix,
         s_mat::AbstractMatrix,
-        ds::_SNODissipationScratch{R}
+        ds::_ToroidalDissipationScratch{R}
 ) where {T, R}
     _eval_free_val_grad!(ds.m_q, ds.mR_q, ds.mZ_q, ds.tmp_qR_f, fs_f, m_mat)
     _eval_free_val_grad!(ds.s_q, ds.sR_q, ds.sZ_q, ds.tmp_qR_f, fs_f, s_mat)
@@ -531,7 +534,7 @@ function _compute_heat_conduction_jvp!(
         s_mat::AbstractMatrix,
         dm_mat::AbstractMatrix,
         ds_mat::AbstractMatrix,
-        ds::_SNODissipationScratch{R}
+        ds::_ToroidalDissipationScratch{R}
 ) where {T, R}
     _eval_free_val_grad!(ds.m_q, ds.mR_q, ds.mZ_q, ds.tmp_qR_f, fs_f, m_mat)
     _eval_free_val_grad!(ds.s_q, ds.sR_q, ds.sZ_q, ds.tmp_qR_f, fs_f, s_mat)
@@ -601,16 +604,16 @@ function _compute_heat_conduction_jvp!(
 end
 
 # ---------------------------------------------------------------------------
-# Combined SNOMHDPotential dissipation hooks (residual!, jvp!, dg_residual!, dg_jvp!)
+# Combined ToroidalMHDPotential dissipation hooks (residual!, jvp!, dg_residual!, dg_jvp!)
 # ---------------------------------------------------------------------------
 
-function _add_sno_dissipation_residual!(
+function _add_toroidal_dissipation_residual!(
         r_m::AbstractMatrix,
         r_s::AbstractMatrix,
         r_z::AbstractMatrix,
         model,
-        diss::SNODissipation{T},
-        dw::_SNODissipationWorkspace{T},
+        diss::ToroidalMHDDissipation{T},
+        dw::_ToroidalDissipationWorkspace{T},
         m::AbstractMatrix,
         sigma::AbstractMatrix,
         phi::AbstractMatrix,
@@ -621,7 +624,7 @@ function _add_sno_dissipation_residual!(
     nR_f, nZ_f = size(r_m)
     nR_d, nZ_d = size(r_z)
     Q_R, Q_Z = size(model.RW_u)
-    ds = _get_sno_diss_scratch(dw, R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z)
+    ds = _get_toroidal_diss_scratch(dw, R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z)
 
     if !iszero(diss.D)
         _compute_particle_diffusion!(
@@ -666,13 +669,13 @@ function _add_sno_dissipation_residual!(
     return nothing
 end
 
-function _add_sno_dissipation_jvp!(
+function _add_toroidal_dissipation_jvp!(
         Jv_m::AbstractMatrix,
         Jv_s::AbstractMatrix,
         Jv_z::AbstractMatrix,
         model,
-        diss::SNODissipation{T},
-        dw::_SNODissipationWorkspace{T},
+        diss::ToroidalMHDDissipation{T},
+        dw::_ToroidalDissipationWorkspace{T},
         m::AbstractMatrix,
         sigma::AbstractMatrix,
         phi::AbstractMatrix,
@@ -686,7 +689,7 @@ function _add_sno_dissipation_jvp!(
     nR_f, nZ_f = size(Jv_m)
     nR_d, nZ_d = size(Jv_z)
     Q_R, Q_Z = size(model.RW_u)
-    ds = _get_sno_diss_scratch(dw, R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z)
+    ds = _get_toroidal_diss_scratch(dw, R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z)
 
     if !iszero(diss.D)
         # Linear tangent of r_m_diff on dm
@@ -742,13 +745,13 @@ function _add_sno_dissipation_jvp!(
     return nothing
 end
 
-function _add_sno_dissipation_dg_residual!(
+function _add_toroidal_dissipation_dg_residual!(
         F_m::AbstractMatrix,
         F_s::AbstractMatrix,
         F_z::AbstractMatrix,
         model,
-        diss::SNODissipation{T},
-        dw::_SNODissipationWorkspace{T},
+        diss::ToroidalMHDDissipation{T},
+        dw::_ToroidalDissipationWorkspace{T},
         m_mid::Matrix{R},
         s_mid::Matrix{R},
         m_next::AbstractMatrix,
@@ -764,7 +767,7 @@ function _add_sno_dissipation_dg_residual!(
     nR_f, nZ_f = size(F_m)
     nR_d, nZ_d = size(F_z)
     Q_R, Q_Z = size(model.RW_u)
-    ds = _get_sno_diss_scratch(dw, R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z)
+    ds = _get_toroidal_diss_scratch(dw, R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z)
 
     half = inv(convert(R, 2))
     if !iszero(diss.D) || !iszero(diss.eta)
@@ -818,13 +821,13 @@ function _add_sno_dissipation_dg_residual!(
     return nothing
 end
 
-function _add_sno_dissipation_dg_jvp!(
+function _add_toroidal_dissipation_dg_jvp!(
         Jv_m::AbstractMatrix,
         Jv_s::AbstractMatrix,
         Jv_z::AbstractMatrix,
         model,
-        diss::SNODissipation{T},
-        dw::_SNODissipationWorkspace{T},
+        diss::ToroidalMHDDissipation{T},
+        dw::_ToroidalDissipationWorkspace{T},
         m_mid::Matrix{R},
         s_mid::Matrix{R},
         p_prev::AbstractMatrix,
@@ -840,7 +843,7 @@ function _add_sno_dissipation_dg_jvp!(
     nR_f, nZ_f = size(Jv_m)
     nR_d, nZ_d = size(Jv_z)
     Q_R, Q_Z = size(model.RW_u)
-    ds = _get_sno_diss_scratch(dw, R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z)
+    ds = _get_toroidal_diss_scratch(dw, R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z)
 
     if !iszero(diss.D)
         half = inv(convert(R, 2))

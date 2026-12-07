@@ -39,7 +39,7 @@ integrate!
 ChaconPreconditioner
 IdealMHDPreconditioner
 InertialMHDPreconditioner
-SNOMHDPreconditioner
+ToroidalMHDPreconditioner
 MetriplecticMHDPreconditioner
 ```
 

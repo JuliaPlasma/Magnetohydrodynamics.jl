@@ -1,7 +1,7 @@
-# Coupled SNO-MHD right preconditioner (SNOMHDPreconditioner) backed by
+# Coupled axisymmetric toroidal MHD right preconditioner (ToroidalMHDPreconditioner) backed by
 # PoissonSolvers.PoissonSolverSpline with congruent diagonal density scaling,
 # pinned-boundary mass+BC inversion, and 1D R^3-weighted viscous Schur preconditioning,
-# plus allocation-free matrix-free PCG helper for SNO-MHD project_constraints!.
+# plus allocation-free matrix-free PCG helper for toroidal MHD project_constraints!.
 
 # ---------------------------------------------------------------------------
 # Congruent diagonal density scaling at interior Greville nodes
@@ -65,11 +65,11 @@ function _eval_congruent_scaling!(
 end
 
 # ---------------------------------------------------------------------------
-# Allocation-free matrix-free PCG core for SNO-MHD project_constraints!
+# Allocation-free matrix-free PCG core for toroidal MHD project_constraints!
 # ---------------------------------------------------------------------------
 
-function _prepare_sno_elliptic!(
-        model::_AbstractSNOMHDModel{T}, m::AbstractMatrix{T}
+function _prepare_toroidal_elliptic!(
+        model::_AbstractToroidalMHDModel{T}, m::AbstractMatrix{T}
 ) where {T}
     w = model.work
     pw = model.pcg_work
@@ -99,8 +99,8 @@ function _prepare_sno_elliptic!(
     return nothing
 end
 
-function _sno_pcg_solve!(
-        phi::AbstractMatrix{T}, model::_AbstractSNOMHDModel{T}
+function _toroidal_pcg_solve!(
+        phi::AbstractMatrix{T}, model::_AbstractToroidalMHDModel{T}
 ) where {T}
     w = model.work
     pw = model.pcg_work
@@ -233,7 +233,7 @@ function _sno_pcg_solve!(
     return nothing
 end
 
-function _sno_project_constraints!(u::AbstractVector{T}, model::SNOMHDPotential{T}) where {T}
+function _toroidal_project_constraints!(u::AbstractVector{T}, model::ToroidalMHDPotential{T}) where {T}
     lay = model.layout
     w = model.work
     pw = model.pcg_work
@@ -266,12 +266,12 @@ function _sno_project_constraints!(u::AbstractVector{T}, model::SNOMHDPotential{
         if pin_m
             copyto!(w.tmp_f, m)
             _pin_boundary!(w.tmp_f, model.space.dynamical.m.lift)
-            _prepare_sno_elliptic!(model, w.tmp_f)
+            _prepare_toroidal_elliptic!(model, w.tmp_f)
         else
-            _prepare_sno_elliptic!(model, m)
+            _prepare_toroidal_elliptic!(model, m)
         end
     else
-        _prepare_sno_elliptic!(model, m)
+        _prepare_toroidal_elliptic!(model, m)
     end
 
     # RHS: b = -M_dir_mu * zeta
@@ -279,13 +279,13 @@ function _sno_project_constraints!(u::AbstractVector{T}, model::SNOMHDPotential{
     @inbounds for idx in eachindex(pw.rhs)
         pw.rhs[idx] = -pw.rhs[idx]
     end
-    _sno_pcg_solve!(phi, model)
+    _toroidal_pcg_solve!(phi, model)
     pin_m && _pin_boundary!(m, model.space.dynamical.m.lift)
     pin_s && _pin_boundary!(sigma, model.space.dynamical.sigma.lift)
     return u
 end
 
-function _sno_project_constraints!(u::AbstractVector{T}, model::SNOMHDClebsch{T}) where {T}
+function _toroidal_project_constraints!(u::AbstractVector{T}, model::ToroidalMHDClebsch{T}) where {T}
     lay = model.layout
     w = model.work
     pw = model.pcg_work
@@ -310,7 +310,7 @@ function _sno_project_constraints!(u::AbstractVector{T}, model::SNOMHDClebsch{T}
         isfinite(beta[idx]) || throw(ArgumentError(
             "project_constraints!: beta contains non-finite entries"))
     end
-    _prepare_sno_elliptic!(model, m)
+    _prepare_toroidal_elliptic!(model, m)
 
     # RHS: b = R_dir' * (T_bar(m, alpha) + T_bar(sigma, beta))
     bracket!(w.br_acc, br, m, alpha)
@@ -320,15 +320,15 @@ function _sno_project_constraints!(u::AbstractVector{T}, model::SNOMHDClebsch{T}
 
         pw.rhs[i, j] = w.br_acc[i + 1, j + 1] + w.br_out[i + 1, j + 1]
     end
-    _sno_pcg_solve!(phi, model)
+    _toroidal_pcg_solve!(phi, model)
     return u
 end
 
 # ---------------------------------------------------------------------------
-# SNOMHDPreconditioner struct, constructor, refresh!, and apply_preconditioner!
+# ToroidalMHDPreconditioner struct, constructor, refresh!, and apply_preconditioner!
 # ---------------------------------------------------------------------------
 
-struct _SNOMHDPrecondWorkspace{T, WF, WD}
+struct _ToroidalMHDPrecondWorkspace{T, WF, WD}
     work_free::WF
     work_dir::WD
     tmp_nodes::Matrix{T}
@@ -343,7 +343,7 @@ struct _SNOMHDPrecondWorkspace{T, WF, WD}
     tmp_f3::Matrix{T}
 end
 
-struct _SNOViscousSchurData{T, WR3}
+struct _ToroidalViscousSchurData{T, WR3}
     lamR::Vector{T}
     lamZ::Vector{T}
     VR::Matrix{T}
@@ -359,7 +359,7 @@ struct _SNOViscousSchurData{T, WR3}
     work_r3::WR3
 end
 
-function _build_viscous_schur_data(model::SNOMHDPotential{T}) where {T}
+function _build_viscous_schur_data(model::ToroidalMHDPotential{T}) where {T}
     dw = model.diss_work
     fs_d = model.space.algebraic.phi
     _, qZ_d = SimpleSplines.quadratures(fs_d.quadrature)
@@ -375,7 +375,7 @@ function _build_viscous_schur_data(model::SNOMHDPotential{T}) where {T}
     if !(all(v -> isfinite(v) && v > zero(T), lamR) &&
          all(v -> isfinite(v) && v > zero(T), lamZ))
         throw(ArgumentError(
-            "SNOMHDPreconditioner: 1D R^3-weighted viscous Schur eigenpairs are not strictly positive"))
+            "ToroidalMHDPreconditioner: 1D R^3-weighted viscous Schur eigenpairs are not strictly positive"))
     end
     VR = Matrix{T}(egR.vectors)
     VRT = Matrix{T}(transpose(VR))
@@ -383,7 +383,7 @@ function _build_viscous_schur_data(model::SNOMHDPotential{T}) where {T}
     VZT = Matrix{T}(transpose(VZ))
     nR_d, nZ_d = size(fs_d)
     wr3 = SimpleSplines.mass_workspace(dw.M_r3_dir, T)
-    return _SNOViscousSchurData{T, typeof(wr3)}(
+    return _ToroidalViscousSchurData{T, typeof(wr3)}(
         lamR, lamZ, VR, VRT, VZ, VZT,
         Matrix{T}(undef, nR_d, nZ_d),
         Matrix{T}(undef, nR_d, nZ_d),
@@ -402,7 +402,7 @@ end
         M_R_free_mu::SparseArrays.SparseMatrixCSC{T, Int},
         M_Z_free_T::SparseArrays.SparseMatrixCSC{T, Int},
         M_dir_mu::SimpleSplines.KroneckerMass{T, 2},
-        w::_SNOMHDPrecondWorkspace{T}
+        w::_ToroidalMHDPrecondWorkspace{T}
 ) where {T}
     nR_f, nZ_f = size(r_f)
     nR_d = nR_f - 2
@@ -443,18 +443,18 @@ end
 end
 
 @doc raw"""
-    SNOMHDPreconditioner(model::Union{SNOMHDPotential{T}, SNOMHDClebsch{T}};
+    ToroidalMHDPreconditioner(model::Union{ToroidalMHDPotential{T}, ToroidalMHDClebsch{T}};
                          density_exponent = convert(T, 0.15))
 
-Coupled physics-based right preconditioner for [`SNOMHDPotential`](@ref) and
-[`SNOMHDClebsch`](@ref) under [`ImplicitMidpoint`](@ref), [`DiscreteGradient`](@ref), and
+Coupled physics-based right preconditioner for [`ToroidalMHDPotential`](@ref) and
+[`ToroidalMHDClebsch`](@ref) under [`ImplicitMidpoint`](@ref), [`DiscreteGradient`](@ref), and
 single-stage [`GaussLegendreRK`](@ref)`(1)` (with Jacobian scaling ``c = \Delta t / 2``).
 
 Applies exact `SimpleSplines.KroneckerMass` inverses ``\mathbb{M}_{\mu,\mathrm{free}}^{-1}``
 to active `Free()` dynamical fields (and exact upper-triangular pinned-boundary mass+BC
-inverses when wall pinning is active under [`SNODissipation`](@ref) with ``D > 0`` or
+inverses when wall pinning is active under [`ToroidalMHDDissipation`](@ref) with ``D > 0`` or
 ``\chi > 0``) and ``\mathbb{M}_{\mu,\mathrm{dir}}^{-1}`` to ``\zeta`` on
-[`SNOMHDPotential`](@ref). In the inviscid limit (``\eta = 0``), inverts the elliptic
+[`ToroidalMHDPotential`](@ref). In the inviscid limit (``\eta = 0``), inverts the elliptic
 ``\Phi`` block via the symmetric positive definite congruent density-scaled preconditioner
 
 ```math
@@ -463,7 +463,7 @@ D_{ij} = \Bigl(\frac{n_{ij}}{n_{\mathrm{bg}}}\Bigr)^{-\gamma_p} (n_{\mathrm{bg}}
 ```
 
 backed by `PoissonSolvers.PoissonSolverSpline` on `b_dir`. When viscosity ``\eta > 0`` is
-active on [`SNOMHDPotential`](@ref), precomputes the 1D ``R^3``-weighted generalized
+active on [`ToroidalMHDPotential`](@ref), precomputes the 1D ``R^3``-weighted generalized
 eigenpairs ``(K_{R,R^3}, M_{R,R^3})`` and ``(K_Z, M_Z)`` on `b_dir` and inverts the viscous
 Schur block ``(\mathbb{S}_m + c\,\mathbb{B}_\eta)`` via
 ``\tilde{D}_{ij} = (n_{ij} / n_{\mathrm{bg}})^{-\gamma_p}`` wrapping
@@ -475,14 +475,14 @@ Implements both three-argument `GeometricSolvers.refresh!(P, u, c)` and five-arg
 `GeometricSolvers.apply_preconditioner!(z, P, r)` on `Vector{T}` and `SubArray` column views.
 One instance belongs to one task.
 """
-mutable struct SNOMHDPreconditioner{
+mutable struct ToroidalMHDPreconditioner{
     T,
-    M <: _AbstractSNOMHDModel{T},
+    M <: _AbstractToroidalMHDModel{T},
     MF <: SimpleSplines.KroneckerMass{T, 2},
     MD <: SimpleSplines.KroneckerMass{T, 2},
     PS,
-    WK <: _SNOMHDPrecondWorkspace{T},
-    VD <: Union{Nothing, _SNOViscousSchurData{T}}
+    WK <: _ToroidalMHDPrecondWorkspace{T},
+    VD <: Union{Nothing, _ToroidalViscousSchurData{T}}
 }
     model::M
     density_exponent::T
@@ -502,18 +502,18 @@ mutable struct SNOMHDPreconditioner{
     visc_data::VD
 end
 
-function SNOMHDPreconditioner(
-        model::_AbstractSNOMHDModel{T};
+function ToroidalMHDPreconditioner(
+        model::_AbstractToroidalMHDModel{T};
         @nospecialize(density_exponent = convert(T, 0.15))
 ) where {T}
     if !(density_exponent isa Real) || density_exponent isa Bool ||
        !isfinite(density_exponent)
         throw(ArgumentError(
-            "SNOMHDPreconditioner: density_exponent must be a finite Real (not Bool), got $(repr(density_exponent))"))
+            "ToroidalMHDPreconditioner: density_exponent must be a finite Real (not Bool), got $(repr(density_exponent))"))
     end
     gamma_p = convert(T, density_exponent)
     isfinite(gamma_p) || throw(ArgumentError(
-        "SNOMHDPreconditioner: density_exponent must be a finite Real representable in $T, got $(repr(density_exponent))"))
+        "ToroidalMHDPreconditioner: density_exponent must be a finite Real representable in $T, got $(repr(density_exponent))"))
 
     fs_f = model.space.dynamical.m
     fs_d = model.space.algebraic.phi
@@ -531,7 +531,7 @@ function SNOMHDPreconditioner(
     nR_d, nZ_d = size(b_dir)
     wf = SimpleSplines.mass_workspace(M_free_mu, T)
     wd = SimpleSplines.mass_workspace(M_dir_mu, T)
-    work = _SNOMHDPrecondWorkspace{T, typeof(wf), typeof(wd)}(
+    work = _ToroidalMHDPrecondWorkspace{T, typeof(wf), typeof(wd)}(
         wf,
         wd,
         Matrix{T}(undef, nR_d, nZ_f),
@@ -548,20 +548,20 @@ function SNOMHDPreconditioner(
     inv_sqrt_nR3 = _inv_sqrt_nR3(model.n_bg, model.R0)
     if !(isfinite(inv_sqrt_nR3) && inv_sqrt_nR3 > zero(T))
         throw(ArgumentError(
-            "SNOMHDPreconditioner: congruent density scale (n_bg * R0^3)^(-1/2) overflows or underflows $T"))
+            "ToroidalMHDPreconditioner: congruent density scale (n_bg * R0^3)^(-1/2) overflows or underflows $T"))
     end
     D = ones(T, nR_d, nZ_d)
 
     pin_m = _pin_m(model)
     pin_sigma = _pin_sigma(model)
-    visc_data = if model isa SNOMHDPotential && model.diss_work !== nothing &&
+    visc_data = if model isa ToroidalMHDPotential && model.diss_work !== nothing &&
                    !iszero(model.dissipation.eta)
         _build_viscous_schur_data(model)
     else
         nothing
     end
 
-    return SNOMHDPreconditioner{
+    return ToroidalMHDPreconditioner{
         T, typeof(model), typeof(M_free_mu), typeof(M_dir_mu), typeof(ps),
         typeof(work), typeof(visc_data)
     }(
@@ -571,29 +571,29 @@ function SNOMHDPreconditioner(
     )
 end
 
-Base.eltype(::SNOMHDPreconditioner{T}) where {T} = T
-Base.eltype(::Type{<:SNOMHDPreconditioner{T}}) where {T} = T
+Base.eltype(::ToroidalMHDPreconditioner{T}) where {T} = T
+Base.eltype(::Type{<:ToroidalMHDPreconditioner{T}}) where {T} = T
 
-@noinline function _throw_sno_pc_c(@nospecialize(c), ::Type{T}) where {T}
+@noinline function _throw_toroidal_pc_c(@nospecialize(c), ::Type{T}) where {T}
     throw(ArgumentError(
         "refresh!: c must be a finite positive Real representable in $T (not Bool), got $(repr(c))"))
 end
 
-@noinline function _throw_sno_pc_alias()
+@noinline function _throw_toroidal_pc_alias()
     throw(ArgumentError("apply_preconditioner!: z must not alias r"))
 end
 
 function GeometricSolvers.refresh!(
-        pc::SNOMHDPreconditioner{T}, u::AbstractVector, c
+        pc::ToroidalMHDPreconditioner{T}, u::AbstractVector, c
 ) where {T}
     n = state_length(pc.model)
     _check_pc_vec("refresh!", "u", u, n, T)
     if !(c isa Real) || c isa Bool || !isfinite(c) || c <= 0
-        _throw_sno_pc_c(c, T)
+        _throw_toroidal_pc_c(c, T)
     end
     c_T = convert(T, c)
     if !isfinite(c_T) || c_T <= zero(T) || !isfinite(inv(c_T))
-        _throw_sno_pc_c(c, T)
+        _throw_toroidal_pc_c(c, T)
     end
 
     m_mat = field_view(u, pc.model.layout, :m)
@@ -610,7 +610,7 @@ function GeometricSolvers.refresh!(
 end
 
 function GeometricSolvers.refresh!(
-        pc::SNOMHDPreconditioner{T}, prob, x::AbstractVector, Fx, p
+        pc::ToroidalMHDPreconditioner{T}, prob, x::AbstractVector, Fx, p
 ) where {T}
     if !(hasproperty(p, :model) && hasproperty(p, :u_prev) && hasproperty(p, :dt))
         _throw_pc_params()
@@ -663,9 +663,9 @@ function GeometricSolvers.refresh!(
     return nothing
 end
 
-function _apply_sno_precond!(
+function _apply_toroidal_precond!(
         z::AbstractVector{T},
-        pc::SNOMHDPreconditioner{T, <:SNOMHDPotential{T}},
+        pc::ToroidalMHDPreconditioner{T, <:ToroidalMHDPotential{T}},
         r::AbstractVector{T}
 ) where {T}
     model = pc.model
@@ -756,9 +756,9 @@ function _apply_sno_precond!(
     return z
 end
 
-function _apply_sno_precond!(
+function _apply_toroidal_precond!(
         z::AbstractVector{T},
-        pc::SNOMHDPreconditioner{T, <:SNOMHDClebsch{T}},
+        pc::ToroidalMHDPreconditioner{T, <:ToroidalMHDClebsch{T}},
         r::AbstractVector{T}
 ) where {T}
     lay = pc.model.layout
@@ -797,13 +797,13 @@ function _apply_sno_precond!(
 end
 
 function GeometricSolvers.apply_preconditioner!(
-        z::AbstractVector, pc::SNOMHDPreconditioner{T}, r::AbstractVector
+        z::AbstractVector, pc::ToroidalMHDPreconditioner{T}, r::AbstractVector
 ) where {T}
     pc.ready || _throw_pc_not_refreshed()
     n = state_length(pc.model)
     _check_pc_vec("apply_preconditioner!", "z", z, n, T)
     _check_pc_vec("apply_preconditioner!", "r", r, n, T)
-    _arrays_alias(z, r) && _throw_sno_pc_alias()
+    _arrays_alias(z, r) && _throw_toroidal_pc_alias()
 
     all_zero = true
     @inbounds for i in eachindex(r)
@@ -820,5 +820,5 @@ function GeometricSolvers.apply_preconditioner!(
         fill!(z, zero(T))
         return z
     end
-    return _apply_sno_precond!(z, pc, r)
+    return _apply_toroidal_precond!(z, pc, r)
 end

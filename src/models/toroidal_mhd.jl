@@ -1,14 +1,14 @@
-# Axisymmetric toroidal SNO-MHD models (SNOMHDPotential with optional SNODissipation
-# and ideal SNOMHDClebsch), weak momentum-map projection (momentum_map), and
-# single/multi-blob benchmark initial condition constructors (blob_sno_mhd, multi_blob_sno_mhd).
+# Axisymmetric toroidal MHD models (ToroidalMHDPotential with optional ToroidalMHDDissipation
+# and ideal ToroidalMHDClebsch), weak momentum-map projection (momentum_map), and
+# single/multi-blob benchmark initial condition constructors (blob_toroidal_mhd, multi_blob_toroidal_mhd).
 
-abstract type _AbstractSNOMHDModel{T} <: AbstractFieldModel end
+abstract type _AbstractToroidalMHDModel{T} <: AbstractFieldModel end
 
 # ---------------------------------------------------------------------------
 # Preallocated workspaces for 0-byte hot paths and generic Dual/wider scratch
 # ---------------------------------------------------------------------------
 
-struct _SNOMHDWorkspace{T, WF, WD}
+struct _ToroidalMHDWorkspace{T, WF, WD}
     tmp_f::Matrix{T}
     tmp_f2::Matrix{T}
     tmp_d::Matrix{T}
@@ -38,7 +38,7 @@ struct _SNOMHDWorkspace{T, WF, WD}
     work_dir::WD
 end
 
-function _SNOMHDWorkspace(
+function _ToroidalMHDWorkspace(
         ::Type{R},
         nR_f::Int, nZ_f::Int,
         nR_d::Int, nZ_d::Int,
@@ -48,7 +48,7 @@ function _SNOMHDWorkspace(
 ) where {R}
     wf = SimpleSplines.mass_workspace(M_free_mu, R)
     wd = SimpleSplines.mass_workspace(M_dir_mu, R)
-    return _SNOMHDWorkspace{R, typeof(wf), typeof(wd)}(
+    return _ToroidalMHDWorkspace{R, typeof(wf), typeof(wd)}(
         Matrix{R}(undef, nR_f, nZ_f),
         Matrix{R}(undef, nR_f, nZ_f),
         Matrix{R}(undef, nR_d, nZ_d),
@@ -79,7 +79,7 @@ function _SNOMHDWorkspace(
     )
 end
 
-struct _SNOPCGWorkspace{T, PS}
+struct _ToroidalPCGWorkspace{T, PS}
     poisson_solver::PS
     E_R::SparseArrays.SparseMatrixCSC{T, Int}
     E_Z_T::SparseArrays.SparseMatrixCSC{T, Int}
@@ -118,7 +118,7 @@ function _build_1d_collocation(
     return SparseArrays.sparse(I_idx, J_idx, V_val, n_pts, n_bas)
 end
 
-function _build_sno_pcg_workspace(
+function _build_toroidal_pcg_workspace(
         b_free::SimpleSplines.TensorProductBasis{T, 2},
         b_dir::SimpleSplines.TensorProductBasis{T, 2}
 ) where {T}
@@ -135,7 +135,7 @@ function _build_sno_pcg_workspace(
     inv_R2_nodes = T[inv(r * r) for r in R_nodes_d]
 
     ps = PoissonSolvers.PoissonSolverSpline(b_dir)
-    return _SNOPCGWorkspace{T, typeof(ps)}(
+    return _ToroidalPCGWorkspace{T, typeof(ps)}(
         ps,
         E_R,
         E_Z_T,
@@ -154,11 +154,11 @@ function _build_sno_pcg_workspace(
 end
 
 # ---------------------------------------------------------------------------
-# SNOMHDPotential and SNOMHDClebsch structs and constructors
+# ToroidalMHDPotential and ToroidalMHDClebsch structs and constructors
 # ---------------------------------------------------------------------------
 
 @doc raw"""
-    SNOMHDPotential(mR::SimpleSplines.Mesh{T},
+    ToroidalMHDPotential(mR::SimpleSplines.Mesh{T},
                     mZ::SimpleSplines.Mesh{T},
                     p::Union{Integer, Tuple{Integer, Integer}};
                     gamma = convert(T, 5) / convert(T, 3),
@@ -167,7 +167,7 @@ end
                     nq = nothing,
                     bracket = :cyclic,
                     dissipation = nothing)
-    SNOMHDPotential(b_free::SimpleSplines.TensorProductBasis{T, 2};
+    ToroidalMHDPotential(b_free::SimpleSplines.TensorProductBasis{T, 2};
                     gamma = convert(T, 5) / convert(T, 3),
                     n_bg = convert(T, 0.1),
                     T_bg = one(T),
@@ -175,9 +175,9 @@ end
                     bracket = :cyclic,
                     dissipation = nothing)
 
-Axisymmetric toroidal potential-form SNO-MHD model in coupled flat state
+Axisymmetric toroidal potential-form MHD model in coupled flat state
 ``(m, \sigma, \zeta, \Phi)`` on `Free()`/`Dirichlet()` scalar B-spline spaces with geometric
-measure ``d\mu = dR\,dZ / R``, with optional composable [`SNODissipation`](@ref).
+measure ``d\mu = dR\,dZ / R``, with optional composable [`ToroidalMHDDissipation`](@ref).
 
 Dynamical fields ``(m, \sigma)`` live on `Free()` ``V^0_{\mathrm{Free}}`` (with background
 ``L^2(\Omega, \mu)`` lifts ``m_{\mathrm{bg}}(R) = n_{\mathrm{bg}} R^2`` and
@@ -187,7 +187,7 @@ homogeneous `Dirichlet()` ``V^0_0``, and all weak operators
 (``\mathbb{M}_{\mu,\mathrm{free}}``, ``\mathbb{M}_{\mu,\mathrm{dir}}``, ``\mathbb{S}_m``,
 and ``\mathrm{load}_\mu(k)``) share one Gauss–Legendre quadrature grid.
 
-When `dissipation = SNODissipation(D, eta, chi)` has active channels, boundary DOFs of
+When `dissipation = ToroidalMHDDissipation(D, eta, chi)` has active channels, boundary DOFs of
 ``m`` (for ``D > 0``) and ``\sigma`` (for ``\chi > 0``) are pinned to `FieldSpace.lift`
 while interior DOFs carry weak axisymmetric diffusion, heat conduction, momentum correction,
 and symmetric positive-semidefinite 4th-order viscosity ``\mathbb{B}_\eta``. Setting
@@ -200,18 +200,18 @@ solver tolerance in the ideal limit), with zero nested linear solves inside
 [`residual!`](@ref) and [`jvp!`](@ref) and allocation-free hot paths on matching
 `Vector{T}` buffers. One model instance belongs to one task.
 """
-struct SNOMHDPotential{
+struct ToroidalMHDPotential{
     T,
     MFS <: MultiFieldSpace{T},
     LAY <: FieldLayout,
     BR <: AbstractBracket{T},
     MF <: SimpleSplines.KroneckerMass{T, 2},
     MD <: SimpleSplines.KroneckerMass{T, 2},
-    WK <: _SNOMHDWorkspace{T},
-    PCW <: _SNOPCGWorkspace{T},
-    DISS <: Union{Nothing, SNODissipation{T}},
-    DW <: Union{Nothing, _SNODissipationWorkspace{T}}
-} <: _AbstractSNOMHDModel{T}
+    WK <: _ToroidalMHDWorkspace{T},
+    PCW <: _ToroidalPCGWorkspace{T},
+    DISS <: Union{Nothing, ToroidalMHDDissipation{T}},
+    DW <: Union{Nothing, _ToroidalDissipationWorkspace{T}}
+} <: _AbstractToroidalMHDModel{T}
     space::MFS
     layout::LAY
     bracket::BR
@@ -245,7 +245,7 @@ struct SNOMHDPotential{
     diss_work::DW
 end
 
-function _validate_sno_degree(name::String, p)
+function _validate_toroidal_degree(name::String, p)
     if p isa Integer
         if p isa Bool || p < 1 || p > typemax(Int)
             throw(ArgumentError(
@@ -267,7 +267,7 @@ function _validate_sno_degree(name::String, p)
     end
 end
 
-function _validate_sno_nq(name::String, nq, pR::Int, pZ::Int)
+function _validate_toroidal_nq(name::String, nq, pR::Int, pZ::Int)
     if nq === nothing
         return (
             max(pR, SimpleSplines.quadrature_order(pR)),
@@ -294,7 +294,7 @@ function _validate_sno_nq(name::String, nq, pR::Int, pZ::Int)
     end
 end
 
-function _validate_sno_pos_real(
+function _validate_toroidal_pos_real(
         model_name::String, arg_name::String, @nospecialize(val), ::Type{T}
 ) where {T}
     if !(val isa Real) || val isa Bool || !isfinite(val) || val <= 0
@@ -309,7 +309,7 @@ function _validate_sno_pos_real(
     return v
 end
 
-function _validate_sno_gamma(model_name::String, @nospecialize(val), ::Type{T}) where {T}
+function _validate_toroidal_gamma(model_name::String, @nospecialize(val), ::Type{T}) where {T}
     if !(val isa Real) || val isa Bool || !isfinite(val) || val <= 1
         throw(ArgumentError(
             "$model_name: gamma must be a finite Real > 1 representable in $T (not Bool), got $(repr(val))"))
@@ -322,7 +322,7 @@ function _validate_sno_gamma(model_name::String, @nospecialize(val), ::Type{T}) 
     return g
 end
 
-function _build_sno_common(
+function _build_toroidal_common(
         model_name::String,
         mR::SimpleSplines.Mesh{T},
         mZ::SimpleSplines.Mesh{T},
@@ -344,11 +344,11 @@ function _build_sno_common(
             "$model_name: mZ must have finite breakpoints"))
     end
 
-    pR, pZ = _validate_sno_degree(model_name, p)
-    gamma_T = _validate_sno_gamma(model_name, gamma, T)
-    n_bg_T = _validate_sno_pos_real(model_name, "n_bg", n_bg, T)
-    T_bg_T = _validate_sno_pos_real(model_name, "T_bg", T_bg, T)
-    nq_tuple = _validate_sno_nq(model_name, nq, pR, pZ)
+    pR, pZ = _validate_toroidal_degree(model_name, p)
+    gamma_T = _validate_toroidal_gamma(model_name, gamma, T)
+    n_bg_T = _validate_toroidal_pos_real(model_name, "n_bg", n_bg, T)
+    T_bg_T = _validate_toroidal_pos_real(model_name, "T_bg", T_bg, T)
+    nq_tuple = _validate_toroidal_nq(model_name, nq, pR, pZ)
 
     if bracket !== :cyclic && bracket !== :raw
         throw(ArgumentError(
@@ -482,9 +482,9 @@ function _build_sno_common(
     Z_max = last(bpZ)
     R0 = half * (R_min + R_max)
 
-    work = _SNOMHDWorkspace(
+    work = _ToroidalMHDWorkspace(
         T, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, M_free_mu, M_dir_mu)
-    pcg_work = _build_sno_pcg_workspace(b_free, b_dir)
+    pcg_work = _build_toroidal_pcg_workspace(b_free, b_dir)
 
     return (;
         fs_free_base, fs_m, fs_sigma, fs_dir, br,
@@ -496,7 +496,7 @@ function _build_sno_common(
     )
 end
 
-function SNOMHDPotential(
+function ToroidalMHDPotential(
         mR::SimpleSplines.Mesh{T},
         mZ::SimpleSplines.Mesh{T},
         p::Union{Integer, Tuple{Integer, Integer}};
@@ -507,19 +507,19 @@ function SNOMHDPotential(
         bracket = :cyclic,
         dissipation = nothing
 ) where {T <: AbstractFloat}
-    diss = _validate_sno_dissipation(dissipation, T)
-    c = _build_sno_common(
-        "SNOMHDPotential", mR, mZ, p;
+    diss = _validate_toroidal_dissipation(dissipation, T)
+    c = _build_toroidal_common(
+        "ToroidalMHDPotential", mR, mZ, p;
         gamma = gamma, n_bg = n_bg, T_bg = T_bg, nq = nq, bracket = bracket)
     mfs = MultiFieldSpace(
         (; m = c.fs_m, sigma = c.fs_sigma, zeta = c.fs_dir), (; phi = c.fs_dir))
     lay = FieldLayout(mfs)
     diss_work = _has_active_dissipation(diss) ?
-                _build_sno_dissipation_workspace(
+                _build_toroidal_dissipation_workspace(
         c.fs_m, c.fs_dir, c.R_q, c.inv_R2_q, c.gamma_T) :
                 nothing
 
-    return SNOMHDPotential{
+    return ToroidalMHDPotential{
         T, typeof(mfs), typeof(lay), typeof(c.br),
         typeof(c.M_free_mu), typeof(c.M_dir_mu), typeof(c.work), typeof(c.pcg_work),
         typeof(diss), typeof(diss_work)
@@ -536,7 +536,7 @@ function SNOMHDPotential(
     )
 end
 
-function SNOMHDPotential(
+function ToroidalMHDPotential(
         b_free::SimpleSplines.TensorProductBasis{T, 2};
         gamma = convert(T, 5) / convert(T, 3),
         n_bg = convert(T, 0.1),
@@ -549,19 +549,19 @@ function SNOMHDPotential(
     free_bc = (SimpleSplines.Free(), SimpleSplines.Free())
     if SimpleSplines.boundary(bR) != free_bc || SimpleSplines.boundary(bZ) != free_bc
         throw(ArgumentError(
-            "SNOMHDPotential: b_free must have Free() boundary conditions on both axes, " *
+            "ToroidalMHDPotential: b_free must have Free() boundary conditions on both axes, " *
             "got $(SimpleSplines.boundary(b_free))"))
     end
     mR = SimpleSplines.mesh(bR)
     mZ = SimpleSplines.mesh(bZ)
     p = SimpleSplines.degree(b_free)
-    return SNOMHDPotential(
+    return ToroidalMHDPotential(
         mR, mZ, p; gamma = gamma, n_bg = n_bg, T_bg = T_bg, nq = nq,
         bracket = bracket, dissipation = dissipation)
 end
 
 @doc raw"""
-    SNOMHDClebsch(mR::SimpleSplines.Mesh{T},
+    ToroidalMHDClebsch(mR::SimpleSplines.Mesh{T},
                   mZ::SimpleSplines.Mesh{T},
                   p::Union{Integer, Tuple{Integer, Integer}};
                   gamma = convert(T, 5) / convert(T, 3),
@@ -569,14 +569,14 @@ end
                   T_bg = one(T),
                   nq = nothing,
                   bracket = :cyclic)
-    SNOMHDClebsch(b_free::SimpleSplines.TensorProductBasis{T, 2};
+    ToroidalMHDClebsch(b_free::SimpleSplines.TensorProductBasis{T, 2};
                   gamma = convert(T, 5) / convert(T, 3),
                   n_bg = convert(T, 0.1),
                   T_bg = one(T),
                   nq = nothing,
                   bracket = :cyclic)
 
-Ideal axisymmetric toroidal canonical Clebsch SNO-MHD model in coupled flat state
+Ideal axisymmetric toroidal canonical Clebsch MHD model in coupled flat state
 ``(m, \sigma, \alpha, \beta, \Phi)`` on `Free()`/`Dirichlet()` scalar B-spline spaces
 with geometric measure ``d\mu = dR\,dZ / R``.
 
@@ -594,16 +594,16 @@ Supports symplectic [`ImplicitMidpoint`](@ref) and [`GaussLegendreRK`](@ref)
 integrator, and exposes the weak momentum-map projection [`momentum_map`](@ref).
 One model instance belongs to one task.
 """
-struct SNOMHDClebsch{
+struct ToroidalMHDClebsch{
     T,
     MFS <: MultiFieldSpace{T},
     LAY <: FieldLayout,
     BR <: AbstractBracket{T},
     MF <: SimpleSplines.KroneckerMass{T, 2},
     MD <: SimpleSplines.KroneckerMass{T, 2},
-    WK <: _SNOMHDWorkspace{T},
-    PCW <: _SNOPCGWorkspace{T}
-} <: _AbstractSNOMHDModel{T}
+    WK <: _ToroidalMHDWorkspace{T},
+    PCW <: _ToroidalPCGWorkspace{T}
+} <: _AbstractToroidalMHDModel{T}
     space::MFS
     layout::LAY
     bracket::BR
@@ -634,7 +634,7 @@ struct SNOMHDClebsch{
     pcg_work::PCW
 end
 
-function SNOMHDClebsch(
+function ToroidalMHDClebsch(
         mR::SimpleSplines.Mesh{T},
         mZ::SimpleSplines.Mesh{T},
         p::Union{Integer, Tuple{Integer, Integer}};
@@ -644,8 +644,8 @@ function SNOMHDClebsch(
         nq = nothing,
         bracket = :cyclic
 ) where {T <: AbstractFloat}
-    c = _build_sno_common(
-        "SNOMHDClebsch", mR, mZ, p;
+    c = _build_toroidal_common(
+        "ToroidalMHDClebsch", mR, mZ, p;
         gamma = gamma, n_bg = n_bg, T_bg = T_bg, nq = nq, bracket = bracket)
     mfs = MultiFieldSpace(
         (; m = c.fs_m, sigma = c.fs_sigma, alpha = c.fs_free_base, beta = c.fs_free_base),
@@ -653,7 +653,7 @@ function SNOMHDClebsch(
     )
     lay = FieldLayout(mfs)
 
-    return SNOMHDClebsch{
+    return ToroidalMHDClebsch{
         T, typeof(mfs), typeof(lay), typeof(c.br),
         typeof(c.M_free_mu), typeof(c.M_dir_mu), typeof(c.work), typeof(c.pcg_work)
     }(
@@ -668,7 +668,7 @@ function SNOMHDClebsch(
     )
 end
 
-function SNOMHDClebsch(
+function ToroidalMHDClebsch(
         b_free::SimpleSplines.TensorProductBasis{T, 2};
         gamma = convert(T, 5) / convert(T, 3),
         n_bg = convert(T, 0.1),
@@ -680,55 +680,55 @@ function SNOMHDClebsch(
     free_bc = (SimpleSplines.Free(), SimpleSplines.Free())
     if SimpleSplines.boundary(bR) != free_bc || SimpleSplines.boundary(bZ) != free_bc
         throw(ArgumentError(
-            "SNOMHDClebsch: b_free must have Free() boundary conditions on both axes, " *
+            "ToroidalMHDClebsch: b_free must have Free() boundary conditions on both axes, " *
             "got $(SimpleSplines.boundary(b_free))"))
     end
     mR = SimpleSplines.mesh(bR)
     mZ = SimpleSplines.mesh(bZ)
     p = SimpleSplines.degree(b_free)
-    return SNOMHDClebsch(
+    return ToroidalMHDClebsch(
         mR, mZ, p; gamma = gamma, n_bg = n_bg, T_bg = T_bg, nq = nq, bracket = bracket)
 end
 
-Base.eltype(::_AbstractSNOMHDModel{T}) where {T} = T
-Base.eltype(::Type{<:_AbstractSNOMHDModel{T}}) where {T} = T
-field_space(model::_AbstractSNOMHDModel) = model.space
-layout(model::_AbstractSNOMHDModel) = model.layout
-has_gauge(::_AbstractSNOMHDModel) = false
-_is_cubic_residual(::SNOMHDPotential) = true
-_is_cubic_residual(::SNOMHDClebsch) = false
+Base.eltype(::_AbstractToroidalMHDModel{T}) where {T} = T
+Base.eltype(::Type{<:_AbstractToroidalMHDModel{T}}) where {T} = T
+field_space(model::_AbstractToroidalMHDModel) = model.space
+layout(model::_AbstractToroidalMHDModel) = model.layout
+has_gauge(::_AbstractToroidalMHDModel) = false
+_is_cubic_residual(::ToroidalMHDPotential) = true
+_is_cubic_residual(::ToroidalMHDClebsch) = false
 
 # ---------------------------------------------------------------------------
 # Vector and precision guards
 # ---------------------------------------------------------------------------
 
-@noinline function _throw_sno_offset(fn::String, arg::String)
+@noinline function _throw_toroidal_offset(fn::String, arg::String)
     throw(ArgumentError("$fn: $arg must use 1-based indexing"))
 end
 
-@noinline function _throw_sno_length(fn::String, arg::String, got::Int, expected::Int)
+@noinline function _throw_toroidal_length(fn::String, arg::String, got::Int, expected::Int)
     throw(DimensionMismatch("$fn: $arg has length $got, expected $expected"))
 end
 
-@noinline function _throw_sno_alias(fn::String, arg::String)
+@noinline function _throw_toroidal_alias(fn::String, arg::String)
     throw(ArgumentError("$fn: output aliases input $arg"))
 end
 
-@noinline function _throw_sno_input_eltype(fn::String, arg::String, gotT::Type)
+@noinline function _throw_toroidal_input_eltype(fn::String, arg::String, gotT::Type)
     throw(ArgumentError("$fn: $arg element type $gotT must be a non-Bool Real"))
 end
 
-@noinline function _throw_sno_narrow(fn::String, outT::Type, reqT::Type)
+@noinline function _throw_toroidal_narrow(fn::String, outT::Type, reqT::Type)
     throw(ArgumentError(
         "$fn: output element type $outT cannot hold element type $reqT without narrowing"))
 end
 
-@noinline function _throw_sno_precision(fn::String, arg::String, gotT::Type, modelT::Type)
+@noinline function _throw_toroidal_precision(fn::String, arg::String, gotT::Type, modelT::Type)
     throw(ArgumentError(
         "$fn: $arg element type $gotT cannot be represented at model precision $modelT without narrowing"))
 end
 
-@noinline function _throw_sno_state_eltype(fn::String, gotT::Type, modelT::Type)
+@noinline function _throw_toroidal_state_eltype(fn::String, gotT::Type, modelT::Type)
     throw(ArgumentError(
         "$fn: state element type $gotT must match model element type $modelT"))
 end
@@ -740,7 +740,7 @@ end
     return bits <= precision(F)
 end
 
-@inline function _sno_calc_eltype(::Type{T}, ::Type{V}) where {T, V}
+@inline function _toroidal_calc_eltype(::Type{T}, ::Type{V}) where {T, V}
     if V <: Integer && T <: AbstractFloat && !_int_fits_float(V, T)
         return float(V)
     end
@@ -761,39 +761,41 @@ end
     return promote_type(O, V) === O
 end
 
-@inline function _check_sno_vec(fn::String, arg::String, v::AbstractVector, n::Int)
-    Base.has_offset_axes(v) && _throw_sno_offset(fn, arg)
-    length(v) == n || _throw_sno_length(fn, arg, length(v), n)
+@inline function _check_toroidal_vec(fn::String, arg::String, v::AbstractVector, n::Int)
+    Base.has_offset_axes(v) && _throw_toroidal_offset(fn, arg)
+    length(v) == n || _throw_toroidal_length(fn, arg, length(v), n)
     V = eltype(v)
-    (!(V <: Real) || V === Bool) && _throw_sno_input_eltype(fn, arg, V)
+    (!(V <: Real) || V === Bool) && _throw_toroidal_input_eltype(fn, arg, V)
     return nothing
 end
 
-@inline function _check_sno_out(
+@inline function _check_toroidal_out(
         fn::String, out_name::String, out::AbstractVector, n::Int, ::Type{R},
         ::Type{V1}, ::Type{V2} = V1, ::Type{V3} = V1
 ) where {R, V1, V2, V3}
-    Base.has_offset_axes(out) && _throw_sno_offset(fn, out_name)
-    length(out) == n || _throw_sno_length(fn, out_name, length(out), n)
+    Base.has_offset_axes(out) && _throw_toroidal_offset(fn, out_name)
+    length(out) == n || _throw_toroidal_length(fn, out_name, length(out), n)
     O = eltype(out)
-    _can_store_without_narrowing(O, R) || _throw_sno_narrow(fn, O, R)
-    _can_store_without_narrowing(O, V1) || _throw_sno_narrow(fn, O, V1)
-    _can_store_without_narrowing(O, V2) || _throw_sno_narrow(fn, O, V2)
-    _can_store_without_narrowing(O, V3) || _throw_sno_narrow(fn, O, V3)
+    _can_store_without_narrowing(O, R) || _throw_toroidal_narrow(fn, O, R)
+    _can_store_without_narrowing(O, V1) || _throw_toroidal_narrow(fn, O, V1)
+    _can_store_without_narrowing(O, V2) || _throw_toroidal_narrow(fn, O, V2)
+    _can_store_without_narrowing(O, V3) || _throw_toroidal_narrow(fn, O, V3)
     return nothing
 end
 
-@inline _promote_sno_vec(v::AbstractVector, ::Type{R}) where {R} = eltype(v) === R ? v :
-                                                                   collect(R, v)
+@inline _promote_toroidal_vec(v::AbstractVector, ::Type{R}) where {R} = eltype(v) === R ?
+                                                                        v :
+                                                                        collect(R, v)
 
-@inline function _get_sno_scratch(model::_AbstractSNOMHDModel{T}, ::Type{R}) where {T, R}
+@inline function _get_toroidal_scratch(model::_AbstractToroidalMHDModel{T}, ::Type{R}) where {
+        T, R}
     if R === T
         return model.work
     else
         nR_f, nZ_f = size(model.space.dynamical.m)
         nR_d, nZ_d = size(model.space.algebraic.phi)
         Q_R, Q_Z = size(model.RW_u)
-        return _SNOMHDWorkspace(
+        return _ToroidalMHDWorkspace(
             R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, model.M_free_mu, model.M_dir_mu)
     end
 end
@@ -848,10 +850,10 @@ end
 # (S_m phi)_I = \int m R (\nabla psi_I . \nabla phi) dR dZ.
 function _apply_S_m!(
         out::AbstractMatrix,
-        model::_AbstractSNOMHDModel{T},
+        model::_AbstractToroidalMHDModel{T},
         m_mat::AbstractMatrix,
         phi_mat::AbstractMatrix,
-        w::_SNOMHDWorkspace{R};
+        w::_ToroidalMHDWorkspace{R};
         add::Bool = false
 ) where {T, R}
     fs_f = model.space.dynamical.m
@@ -871,9 +873,9 @@ end
 # Evaluate S_m * phi when coeff_q = m_q * R * W_u is already precomputed in w.coeff_q.
 function _apply_S_m_precomputed!(
         out::AbstractMatrix,
-        model::_AbstractSNOMHDModel{T},
+        model::_AbstractToroidalMHDModel{T},
         phi_mat::AbstractMatrix,
-        w::_SNOMHDWorkspace{R};
+        w::_ToroidalMHDWorkspace{R};
         add::Bool = false
 ) where {T, R}
     fs_d = model.space.algebraic.phi
@@ -907,10 +909,10 @@ end
 # where scale = 1/2 (!doubled) or scale = 1 (doubled), with zero mass solves.
 function _compute_k_load!(
         load_k::Matrix{R},
-        model::_AbstractSNOMHDModel{T},
+        model::_AbstractToroidalMHDModel{T},
         phi1_mat::AbstractMatrix,
         phi2_mat::AbstractMatrix,
-        w::_SNOMHDWorkspace{R},
+        w::_ToroidalMHDWorkspace{R},
         doubled::Bool
 ) where {T, R}
     fs_f = model.space.dynamical.m
@@ -951,10 +953,10 @@ end
 # Compute k_hat = M_free_mu \ load_mu(scale * R^2 * (grad phi1 . grad phi2)).
 function _compute_k_hat!(
         k_hat::Matrix{R},
-        model::SNOMHDPotential{T},
+        model::ToroidalMHDPotential{T},
         phi1_mat::AbstractMatrix,
         phi2_mat::AbstractMatrix,
-        w::_SNOMHDWorkspace{R},
+        w::_ToroidalMHDWorkspace{R},
         doubled::Bool
 ) where {T, R}
     _compute_k_load!(w.load_k, model, phi1_mat, phi2_mat, w, doubled)
@@ -966,24 +968,24 @@ end
 # AbstractFieldModel core: mass_apply!, residual!, jvp!, dg_residual!, dg_jvp!
 # ---------------------------------------------------------------------------
 
-@inline _pin_m(model::SNOMHDPotential) = model.diss_work !== nothing &&
-                                         !iszero(model.dissipation.D)
-@inline _pin_sigma(model::SNOMHDPotential) = model.diss_work !== nothing &&
-                                             !iszero(model.dissipation.chi)
-@inline _pin_m(::SNOMHDClebsch) = false
-@inline _pin_sigma(::SNOMHDClebsch) = false
+@inline _pin_m(model::ToroidalMHDPotential) = model.diss_work !== nothing &&
+                                              !iszero(model.dissipation.D)
+@inline _pin_sigma(model::ToroidalMHDPotential) = model.diss_work !== nothing &&
+                                                  !iszero(model.dissipation.chi)
+@inline _pin_m(::ToroidalMHDClebsch) = false
+@inline _pin_sigma(::ToroidalMHDClebsch) = false
 
 function mass_apply!(
-        out::AbstractVector, model::SNOMHDPotential{T}, u::AbstractVector
+        out::AbstractVector, model::ToroidalMHDPotential{T}, u::AbstractVector
 ) where {T}
     n = state_length(model)
-    _check_sno_vec("mass_apply!", "u", u, n)
-    R = _sno_calc_eltype(T, eltype(u))
-    _check_sno_out("mass_apply!", "out", out, n, R, eltype(u))
-    _arrays_alias(out, u) && _throw_sno_alias("mass_apply!", "u")
+    _check_toroidal_vec("mass_apply!", "u", u, n)
+    R = _toroidal_calc_eltype(T, eltype(u))
+    _check_toroidal_out("mass_apply!", "out", out, n, R, eltype(u))
+    _arrays_alias(out, u) && _throw_toroidal_alias("mass_apply!", "u")
 
     lay = model.layout
-    w = _get_sno_scratch(model, R)
+    w = _get_toroidal_scratch(model, R)
 
     m_in = field_view(u, lay, :m)
     s_in = field_view(u, lay, :sigma)
@@ -1004,16 +1006,16 @@ function mass_apply!(
 end
 
 function residual!(
-        r::AbstractVector, model::SNOMHDPotential{T}, u::AbstractVector
+        r::AbstractVector, model::ToroidalMHDPotential{T}, u::AbstractVector
 ) where {T}
     n = state_length(model)
-    _check_sno_vec("residual!", "u", u, n)
-    R = _sno_calc_eltype(T, eltype(u))
-    _check_sno_out("residual!", "r", r, n, R, eltype(u))
-    _arrays_alias(r, u) && _throw_sno_alias("residual!", "u")
+    _check_toroidal_vec("residual!", "u", u, n)
+    R = _toroidal_calc_eltype(T, eltype(u))
+    _check_toroidal_out("residual!", "r", r, n, R, eltype(u))
+    _arrays_alias(r, u) && _throw_toroidal_alias("residual!", "u")
 
     lay = model.layout
-    w = _get_sno_scratch(model, R)
+    w = _get_toroidal_scratch(model, R)
     br = model.bracket
 
     m = field_view(u, lay, :m)
@@ -1069,7 +1071,7 @@ function residual!(
     end
 
     if model.diss_work !== nothing
-        _add_sno_dissipation_residual!(
+        _add_toroidal_dissipation_residual!(
             r_m, r_sigma, r_zeta, model, model.dissipation, model.diss_work,
             m, sigma, phi, w, R)
     end
@@ -1079,20 +1081,20 @@ end
 
 function jvp!(
         Jv::AbstractVector,
-        model::SNOMHDPotential{T},
+        model::ToroidalMHDPotential{T},
         u::AbstractVector,
         v::AbstractVector
 ) where {T}
     n = state_length(model)
-    _check_sno_vec("jvp!", "u", u, n)
-    _check_sno_vec("jvp!", "v", v, n)
-    R = promote_type(_sno_calc_eltype(T, eltype(u)), _sno_calc_eltype(T, eltype(v)))
-    _check_sno_out("jvp!", "Jv", Jv, n, R, eltype(u), eltype(v))
-    _arrays_alias(Jv, u) && _throw_sno_alias("jvp!", "u")
-    _arrays_alias(Jv, v) && _throw_sno_alias("jvp!", "v")
+    _check_toroidal_vec("jvp!", "u", u, n)
+    _check_toroidal_vec("jvp!", "v", v, n)
+    R = promote_type(_toroidal_calc_eltype(T, eltype(u)), _toroidal_calc_eltype(T, eltype(v)))
+    _check_toroidal_out("jvp!", "Jv", Jv, n, R, eltype(u), eltype(v))
+    _arrays_alias(Jv, u) && _throw_toroidal_alias("jvp!", "u")
+    _arrays_alias(Jv, v) && _throw_toroidal_alias("jvp!", "v")
 
     lay = model.layout
-    w = _get_sno_scratch(model, R)
+    w = _get_toroidal_scratch(model, R)
     br = model.bracket
 
     m = field_view(u, lay, :m)
@@ -1158,7 +1160,7 @@ function jvp!(
     end
 
     if model.diss_work !== nothing
-        _add_sno_dissipation_jvp!(
+        _add_toroidal_dissipation_jvp!(
             Jv_m, Jv_sigma, Jv_zeta, model, model.dissipation, model.diss_work,
             m, sigma, phi, dm, dsigma, dphi, w, R)
     end
@@ -1168,25 +1170,25 @@ end
 
 function dg_residual!(
         F::AbstractVector,
-        model::SNOMHDPotential{T},
+        model::ToroidalMHDPotential{T},
         u_prev::AbstractVector,
         u_next::AbstractVector,
         dt::Real
 ) where {T}
     n = state_length(model)
-    _check_sno_vec("dg_residual!", "u_prev", u_prev, n)
-    _check_sno_vec("dg_residual!", "u_next", u_next, n)
+    _check_toroidal_vec("dg_residual!", "u_prev", u_prev, n)
+    _check_toroidal_vec("dg_residual!", "u_next", u_next, n)
     _check_dg_dt("dg_residual!", dt)
     R = promote_type(
-        _sno_calc_eltype(T, eltype(u_prev)),
-        _sno_calc_eltype(T, eltype(u_next)),
-        _sno_calc_eltype(T, typeof(dt)))
-    _check_sno_out("dg_residual!", "F", F, n, R, eltype(u_prev), eltype(u_next))
-    _arrays_alias(F, u_prev) && _throw_sno_alias("dg_residual!", "u_prev")
-    _arrays_alias(F, u_next) && _throw_sno_alias("dg_residual!", "u_next")
+        _toroidal_calc_eltype(T, eltype(u_prev)),
+        _toroidal_calc_eltype(T, eltype(u_next)),
+        _toroidal_calc_eltype(T, typeof(dt)))
+    _check_toroidal_out("dg_residual!", "F", F, n, R, eltype(u_prev), eltype(u_next))
+    _arrays_alias(F, u_prev) && _throw_toroidal_alias("dg_residual!", "u_prev")
+    _arrays_alias(F, u_next) && _throw_toroidal_alias("dg_residual!", "u_next")
 
     lay = model.layout
-    w = _get_sno_scratch(model, R)
+    w = _get_toroidal_scratch(model, R)
     br = model.bracket
     half = inv(convert(R, 2))
     dt_R = convert(R, dt)
@@ -1266,7 +1268,7 @@ function dg_residual!(
     end
 
     if model.diss_work !== nothing
-        _add_sno_dissipation_dg_residual!(
+        _add_toroidal_dissipation_dg_residual!(
             F_m, F_s, F_z, model, model.dissipation, model.diss_work,
             w.m_mid, w.sigma_mid, m_next, s_next, p_prev, p_next, dt_R, c, w, R)
     end
@@ -1276,29 +1278,30 @@ end
 
 function dg_jvp!(
         Jv::AbstractVector,
-        model::SNOMHDPotential{T},
+        model::ToroidalMHDPotential{T},
         u_prev::AbstractVector,
         u_next::AbstractVector,
         v::AbstractVector,
         dt::Real
 ) where {T}
     n = state_length(model)
-    _check_sno_vec("dg_jvp!", "u_prev", u_prev, n)
-    _check_sno_vec("dg_jvp!", "u_next", u_next, n)
-    _check_sno_vec("dg_jvp!", "v", v, n)
+    _check_toroidal_vec("dg_jvp!", "u_prev", u_prev, n)
+    _check_toroidal_vec("dg_jvp!", "u_next", u_next, n)
+    _check_toroidal_vec("dg_jvp!", "v", v, n)
     _check_dg_dt("dg_jvp!", dt)
     R = promote_type(
-        _sno_calc_eltype(T, eltype(u_prev)),
-        _sno_calc_eltype(T, eltype(u_next)),
-        _sno_calc_eltype(T, eltype(v)),
-        _sno_calc_eltype(T, typeof(dt)))
-    _check_sno_out("dg_jvp!", "Jv", Jv, n, R, eltype(u_prev), eltype(u_next), eltype(v))
-    _arrays_alias(Jv, u_prev) && _throw_sno_alias("dg_jvp!", "u_prev")
-    _arrays_alias(Jv, u_next) && _throw_sno_alias("dg_jvp!", "u_next")
-    _arrays_alias(Jv, v) && _throw_sno_alias("dg_jvp!", "v")
+        _toroidal_calc_eltype(T, eltype(u_prev)),
+        _toroidal_calc_eltype(T, eltype(u_next)),
+        _toroidal_calc_eltype(T, eltype(v)),
+        _toroidal_calc_eltype(T, typeof(dt)))
+    _check_toroidal_out(
+        "dg_jvp!", "Jv", Jv, n, R, eltype(u_prev), eltype(u_next), eltype(v))
+    _arrays_alias(Jv, u_prev) && _throw_toroidal_alias("dg_jvp!", "u_prev")
+    _arrays_alias(Jv, u_next) && _throw_toroidal_alias("dg_jvp!", "u_next")
+    _arrays_alias(Jv, v) && _throw_toroidal_alias("dg_jvp!", "v")
 
     lay = model.layout
-    w = _get_sno_scratch(model, R)
+    w = _get_toroidal_scratch(model, R)
     br = model.bracket
     half = inv(convert(R, 2))
     c = half * convert(R, dt)
@@ -1384,7 +1387,7 @@ function dg_jvp!(
     end
 
     if model.diss_work !== nothing
-        _add_sno_dissipation_dg_jvp!(
+        _add_toroidal_dissipation_dg_jvp!(
             Jv_m, Jv_s, Jv_z, model, model.dissipation, model.diss_work,
             w.m_mid, w.sigma_mid, p_prev, p_next, dm, ds, dp, c, w, R)
     end
@@ -1393,20 +1396,20 @@ function dg_jvp!(
 end
 
 # ---------------------------------------------------------------------------
-# SNOMHDClebsch core: mass_apply!, residual!, jvp!, dg_residual!, dg_jvp!, momentum_map
+# ToroidalMHDClebsch core: mass_apply!, residual!, jvp!, dg_residual!, dg_jvp!, momentum_map
 # ---------------------------------------------------------------------------
 
 function mass_apply!(
-        out::AbstractVector, model::SNOMHDClebsch{T}, u::AbstractVector
+        out::AbstractVector, model::ToroidalMHDClebsch{T}, u::AbstractVector
 ) where {T}
     n = state_length(model)
-    _check_sno_vec("mass_apply!", "u", u, n)
-    R = _sno_calc_eltype(T, eltype(u))
-    _check_sno_out("mass_apply!", "out", out, n, R, eltype(u))
-    _arrays_alias(out, u) && _throw_sno_alias("mass_apply!", "u")
+    _check_toroidal_vec("mass_apply!", "u", u, n)
+    R = _toroidal_calc_eltype(T, eltype(u))
+    _check_toroidal_out("mass_apply!", "out", out, n, R, eltype(u))
+    _arrays_alias(out, u) && _throw_toroidal_alias("mass_apply!", "u")
 
     lay = model.layout
-    w = _get_sno_scratch(model, R)
+    w = _get_toroidal_scratch(model, R)
 
     m_in = field_view(u, lay, :m)
     s_in = field_view(u, lay, :sigma)
@@ -1428,18 +1431,18 @@ function mass_apply!(
 end
 
 function residual!(
-        r::AbstractVector, model::SNOMHDClebsch{T}, u::AbstractVector
+        r::AbstractVector, model::ToroidalMHDClebsch{T}, u::AbstractVector
 ) where {T}
     n = state_length(model)
-    _check_sno_vec("residual!", "u", u, n)
-    R = _sno_calc_eltype(T, eltype(u))
-    _check_sno_out("residual!", "r", r, n, R, eltype(u))
-    _arrays_alias(r, u) && _throw_sno_alias("residual!", "u")
+    _check_toroidal_vec("residual!", "u", u, n)
+    R = _toroidal_calc_eltype(T, eltype(u))
+    _check_toroidal_out("residual!", "r", r, n, R, eltype(u))
+    _arrays_alias(r, u) && _throw_toroidal_alias("residual!", "u")
 
     lay = model.layout
-    w = _get_sno_scratch(model, R)
+    w = _get_toroidal_scratch(model, R)
     br = model.bracket
-    u_R = _promote_sno_vec(u, R)
+    u_R = _promote_toroidal_vec(u, R)
 
     m = field_view(u_R, lay, :m)
     sigma = field_view(u_R, lay, :sigma)
@@ -1496,23 +1499,23 @@ end
 
 function jvp!(
         Jv::AbstractVector,
-        model::SNOMHDClebsch{T},
+        model::ToroidalMHDClebsch{T},
         u::AbstractVector,
         v::AbstractVector
 ) where {T}
     n = state_length(model)
-    _check_sno_vec("jvp!", "u", u, n)
-    _check_sno_vec("jvp!", "v", v, n)
-    R = promote_type(_sno_calc_eltype(T, eltype(u)), _sno_calc_eltype(T, eltype(v)))
-    _check_sno_out("jvp!", "Jv", Jv, n, R, eltype(u), eltype(v))
-    _arrays_alias(Jv, u) && _throw_sno_alias("jvp!", "u")
-    _arrays_alias(Jv, v) && _throw_sno_alias("jvp!", "v")
+    _check_toroidal_vec("jvp!", "u", u, n)
+    _check_toroidal_vec("jvp!", "v", v, n)
+    R = promote_type(_toroidal_calc_eltype(T, eltype(u)), _toroidal_calc_eltype(T, eltype(v)))
+    _check_toroidal_out("jvp!", "Jv", Jv, n, R, eltype(u), eltype(v))
+    _arrays_alias(Jv, u) && _throw_toroidal_alias("jvp!", "u")
+    _arrays_alias(Jv, v) && _throw_toroidal_alias("jvp!", "v")
 
     lay = model.layout
-    w = _get_sno_scratch(model, R)
+    w = _get_toroidal_scratch(model, R)
     br = model.bracket
-    u_R = _promote_sno_vec(u, R)
-    v_R = _promote_sno_vec(v, R)
+    u_R = _promote_toroidal_vec(u, R)
+    v_R = _promote_toroidal_vec(v, R)
 
     m = field_view(u_R, lay, :m)
     sigma = field_view(u_R, lay, :sigma)
@@ -1576,31 +1579,31 @@ end
 
 function dg_residual!(
         F::AbstractVector,
-        model::SNOMHDClebsch{T},
+        model::ToroidalMHDClebsch{T},
         u_prev::AbstractVector,
         u_next::AbstractVector,
         dt::Real
 ) where {T}
     n = state_length(model)
-    _check_sno_vec("dg_residual!", "u_prev", u_prev, n)
-    _check_sno_vec("dg_residual!", "u_next", u_next, n)
+    _check_toroidal_vec("dg_residual!", "u_prev", u_prev, n)
+    _check_toroidal_vec("dg_residual!", "u_next", u_next, n)
     _check_dg_dt("dg_residual!", dt)
     R = promote_type(
-        _sno_calc_eltype(T, eltype(u_prev)),
-        _sno_calc_eltype(T, eltype(u_next)),
-        _sno_calc_eltype(T, typeof(dt)))
-    _check_sno_out("dg_residual!", "F", F, n, R, eltype(u_prev), eltype(u_next))
-    _arrays_alias(F, u_prev) && _throw_sno_alias("dg_residual!", "u_prev")
-    _arrays_alias(F, u_next) && _throw_sno_alias("dg_residual!", "u_next")
+        _toroidal_calc_eltype(T, eltype(u_prev)),
+        _toroidal_calc_eltype(T, eltype(u_next)),
+        _toroidal_calc_eltype(T, typeof(dt)))
+    _check_toroidal_out("dg_residual!", "F", F, n, R, eltype(u_prev), eltype(u_next))
+    _arrays_alias(F, u_prev) && _throw_toroidal_alias("dg_residual!", "u_prev")
+    _arrays_alias(F, u_next) && _throw_toroidal_alias("dg_residual!", "u_next")
 
     lay = model.layout
-    w = _get_sno_scratch(model, R)
+    w = _get_toroidal_scratch(model, R)
     br = model.bracket
     half = inv(convert(R, 2))
     dt_R = convert(R, dt)
     c = half * dt_R
-    up_R = _promote_sno_vec(u_prev, R)
-    un_R = _promote_sno_vec(u_next, R)
+    up_R = _promote_toroidal_vec(u_prev, R)
+    un_R = _promote_toroidal_vec(u_next, R)
 
     m_prev = field_view(up_R, lay, :m)
     s_prev = field_view(up_R, lay, :sigma)
@@ -1683,36 +1686,37 @@ end
 
 function dg_jvp!(
         Jv::AbstractVector,
-        model::SNOMHDClebsch{T},
+        model::ToroidalMHDClebsch{T},
         u_prev::AbstractVector,
         u_next::AbstractVector,
         v::AbstractVector,
         dt::Real
 ) where {T}
     n = state_length(model)
-    _check_sno_vec("dg_jvp!", "u_prev", u_prev, n)
-    _check_sno_vec("dg_jvp!", "u_next", u_next, n)
-    _check_sno_vec("dg_jvp!", "v", v, n)
+    _check_toroidal_vec("dg_jvp!", "u_prev", u_prev, n)
+    _check_toroidal_vec("dg_jvp!", "u_next", u_next, n)
+    _check_toroidal_vec("dg_jvp!", "v", v, n)
     _check_dg_dt("dg_jvp!", dt)
     R = promote_type(
-        _sno_calc_eltype(T, eltype(u_prev)),
-        _sno_calc_eltype(T, eltype(u_next)),
-        _sno_calc_eltype(T, eltype(v)),
-        _sno_calc_eltype(T, typeof(dt)))
-    _check_sno_out("dg_jvp!", "Jv", Jv, n, R, eltype(u_prev), eltype(u_next), eltype(v))
-    _arrays_alias(Jv, u_prev) && _throw_sno_alias("dg_jvp!", "u_prev")
-    _arrays_alias(Jv, u_next) && _throw_sno_alias("dg_jvp!", "u_next")
-    _arrays_alias(Jv, v) && _throw_sno_alias("dg_jvp!", "v")
+        _toroidal_calc_eltype(T, eltype(u_prev)),
+        _toroidal_calc_eltype(T, eltype(u_next)),
+        _toroidal_calc_eltype(T, eltype(v)),
+        _toroidal_calc_eltype(T, typeof(dt)))
+    _check_toroidal_out(
+        "dg_jvp!", "Jv", Jv, n, R, eltype(u_prev), eltype(u_next), eltype(v))
+    _arrays_alias(Jv, u_prev) && _throw_toroidal_alias("dg_jvp!", "u_prev")
+    _arrays_alias(Jv, u_next) && _throw_toroidal_alias("dg_jvp!", "u_next")
+    _arrays_alias(Jv, v) && _throw_toroidal_alias("dg_jvp!", "v")
 
     lay = model.layout
-    w = _get_sno_scratch(model, R)
+    w = _get_toroidal_scratch(model, R)
     br = model.bracket
     half = inv(convert(R, 2))
     dt_R = convert(R, dt)
     c = half * dt_R
-    up_R = _promote_sno_vec(u_prev, R)
-    un_R = _promote_sno_vec(u_next, R)
-    v_R = _promote_sno_vec(v, R)
+    up_R = _promote_toroidal_vec(u_prev, R)
+    un_R = _promote_toroidal_vec(u_next, R)
+    v_R = _promote_toroidal_vec(v, R)
 
     m_prev = field_view(up_R, lay, :m)
     s_prev = field_view(up_R, lay, :sigma)
@@ -1800,7 +1804,7 @@ function dg_jvp!(
 end
 
 @doc raw"""
-    momentum_map(model::SNOMHDClebsch{T}, u::AbstractVector) -> Matrix{T}
+    momentum_map(model::ToroidalMHDClebsch{T}, u::AbstractVector) -> Matrix{T}
 
 Compute the weak `Dirichlet()` momentum-map (canonical vorticity) coefficients
 
@@ -1809,18 +1813,18 @@ Compute the weak `Dirichlet()` momentum-map (canonical vorticity) coefficients
 R_{\mathrm{dir}}^\top\bigl(\bar{T}(m, \alpha) + \bar{T}(\sigma, \beta)\bigr)
 ```
 
-from a [`SNOMHDClebsch`](@ref) state vector `u`, so that ``-\hat{\varpi}_h`` corresponds
-to the vorticity ``\hat{\zeta}`` of [`SNOMHDPotential`](@ref). Input `u` must have length
+from a [`ToroidalMHDClebsch`](@ref) state vector `u`, so that ``-\hat{\varpi}_h`` corresponds
+to the vorticity ``\hat{\zeta}`` of [`ToroidalMHDPotential`](@ref). Input `u` must have length
 `state_length(model)`, 1-based indexing, and real element type representable in `T` without
 narrowing.
 """
-function momentum_map(model::SNOMHDClebsch{T}, u::AbstractVector) where {T}
+function momentum_map(model::ToroidalMHDClebsch{T}, u::AbstractVector) where {T}
     n = state_length(model)
-    Base.has_offset_axes(u) && _throw_sno_offset("momentum_map", "u")
-    length(u) == n || _throw_sno_length("momentum_map", "u", length(u), n)
+    Base.has_offset_axes(u) && _throw_toroidal_offset("momentum_map", "u")
+    length(u) == n || _throw_toroidal_length("momentum_map", "u", length(u), n)
     V = eltype(u)
     if !_can_store_without_narrowing(T, V)
-        _throw_sno_precision("momentum_map", "u", V, T)
+        _throw_toroidal_precision("momentum_map", "u", V, T)
     end
 
     lay = model.layout
@@ -1845,28 +1849,28 @@ function momentum_map(model::SNOMHDClebsch{T}, u::AbstractVector) where {T}
 end
 
 # ---------------------------------------------------------------------------
-# project_constraints! (delegates to allocation-free PCG helper in sno_preconditioner.jl)
+# project_constraints! (delegates to allocation-free PCG helper in toroidal_preconditioner.jl)
 # ---------------------------------------------------------------------------
 
-function project_constraints!(u::AbstractVector, model::_AbstractSNOMHDModel{T}) where {T}
+function project_constraints!(u::AbstractVector, model::_AbstractToroidalMHDModel{T}) where {T}
     n = state_length(model)
-    Base.has_offset_axes(u) && _throw_sno_offset("project_constraints!", "u")
-    length(u) == n || _throw_sno_length("project_constraints!", "u", length(u), n)
-    eltype(u) === T || _throw_sno_state_eltype("project_constraints!", eltype(u), T)
-    return _sno_project_constraints!(u, model)
+    Base.has_offset_axes(u) && _throw_toroidal_offset("project_constraints!", "u")
+    length(u) == n || _throw_toroidal_length("project_constraints!", "u", length(u), n)
+    eltype(u) === T || _throw_toroidal_state_eltype("project_constraints!", eltype(u), T)
+    return _toroidal_project_constraints!(u, model)
 end
 
 # ---------------------------------------------------------------------------
 # GeometricBase.invariants
 # ---------------------------------------------------------------------------
 
-function invariants(model::_AbstractSNOMHDModel{T}, u::AbstractVector) where {T}
+function invariants(model::_AbstractToroidalMHDModel{T}, u::AbstractVector) where {T}
     n = state_length(model)
-    Base.has_offset_axes(u) && _throw_sno_offset("invariants", "u")
-    length(u) == n || _throw_sno_length("invariants", "u", length(u), n)
+    Base.has_offset_axes(u) && _throw_toroidal_offset("invariants", "u")
+    length(u) == n || _throw_toroidal_length("invariants", "u", length(u), n)
     V = eltype(u)
     if !_can_store_without_narrowing(T, V)
-        _throw_sno_precision("invariants", "u", V, T)
+        _throw_toroidal_precision("invariants", "u", V, T)
     end
 
     lay = model.layout
@@ -1954,17 +1958,17 @@ function invariants(model::_AbstractSNOMHDModel{T}, u::AbstractVector) where {T}
 end
 
 # ---------------------------------------------------------------------------
-# verify_structure hooks for SNOMHDPotential and SNOMHDClebsch
+# verify_structure hooks for ToroidalMHDPotential and ToroidalMHDClebsch
 # ---------------------------------------------------------------------------
 
 function _verify_jvp_scale_floor(
-        model::SNOMHDPotential{T}, ::AbstractVector, v::AbstractVector
+        model::ToroidalMHDPotential{T}, ::AbstractVector, v::AbstractVector
 ) where {T}
     dsigma = field_view(v, model.layout, :sigma)
     return convert(T, _bracket_abs_bound(model.bracket, dsigma, model.V_hat))
 end
 
-function _verify_bracket(model::_AbstractSNOMHDModel{T}, atol::T, rtol::T) where {T}
+function _verify_bracket(model::_AbstractToroidalMHDModel{T}, atol::T, rtol::T) where {T}
     br = model.bracket
     sz_f = size(model.space.dynamical.m)
     sz_d = size(model.space.algebraic.phi)
@@ -1999,8 +2003,8 @@ function _verify_bracket(model::_AbstractSNOMHDModel{T}, atol::T, rtol::T) where
     return ok, convert(T, rel)
 end
 
-function _verify_sno_elliptic_ops(
-        model::_AbstractSNOMHDModel{T}, m::AbstractMatrix, atol::T, rtol::T
+function _verify_toroidal_elliptic_ops(
+        model::_AbstractToroidalMHDModel{T}, m::AbstractMatrix, atol::T, rtol::T
 ) where {T}
     fs_d = model.space.algebraic.phi
     sz_d = size(fs_d)
@@ -2041,7 +2045,7 @@ function _verify_sno_elliptic_ops(
 end
 
 function _verify_elliptic(
-        model::SNOMHDPotential{T}, u::Vector{T}, atol::T, rtol::T
+        model::ToroidalMHDPotential{T}, u::Vector{T}, atol::T, rtol::T
 ) where {T}
     lay = model.layout
     sz_d = size(model.space.algebraic.phi)
@@ -2051,7 +2055,7 @@ function _verify_elliptic(
     zeta = field_view(u, lay, :zeta)
     phi = field_view(u, lay, :phi)
 
-    ops_ok, ops_rel = _verify_sno_elliptic_ops(model, m, atol, rtol)
+    ops_ok, ops_rel = _verify_toroidal_elliptic_ops(model, m, atol, rtol)
 
     # 3. Elliptic constraint residual ||S_m * phi + M_dir_mu * zeta||
     Sphi = Matrix{T}(undef, sz_d...)
@@ -2071,7 +2075,7 @@ function _verify_elliptic(
 end
 
 function _verify_elliptic(
-        model::SNOMHDClebsch{T}, u::Vector{T}, atol::T, rtol::T
+        model::ToroidalMHDClebsch{T}, u::Vector{T}, atol::T, rtol::T
 ) where {T}
     lay = model.layout
     sz_d = size(model.space.algebraic.phi)
@@ -2084,7 +2088,7 @@ function _verify_elliptic(
     beta = field_view(u, lay, :beta)
     phi = field_view(u, lay, :phi)
 
-    ops_ok, ops_rel = _verify_sno_elliptic_ops(model, m, atol, rtol)
+    ops_ok, ops_rel = _verify_toroidal_elliptic_ops(model, m, atol, rtol)
 
     # 3. Elliptic constraint residual ||S_m * phi - R_dir' * (T_bar(m, alpha) + T_bar(sigma, beta))||
     Sphi = Matrix{T}(undef, sz_d...)
@@ -2109,8 +2113,8 @@ function _verify_elliptic(
     return ops_ok && constr_ok, convert(T, max(ops_rel, constr_rel))
 end
 
-function _verify_sno_invariants_quad(
-        model::_AbstractSNOMHDModel{T}, u::Vector{T}, atol::T, rtol::T
+function _verify_toroidal_invariants_quad(
+        model::_AbstractToroidalMHDModel{T}, u::Vector{T}, atol::T, rtol::T
 ) where {T}
     lay = model.layout
     fs_f = model.space.dynamical.m
@@ -2169,8 +2173,8 @@ function _verify_sno_invariants_quad(
     )
 end
 
-function _verify_sno_casimir_rates(
-        model::_AbstractSNOMHDModel{T},
+function _verify_toroidal_casimir_rates(
+        model::_AbstractToroidalMHDModel{T},
         m::AbstractMatrix, sigma::AbstractMatrix,
         r_m::AbstractMatrix, r_s::AbstractMatrix,
         m_dot::Matrix{T}, s_dot::Matrix{T},
@@ -2224,9 +2228,9 @@ function _verify_sno_casimir_rates(
     )
 end
 
-function _verify_sno_dissipative_jvp(
+function _verify_toroidal_dissipative_jvp(
         check_model::AbstractFieldModel,
-        inner::SNOMHDPotential{T},
+        inner::ToroidalMHDPotential{T},
         u::Vector{T},
         atol::T,
         rtol::T
@@ -2318,17 +2322,17 @@ function _verify_sno_dissipative_jvp(
 end
 
 function _verify_jvp(
-        model::SNOMHDPotential{T}, u::Vector{T}, atol::T, rtol::T
+        model::ToroidalMHDPotential{T}, u::Vector{T}, atol::T, rtol::T
 ) where {T}
     if model.diss_work !== nothing && !iszero(model.dissipation.chi)
-        return _verify_sno_dissipative_jvp(model, model, u, atol, rtol)
+        return _verify_toroidal_dissipative_jvp(model, model, u, atol, rtol)
     end
     return invoke(_verify_jvp, Tuple{AbstractFieldModel, Vector{T}, T, T},
         model, u, atol, rtol)
 end
 
 function _verify_invariants(
-        model::SNOMHDPotential{T}, u::Vector{T}, atol::T, rtol::T
+        model::ToroidalMHDPotential{T}, u::Vector{T}, atol::T, rtol::T
 ) where {T}
     lay = model.layout
     sz_f = size(model.space.dynamical.m)
@@ -2340,7 +2344,7 @@ function _verify_invariants(
     sigma = field_view(u, lay, :sigma)
     phi = field_view(u, lay, :phi)
 
-    quad_ok, q_rel = _verify_sno_invariants_quad(model, u, atol, rtol)
+    quad_ok, q_rel = _verify_toroidal_invariants_quad(model, u, atol, rtol)
 
     if model.diss_work !== nothing
         diss = model.dissipation
@@ -2496,7 +2500,7 @@ function _verify_invariants(
     e_rate_ok = iszero(e_scale) ? iszero(e_rate) : _check_tol(e_rate, e_scale, atol, rtol)
     e_rate_rel = iszero(e_scale) ? e_rate : e_rate / e_scale
 
-    cas_ok, c_rel = _verify_sno_casimir_rates(
+    cas_ok, c_rel = _verify_toroidal_casimir_rates(
         model, m, sigma, r_m, r_s, m_dot, s_dot, atol, rtol)
 
     all_ok = quad_ok && e_rate_ok && cas_ok
@@ -2512,7 +2516,7 @@ function _verify_invariants(
 end
 
 function _verify_invariants(
-        model::SNOMHDClebsch{T}, u::Vector{T}, atol::T, rtol::T
+        model::ToroidalMHDClebsch{T}, u::Vector{T}, atol::T, rtol::T
 ) where {T}
     lay = model.layout
     sz_f = size(model.space.dynamical.m)
@@ -2524,7 +2528,7 @@ function _verify_invariants(
     sigma = field_view(u, lay, :sigma)
     phi = field_view(u, lay, :phi)
 
-    quad_ok, q_rel = _verify_sno_invariants_quad(model, u, atol, rtol)
+    quad_ok, q_rel = _verify_toroidal_invariants_quad(model, u, atol, rtol)
 
     r = Vector{T}(undef, n)
     residual!(r, model, u)
@@ -2567,7 +2571,7 @@ function _verify_invariants(
     e_rate_ok = iszero(e_scale) ? iszero(e_rate) : _check_tol(e_rate, e_scale, atol, rtol)
     e_rate_rel = iszero(e_scale) ? e_rate : e_rate / e_scale
 
-    cas_ok, c_rel = _verify_sno_casimir_rates(
+    cas_ok, c_rel = _verify_toroidal_casimir_rates(
         model, m, sigma, r_m, r_s, m_dot, s_dot, atol, rtol)
 
     all_ok = quad_ok && e_rate_ok && cas_ok
@@ -2583,10 +2587,10 @@ function _verify_invariants(
 end
 
 # ---------------------------------------------------------------------------
-# Single- and multi-blob benchmark constructors (blob_sno_mhd, multi_blob_sno_mhd)
+# Single- and multi-blob benchmark constructors (blob_toroidal_mhd, multi_blob_toroidal_mhd)
 # ---------------------------------------------------------------------------
 
-function _parse_sno_blobs(blobs, ::Type{T}; fn::String = "blob_sno_mhd") where {T}
+function _parse_toroidal_blobs(blobs, ::Type{T}; fn::String = "blob_toroidal_mhd") where {T}
     if !(blobs isa Tuple || blobs isa AbstractVector)
         throw(ArgumentError(
             "$fn: blobs must be a Tuple or AbstractVector of 5-tuples, got $(typeof(blobs))"))
@@ -2623,10 +2627,10 @@ function _parse_sno_blobs(blobs, ::Type{T}; fn::String = "blob_sno_mhd") where {
     return parsed
 end
 
-function _project_sno_blobs!(
+function _project_toroidal_blobs!(
         m_c::AbstractMatrix{T},
         s_c::AbstractMatrix{T},
-        model::_AbstractSNOMHDModel{T},
+        model::_AbstractToroidalMHDModel{T},
         parsed::Vector{NTuple{5, T}}
 ) where {T}
     fs_f = model.space.dynamical.m
@@ -2657,17 +2661,17 @@ function _project_sno_blobs!(
         end
         if !(isfinite(n_val) && n_val > zero(T))
             throw(ArgumentError(
-                "blob_sno_mhd: density n(R, Z) must be strictly positive everywhere on the domain, got $n_val"))
+                "blob_toroidal_mhd: density n(R, Z) must be strictly positive everywhere on the domain, got $n_val"))
         end
         if !(isfinite(T_val) && T_val > zero(T))
             throw(ArgumentError(
-                "blob_sno_mhd: temperature T(R, Z) must be strictly positive everywhere on the domain, got $T_val"))
+                "blob_toroidal_mhd: temperature T(R, Z) must be strictly positive everywhere on the domain, got $T_val"))
         end
         m_val = n_val * (r * r)
         s_val = (n_val * T_val) * (r^exp_2g)
         if !(isfinite(m_val) && isfinite(s_val))
             throw(ArgumentError(
-                "blob_sno_mhd: blob state overflows $T at (R, Z) = ($r, $z)"))
+                "blob_toroidal_mhd: blob state overflows $T at (R, Z) = ($r, $z)"))
         end
         m_load_q[i, j] = m_val * W_w[i, j]
         s_load_q[i, j] = s_val * W_w[i, j]
@@ -2681,15 +2685,15 @@ function _project_sno_blobs!(
 end
 
 @doc raw"""
-    blob_sno_mhd(model::SNOMHDPotential{T};
+    blob_toroidal_mhd(model::ToroidalMHDPotential{T};
                  blobs = ((convert(T, 9.85), zero(T), convert(T, 0.08), one(T), convert(T, 20.0)),),
                  phi0 = zero(T)) -> Vector{T}
-    blob_sno_mhd(model::SNOMHDClebsch{T};
+    blob_toroidal_mhd(model::ToroidalMHDClebsch{T};
                  blobs = ((convert(T, 9.85), zero(T), convert(T, 0.08), one(T), convert(T, 20.0)),),
                  alpha0 = zero(T),
                  beta0 = zero(T)) -> Vector{T}
 
-Construct a flat initial state vector for [`SNOMHDPotential`](@ref) or [`SNOMHDClebsch`](@ref)
+Construct a flat initial state vector for [`ToroidalMHDPotential`](@ref) or [`ToroidalMHDClebsch`](@ref)
 representing one or more Gaussian density and temperature blobs above the background
 `(n_bg, T_bg)`:
 
@@ -2703,27 +2707,27 @@ with ``p = n T``, ``m = n R^2``, and ``\sigma = p R^{2\gamma}`` projected in
 ``L^2(\Omega, \mu)`` onto the `Free()` spline space, and final elliptic constraint
 enforcement via [`project_constraints!`](@ref).
 
-For [`SNOMHDPotential`](@ref), an optional smooth interior streamfunction perturbation `phi0`
+For [`ToroidalMHDPotential`](@ref), an optional smooth interior streamfunction perturbation `phi0`
 vanishing on ``\partial\Omega`` sets consistent vorticity
 ``\zeta = -\mathbb{M}_{\mu,\mathrm{dir}}^{-1}\mathbb{S}_m\hat{\Phi}``. For
-[`SNOMHDClebsch`](@ref), optional smooth `Free()` Clebsch potential perturbations scaled by
+[`ToroidalMHDClebsch`](@ref), optional smooth `Free()` Clebsch potential perturbations scaled by
 `alpha0` and `beta0` initialize ``(\alpha, \beta)`` (exact zeros with exact ``\Phi = 0``
 when `alpha0 = beta0 = 0`).
 """
-function blob_sno_mhd(
-        model::SNOMHDPotential{T};
+function blob_toroidal_mhd(
+        model::ToroidalMHDPotential{T};
         blobs = ((
             convert(T, 9.85), zero(T), convert(T, 0.08), one(T), convert(T, 20.0)),),
         phi0 = zero(T)
 ) where {T}
-    parsed = _parse_sno_blobs(blobs, T)
+    parsed = _parse_toroidal_blobs(blobs, T)
     if !(phi0 isa Real) || phi0 isa Bool || !isfinite(phi0)
         throw(ArgumentError(
-            "blob_sno_mhd: phi0 must be a finite Real (not Bool), got $(repr(phi0))"))
+            "blob_toroidal_mhd: phi0 must be a finite Real (not Bool), got $(repr(phi0))"))
     end
     phi0_T = convert(T, phi0)
     isfinite(phi0_T) || throw(ArgumentError(
-        "blob_sno_mhd: phi0 must be a finite Real representable in $T, got $(repr(phi0))"))
+        "blob_toroidal_mhd: phi0 must be a finite Real representable in $T, got $(repr(phi0))"))
 
     fs_d = model.space.algebraic.phi
     lay = model.layout
@@ -2738,7 +2742,7 @@ function blob_sno_mhd(
     z_c = field_view(u, lay, :zeta)
     p_c = field_view(u, lay, :phi)
 
-    _project_sno_blobs!(m_c, s_c, model, parsed)
+    _project_toroidal_blobs!(m_c, s_c, model, parsed)
     _pin_m(model) && _pin_boundary!(m_c, model.space.dynamical.m.lift)
     _pin_sigma(model) && _pin_boundary!(s_c, model.space.dynamical.sigma.lift)
 
@@ -2765,28 +2769,28 @@ function blob_sno_mhd(
     return u
 end
 
-function blob_sno_mhd(
-        model::SNOMHDClebsch{T};
+function blob_toroidal_mhd(
+        model::ToroidalMHDClebsch{T};
         blobs = ((
             convert(T, 9.85), zero(T), convert(T, 0.08), one(T), convert(T, 20.0)),),
         alpha0 = zero(T),
         beta0 = zero(T)
 ) where {T}
-    parsed = _parse_sno_blobs(blobs, T)
+    parsed = _parse_toroidal_blobs(blobs, T)
     if !(alpha0 isa Real) || alpha0 isa Bool || !isfinite(alpha0)
         throw(ArgumentError(
-            "blob_sno_mhd: alpha0 must be a finite Real (not Bool), got $(repr(alpha0))"))
+            "blob_toroidal_mhd: alpha0 must be a finite Real (not Bool), got $(repr(alpha0))"))
     end
     alpha0_T = convert(T, alpha0)
     isfinite(alpha0_T) || throw(ArgumentError(
-        "blob_sno_mhd: alpha0 must be a finite Real representable in $T, got $(repr(alpha0))"))
+        "blob_toroidal_mhd: alpha0 must be a finite Real representable in $T, got $(repr(alpha0))"))
     if !(beta0 isa Real) || beta0 isa Bool || !isfinite(beta0)
         throw(ArgumentError(
-            "blob_sno_mhd: beta0 must be a finite Real (not Bool), got $(repr(beta0))"))
+            "blob_toroidal_mhd: beta0 must be a finite Real (not Bool), got $(repr(beta0))"))
     end
     beta0_T = convert(T, beta0)
     isfinite(beta0_T) || throw(ArgumentError(
-        "blob_sno_mhd: beta0 must be a finite Real representable in $T, got $(repr(beta0))"))
+        "blob_toroidal_mhd: beta0 must be a finite Real representable in $T, got $(repr(beta0))"))
 
     fs_f = model.space.dynamical.m
     lay = model.layout
@@ -2802,7 +2806,7 @@ function blob_sno_mhd(
     a_c = field_view(u, lay, :alpha)
     b_c = field_view(u, lay, :beta)
 
-    _project_sno_blobs!(m_c, s_c, model, parsed)
+    _project_toroidal_blobs!(m_c, s_c, model, parsed)
 
     if !iszero(alpha0_T) || !iszero(beta0_T)
         L_R = model.R_max - model.R_min
@@ -2836,8 +2840,8 @@ function blob_sno_mhd(
     return u
 end
 
-function _sample_sno_multi_blobs(
-        model::SNOMHDPotential{T}, n_blobs::Int, seed::Int
+function _sample_toroidal_multi_blobs(
+        model::ToroidalMHDPotential{T}, n_blobs::Int, seed::Int
 ) where {T}
     rng = Random.MersenneTwister(seed)
     L_R = Float64(model.R_max - model.R_min)
@@ -2859,10 +2863,10 @@ function _sample_sno_multi_blobs(
     return sampled
 end
 
-function _project_sno_blobs_positive!(
+function _project_toroidal_blobs_positive!(
         m_c::AbstractMatrix{T},
         s_c::AbstractMatrix{T},
-        model::SNOMHDPotential{T},
+        model::ToroidalMHDPotential{T},
         parsed::Vector{NTuple{5, T}}
 ) where {T}
     fs_m = model.space.dynamical.m
@@ -2900,11 +2904,11 @@ function _project_sno_blobs_positive!(
         T_val = T_bg + dT
         if !(isfinite(n_val) && n_val > zero(T))
             throw(ArgumentError(
-                "multi_blob_sno_mhd: density n(R, Z) must be strictly positive everywhere on the domain, got $n_val"))
+                "multi_blob_toroidal_mhd: density n(R, Z) must be strictly positive everywhere on the domain, got $n_val"))
         end
         if !(isfinite(T_val) && T_val > zero(T))
             throw(ArgumentError(
-                "multi_blob_sno_mhd: temperature T(R, Z) must be strictly positive everywhere on the domain, got $T_val"))
+                "multi_blob_toroidal_mhd: temperature T(R, Z) must be strictly positive everywhere on the domain, got $T_val"))
         end
         p_val = n_val * T_val
         dp = n_bg * dT + dn * T_bg + dn * dT
@@ -2916,7 +2920,7 @@ function _project_sno_blobs_positive!(
         ds_val = dp * r2g
         if !(isfinite(m_val) && isfinite(s_val) && isfinite(dm_val) && isfinite(ds_val))
             throw(ArgumentError(
-                "multi_blob_sno_mhd: blob state overflows $T at (R, Z) = ($r, $z)"))
+                "multi_blob_toroidal_mhd: blob state overflows $T at (R, Z) = ($r, $z)"))
         end
         if dn < zero(T) || dp < zero(T)
             nonneg_excess = false
@@ -2949,13 +2953,13 @@ function _project_sno_blobs_positive!(
 end
 
 @doc raw"""
-    multi_blob_sno_mhd(model::SNOMHDPotential{T};
+    multi_blob_toroidal_mhd(model::ToroidalMHDPotential{T};
                        n_blobs = 3,
                        seed = 42,
                        phi0 = zero(T),
                        blobs = nothing) -> Vector{T}
 
-Construct a multi-blob benchmark initial state for [`SNOMHDPotential`](@ref) matching the
+Construct a multi-blob benchmark initial state for [`ToroidalMHDPotential`](@ref) matching the
 JOREK/BOUT++ multi-blob interchange benchmark.
 
 When `blobs === nothing`, deterministically samples `n_blobs` (an `Integer` in `1:10`)
@@ -2974,8 +2978,8 @@ the excess ``(\Delta n, \Delta p)`` is non-negative (falling back to total lumpe
 ``\chi > 0``) to `FieldSpace.lift`, initializes optional streamfunction amplitude `phi0`,
 and enforces the elliptic constraint via [`project_constraints!`](@ref).
 """
-function multi_blob_sno_mhd(
-        model::SNOMHDPotential{T};
+function multi_blob_toroidal_mhd(
+        model::ToroidalMHDPotential{T};
         n_blobs = 3,
         seed = 42,
         phi0 = zero(T),
@@ -2983,26 +2987,26 @@ function multi_blob_sno_mhd(
 ) where {T}
     if !(n_blobs isa Integer) || n_blobs isa Bool || n_blobs < 1 || n_blobs > 10
         throw(ArgumentError(
-            "multi_blob_sno_mhd: n_blobs must be an Integer in 1:10 (not Bool), got $(repr(n_blobs))"))
+            "multi_blob_toroidal_mhd: n_blobs must be an Integer in 1:10 (not Bool), got $(repr(n_blobs))"))
     end
     if !(seed isa Integer) || seed isa Bool || seed < 0 || seed > typemax(Int)
         throw(ArgumentError(
-            "multi_blob_sno_mhd: seed must be a non-negative Integer (not Bool), got $(repr(seed))"))
+            "multi_blob_toroidal_mhd: seed must be a non-negative Integer (not Bool), got $(repr(seed))"))
     end
     if !(phi0 isa Real) || phi0 isa Bool || !isfinite(phi0)
         throw(ArgumentError(
-            "multi_blob_sno_mhd: phi0 must be a finite Real (not Bool), got $(repr(phi0))"))
+            "multi_blob_toroidal_mhd: phi0 must be a finite Real (not Bool), got $(repr(phi0))"))
     end
     phi0_T = convert(T, phi0)
     isfinite(phi0_T) || throw(ArgumentError(
-        "multi_blob_sno_mhd: phi0 must be a finite Real representable in $T, got $(repr(phi0))"))
+        "multi_blob_toroidal_mhd: phi0 must be a finite Real representable in $T, got $(repr(phi0))"))
 
     parsed = if blobs === nothing
-        _sample_sno_multi_blobs(model, Int(n_blobs), Int(seed))
+        _sample_toroidal_multi_blobs(model, Int(n_blobs), Int(seed))
     else
-        p = _parse_sno_blobs(blobs, T; fn = "multi_blob_sno_mhd")
+        p = _parse_toroidal_blobs(blobs, T; fn = "multi_blob_toroidal_mhd")
         isempty(p) && throw(ArgumentError(
-            "multi_blob_sno_mhd: blobs must contain at least one blob"))
+            "multi_blob_toroidal_mhd: blobs must contain at least one blob"))
         p
     end
 
@@ -3019,7 +3023,7 @@ function multi_blob_sno_mhd(
     z_c = field_view(u, lay, :zeta)
     p_c = field_view(u, lay, :phi)
 
-    _project_sno_blobs_positive!(m_c, s_c, model, parsed)
+    _project_toroidal_blobs_positive!(m_c, s_c, model, parsed)
     _pin_m(model) && _pin_boundary!(m_c, model.space.dynamical.m.lift)
     _pin_sigma(model) && _pin_boundary!(s_c, model.space.dynamical.sigma.lift)
 

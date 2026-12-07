@@ -7,20 +7,20 @@ using SimpleSplines
 using SparseArrays
 using Test
 
-struct _SNODissOffsetVec{T} <: AbstractVector{T}
+struct _ToroidalDissOffsetVec{T} <: AbstractVector{T}
     data::Vector{T}
 end
-Base.size(v::_SNODissOffsetVec) = (length(v.data),)
-Base.axes(v::_SNODissOffsetVec) = (0:(length(v.data) - 1),)
-Base.getindex(v::_SNODissOffsetVec, i::Int) = v.data[i + 1]
-Base.setindex!(v::_SNODissOffsetVec, x, i::Int) = (v.data[i + 1] = x)
+Base.size(v::_ToroidalDissOffsetVec) = (length(v.data),)
+Base.axes(v::_ToroidalDissOffsetVec) = (0:(length(v.data) - 1),)
+Base.getindex(v::_ToroidalDissOffsetVec, i::Int) = v.data[i + 1]
+Base.setindex!(v::_ToroidalDissOffsetVec, x, i::Int) = (v.data[i + 1] = x)
 
 function _diss_allocations(f::F, args...) where {F}
     f(args...)
     return @allocated f(args...)
 end
 
-struct _SNODissJVPTag end
+struct _ToroidalDissJVPTag end
 
 function _make_diss_meshes(::Type{T}, nR::Int, nZ::Int; graded::Bool = false) where {T}
     aR, bR = convert(T, 9.5), convert(T, 10.5)
@@ -41,7 +41,7 @@ function _diss_forwarddiff_jvp(
         model::AbstractFieldModel, u::Vector{T}, v::Vector{T}
 ) where {T}
     n = state_length(model)
-    u_dual = [ForwardDiff.Dual{_SNODissJVPTag}(u[i], v[i]) for i in 1:n]
+    u_dual = [ForwardDiff.Dual{_ToroidalDissJVPTag}(u[i], v[i]) for i in 1:n]
     r_dual = similar(u_dual)
     residual!(r_dual, model, u_dual)
     return T[ForwardDiff.partials(r_dual[i], 1) for i in 1:n]
@@ -52,7 +52,7 @@ function _diss_forwarddiff_dg_jvp(
         v::Vector{T}, dt::T
 ) where {T}
     n = state_length(model)
-    u_dual = [ForwardDiff.Dual{_SNODissJVPTag}(u_next[i], v[i]) for i in 1:n]
+    u_dual = [ForwardDiff.Dual{_ToroidalDissJVPTag}(u_next[i], v[i]) for i in 1:n]
     F_dual = similar(u_dual)
     Magnetohydrodynamics.dg_residual!(F_dual, model, u_prev, u_dual, dt)
     return T[ForwardDiff.partials(F_dual[i], 1) for i in 1:n]
@@ -82,7 +82,7 @@ function _boundary_max_abs(A::AbstractMatrix{T}) where {T}
     return err
 end
 
-function _build_dense_B_eta(model::SNOMHDPotential{T}) where {T}
+function _build_dense_B_eta(model::ToroidalMHDPotential{T}) where {T}
     fs_d = field_space(model)[:phi]
     qR_d, qZ_d = SimpleSplines.quadratures(fs_d.quadrature)
     M_R_r3 = Matrix{T}(SimpleSplines.weighted_matrix(qR_d, r -> r * r * r, 0, 0))
@@ -118,133 +118,134 @@ function Magnetohydrodynamics.project_constraints!(u, m::_DissCorruptJVPModel)
 end
 Magnetohydrodynamics.invariants(m::_DissCorruptJVPModel, u) = invariants(m.inner, u)
 function Magnetohydrodynamics._verify_jvp(
-        m::_DissCorruptJVPModel{<:SNOMHDPotential{T}}, u::Vector{T}, atol::T, rtol::T
+        m::_DissCorruptJVPModel{<:ToroidalMHDPotential{T}}, u::Vector{T}, atol::T, rtol::T
 ) where {T}
-    return Magnetohydrodynamics._verify_sno_dissipative_jvp(m, m.inner, u, atol, rtol)
+    return Magnetohydrodynamics._verify_toroidal_dissipative_jvp(m, m.inner, u, atol, rtol)
 end
 
-@testset "SNODissipation construction, validation, and model attachment guards" begin
-    d_def = SNODissipation()
+@testset "ToroidalMHDDissipation construction, validation, and model attachment guards" begin
+    d_def = ToroidalMHDDissipation()
     @test d_def isa AbstractDissipation
-    @test d_def isa SNODissipation{Float64}
+    @test d_def isa ToroidalMHDDissipation{Float64}
     @test eltype(d_def) === Float64
-    @test eltype(SNODissipation{Float32}) === Float32
+    @test eltype(ToroidalMHDDissipation{Float32}) === Float32
     @test d_def.D === 0.0 && d_def.eta === 0.0 && d_def.chi === 0.0
     @test !Magnetohydrodynamics._has_active_dissipation(d_def)
 
     for T in (Float64, Float32)
-        d1 = SNODissipation(convert(T, 1e-3), convert(T, 2e-3), convert(T, 3e-3))
-        @test d1 isa SNODissipation{T}
+        d1 = ToroidalMHDDissipation(convert(T, 1e-3), convert(T, 2e-3), convert(T, 3e-3))
+        @test d1 isa ToroidalMHDDissipation{T}
         @test d1.D === convert(T, 1e-3)
         @test d1.eta === convert(T, 2e-3)
         @test d1.chi === convert(T, 3e-3)
         @test Magnetohydrodynamics._has_active_dissipation(d1)
 
-        d_kw = SNODissipation(; D = convert(T, 1e-3), eta = zero(T), chi = zero(T))
-        @test d_kw isa SNODissipation{T}
+        d_kw = ToroidalMHDDissipation(; D = convert(T, 1e-3), eta = zero(T), chi = zero(T))
+        @test d_kw isa ToroidalMHDDissipation{T}
         @test Magnetohydrodynamics._has_active_dissipation(d_kw)
 
-        d_neg0 = SNODissipation(-zero(T), -zero(T), -zero(T))
+        d_neg0 = ToroidalMHDDissipation(-zero(T), -zero(T), -zero(T))
         @test d_neg0.D === zero(T) && !signbit(d_neg0.D)
         @test d_neg0.eta === zero(T) && !signbit(d_neg0.eta)
         @test d_neg0.chi === zero(T) && !signbit(d_neg0.chi)
         @test !Magnetohydrodynamics._has_active_dissipation(d_neg0)
 
-        d_typed = SNODissipation{T}(0, 1 // 100, -0.0)
-        @test d_typed isa SNODissipation{T}
+        d_typed = ToroidalMHDDissipation{T}(0, 1 // 100, -0.0)
+        @test d_typed isa ToroidalMHDDissipation{T}
         @test d_typed.D === zero(T) && !signbit(d_typed.D)
         @test d_typed.eta === convert(T, 1 // 100)
         @test d_typed.chi === zero(T) && !signbit(d_typed.chi)
 
         # Single-channel active checks
-        @test Magnetohydrodynamics._has_active_dissipation(SNODissipation{T}(
+        @test Magnetohydrodynamics._has_active_dissipation(ToroidalMHDDissipation{T}(
             convert(T, 1e-4), zero(T), zero(T)))
-        @test Magnetohydrodynamics._has_active_dissipation(SNODissipation{T}(
+        @test Magnetohydrodynamics._has_active_dissipation(ToroidalMHDDissipation{T}(
             zero(T), convert(T, 1e-4), zero(T)))
-        @test Magnetohydrodynamics._has_active_dissipation(SNODissipation{T}(
+        @test Magnetohydrodynamics._has_active_dissipation(ToroidalMHDDissipation{T}(
             zero(T), zero(T), convert(T, 1e-4)))
 
         # Hostile inputs: negative, NaN, Inf, -Inf, Bool, non-Real
         for bad in (convert(T, -1e-4), T(NaN), T(Inf), -T(Inf), true, false)
-            @test_throws r"^ArgumentError: SNODissipation: D must be a finite Real >= 0" SNODissipation(
+            @test_throws r"^ArgumentError: ToroidalMHDDissipation: D must be a finite Real >= 0" ToroidalMHDDissipation(
                 bad, zero(T), zero(T))
-            @test_throws r"^ArgumentError: SNODissipation: eta must be a finite Real >= 0" SNODissipation(
+            @test_throws r"^ArgumentError: ToroidalMHDDissipation: eta must be a finite Real >= 0" ToroidalMHDDissipation(
                 zero(T), bad, zero(T))
-            @test_throws r"^ArgumentError: SNODissipation: chi must be a finite Real >= 0" SNODissipation(
+            @test_throws r"^ArgumentError: ToroidalMHDDissipation: chi must be a finite Real >= 0" ToroidalMHDDissipation(
                 zero(T), zero(T), bad)
-            @test_throws r"^ArgumentError: SNODissipation: D must be a finite Real >= 0" SNODissipation{T}(
+            @test_throws r"^ArgumentError: ToroidalMHDDissipation: D must be a finite Real >= 0" ToroidalMHDDissipation{T}(
                 bad, zero(T), zero(T))
         end
-        @test_throws r"^ArgumentError: SNODissipation: D must be a finite Real >= 0" SNODissipation(
+        @test_throws r"^ArgumentError: ToroidalMHDDissipation: D must be a finite Real >= 0" ToroidalMHDDissipation(
             "bad", 0.0, 0.0)
     end
 
     # Mixed precision promotion and integer/rational conversion
-    d_mix = SNODissipation(1, 0.01f0, 1 // 20)
-    @test d_mix isa SNODissipation{Float64}
-    d_int = SNODissipation(0, 1, 2)
-    @test d_int isa SNODissipation{Float64}
+    d_mix = ToroidalMHDDissipation(1, 0.01f0, 1 // 20)
+    @test d_mix isa ToroidalMHDDissipation{Float64}
+    d_int = ToroidalMHDDissipation(0, 1, 2)
+    @test d_int isa ToroidalMHDDissipation{Float64}
 
     # Non-concrete T, overflow, underflow
-    @test_throws r"^ArgumentError: SNODissipation: type parameter T must be a concrete AbstractFloat" SNODissipation{AbstractFloat}(
+    @test_throws r"^ArgumentError: ToroidalMHDDissipation: type parameter T must be a concrete AbstractFloat" ToroidalMHDDissipation{AbstractFloat}(
         0.0, 0.0, 0.0)
-    @test_throws r"^ArgumentError: SNODissipation: D overflows in Float32" SNODissipation{Float32}(
+    @test_throws r"^ArgumentError: ToroidalMHDDissipation: D overflows in Float32" ToroidalMHDDissipation{Float32}(
         1e50, 0.0, 0.0)
-    @test_throws r"^ArgumentError: SNODissipation: eta overflows in Float32" SNODissipation{Float32}(
+    @test_throws r"^ArgumentError: ToroidalMHDDissipation: eta overflows in Float32" ToroidalMHDDissipation{Float32}(
         0.0, 1e50, 0.0)
-    @test_throws r"^ArgumentError: SNODissipation: chi overflows in Float32" SNODissipation{Float32}(
+    @test_throws r"^ArgumentError: ToroidalMHDDissipation: chi overflows in Float32" ToroidalMHDDissipation{Float32}(
         0.0, 0.0, 1e50)
-    @test_throws r"^ArgumentError: SNODissipation: positive D underflows to zero in Float32" SNODissipation{Float32}(
+    @test_throws r"^ArgumentError: ToroidalMHDDissipation: positive D underflows to zero in Float32" ToroidalMHDDissipation{Float32}(
         1e-60, 0.0, 0.0)
-    @test_throws r"^ArgumentError: SNODissipation: positive eta underflows to zero in Float32" SNODissipation{Float32}(
+    @test_throws r"^ArgumentError: ToroidalMHDDissipation: positive eta underflows to zero in Float32" ToroidalMHDDissipation{Float32}(
         0.0, 1e-60, 0.0)
-    @test_throws r"^ArgumentError: SNODissipation: positive chi underflows to zero in Float32" SNODissipation{Float32}(
+    @test_throws r"^ArgumentError: ToroidalMHDDissipation: positive chi underflows to zero in Float32" ToroidalMHDDissipation{Float32}(
         0.0, 0.0, 1e-60)
 
     # Model attachment guards (unsupported dissipation, overflow/underflow into Float32 model)
     mR32, mZ32 = _make_diss_meshes(Float32, 6, 5; graded = false)
-    @test_throws r"^ArgumentError: SNOMHDPotential: unsupported dissipation" SNOMHDPotential(
+    @test_throws r"^ArgumentError: ToroidalMHDPotential: unsupported dissipation" ToroidalMHDPotential(
         mR32, mZ32, 2; dissipation = DoubleBracketDissipation(0.01f0))
-    @test_throws r"^ArgumentError: SNOMHDPotential: dissipation D overflows in Float32" SNOMHDPotential(
-        mR32, mZ32, 2; dissipation = SNODissipation(1e50, 0.0, 0.0))
-    @test_throws r"^ArgumentError: SNOMHDPotential: positive dissipation eta underflows to zero in Float32" SNOMHDPotential(
-        mR32, mZ32, 2; dissipation = SNODissipation(0.0, 1e-60, 0.0))
-    @test_throws r"^ArgumentError: SNOMHDPotential: positive dissipation chi underflows to zero in Float32" SNOMHDPotential(
-        mR32, mZ32, 2; dissipation = SNODissipation(0.0, 0.0, 1e-60))
+    @test_throws r"^ArgumentError: ToroidalMHDPotential: dissipation D overflows in Float32" ToroidalMHDPotential(
+        mR32, mZ32, 2; dissipation = ToroidalMHDDissipation(1e50, 0.0, 0.0))
+    @test_throws r"^ArgumentError: ToroidalMHDPotential: positive dissipation eta underflows to zero in Float32" ToroidalMHDPotential(
+        mR32, mZ32, 2; dissipation = ToroidalMHDDissipation(0.0, 1e-60, 0.0))
+    @test_throws r"^ArgumentError: ToroidalMHDPotential: positive dissipation chi underflows to zero in Float32" ToroidalMHDPotential(
+        mR32, mZ32, 2; dissipation = ToroidalMHDDissipation(0.0, 0.0, 1e-60))
 
     # TensorProductBasis constructor forwards dissipation
     b_free = BSplineBasis(mR32, 2, Free()) ⊗ BSplineBasis(mZ32, 2, Free())
-    m_b = SNOMHDPotential(b_free; dissipation = SNODissipation(1.0f-3, 2.0f-3, 3.0f-3))
-    @test m_b.dissipation isa SNODissipation{Float32}
+    m_b = ToroidalMHDPotential(b_free; dissipation = ToroidalMHDDissipation(1.0f-3, 2.0f-3, 3.0f-3))
+    @test m_b.dissipation isa ToroidalMHDDissipation{Float32}
     @test m_b.diss_work !== nothing
 
     # Extreme-R Float32 and Float64 domains where R^3 operators overflow or underflow must throw
     for Rdom32 in (1.0f10 .. 2.0f10, 1.0f-12 .. 2.0f-12, 1.0f-13 .. 2.0f-13)
-        @test_throws r"^ArgumentError: SNOMHDPotential: dissipative R\^3 operators overflow or underflow Float32" SNOMHDPotential(
+        @test_throws r"^ArgumentError: ToroidalMHDPotential: dissipative R\^3 operators overflow or underflow Float32" ToroidalMHDPotential(
             UniformMesh(5, Rdom32), UniformMesh(5, -0.5f0 .. 0.5f0), 2;
-            dissipation = SNODissipation(1.0f-3, 1.0f-3, 1.0f-3))
+            dissipation = ToroidalMHDDissipation(1.0f-3, 1.0f-3, 1.0f-3))
     end
     for Rdom64 in (1.0e80 .. 2.0e80, 1.0e-90 .. 2.0e-90)
-        @test_throws r"^ArgumentError: SNOMHDPotential: dissipative R\^3 operators overflow or underflow Float64" SNOMHDPotential(
+        @test_throws r"^ArgumentError: ToroidalMHDPotential: dissipative R\^3 operators overflow or underflow Float64" ToroidalMHDPotential(
             UniformMesh(5, Rdom64), UniformMesh(5, -0.5 .. 0.5), 2;
-            dissipation = SNODissipation(1e-3, 1e-3, 1e-3))
+            dissipation = ToroidalMHDDissipation(1e-3, 1e-3, 1e-3))
     end
 end
 
-@testset "Zero-dissipation SNODissipation(0, 0, 0) reduces bit-for-bit to ideal SNOMHDPotential" begin
+@testset "Zero-dissipation ToroidalMHDDissipation(0, 0, 0) reduces bit-for-bit to ideal ToroidalMHDPotential" begin
     for T in (Float64, Float32), graded in (false, true)
 
         mR, mZ = _make_diss_meshes(T, 6, 5; graded = graded)
-        m_ideal = SNOMHDPotential(mR, mZ, 2)
-        m_zero = SNOMHDPotential(mR, mZ, 2; dissipation = SNODissipation(zero(T), zero(T), zero(T)))
+        m_ideal = ToroidalMHDPotential(mR, mZ, 2)
+        m_zero = ToroidalMHDPotential(
+            mR, mZ, 2; dissipation = ToroidalMHDDissipation(zero(T), zero(T), zero(T)))
 
         @test m_ideal.dissipation === nothing
         @test m_ideal.diss_work === nothing
-        @test m_zero.dissipation == SNODissipation{T}(zero(T), zero(T), zero(T))
+        @test m_zero.dissipation == ToroidalMHDDissipation{T}(zero(T), zero(T), zero(T))
         @test m_zero.diss_work === nothing
 
-        u = blob_sno_mhd(m_ideal; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.03))
-        u_z = blob_sno_mhd(m_zero; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.03))
+        u = blob_toroidal_mhd(m_ideal; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.03))
+        u_z = blob_toroidal_mhd(m_zero; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.03))
         @test u_z == u
 
         rng = MersenneTwister(1234)
@@ -268,8 +269,8 @@ end
         @test project_constraints!(u_p1, m_ideal) == project_constraints!(u_p2, m_zero)
 
         # Bit-for-bit identical preconditioner and step!
-        pc1 = SNOMHDPreconditioner(m_ideal)
-        pc2 = SNOMHDPreconditioner(m_zero)
+        pc1 = ToroidalMHDPreconditioner(m_ideal)
+        pc2 = ToroidalMHDPreconditioner(m_zero)
         GeometricSolvers.refresh!(pc1, u, dt / convert(T, 2))
         GeometricSolvers.refresh!(pc2, u, dt / convert(T, 2))
         @test GeometricSolvers.apply_preconditioner!(out1, pc1, v) ==
@@ -305,8 +306,8 @@ end
             D = hasD ? convert(T, 0.007) : zero(T)
             eta = hasE ? convert(T, 0.004) : zero(T)
             chi = hasC ? convert(T, 0.009) : zero(T)
-            m = SNOMHDPotential(mR, mZ, 2; dissipation = SNODissipation(D, eta, chi))
-            u1 = blob_sno_mhd(m; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.03))
+            m = ToroidalMHDPotential(mR, mZ, 2; dissipation = ToroidalMHDDissipation(D, eta, chi))
+            u1 = blob_toroidal_mhd(m; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.03))
             rng = MersenneTwister(4100 + 4 * hasD + 2 * hasE + hasC)
             n = state_length(m)
             # Small positive-preserving perturbation for u2 so m_mid > 0 everywhere
@@ -344,9 +345,9 @@ end
     for T in (Float64, Float32), p in 1:4
 
         mR, mZ = _make_diss_meshes(T, 5, 5; graded = false)
-        m = SNOMHDPotential(mR, mZ, p;
-            dissipation = SNODissipation(convert(T, 0.005), convert(T, 0.003), convert(T, 0.008)))
-        u = blob_sno_mhd(m; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.025))
+        m = ToroidalMHDPotential(mR, mZ, p;
+            dissipation = ToroidalMHDDissipation(convert(T, 0.005), convert(T, 0.003), convert(T, 0.008)))
+        u = blob_toroidal_mhd(m; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.025))
         rng = MersenneTwister(4200 + p)
         n = state_length(m)
         v = randn(rng, T, n)
@@ -375,20 +376,20 @@ end
 @testset "Wall-Dirichlet boundary pinning across operators and integrators" begin
     for T in (Float64, Float32)
         mR, mZ = _make_diss_meshes(T, 6, 5; graded = false)
-        m_full = SNOMHDPotential(mR, mZ, 2;
-            dissipation = SNODissipation(convert(T, 0.005), convert(T, 0.002), convert(T, 0.006)))
-        m_D_only = SNOMHDPotential(mR, mZ, 2;
-            dissipation = SNODissipation(convert(T, 0.005), zero(T), zero(T)))
-        m_chi_only = SNOMHDPotential(mR, mZ, 2;
-            dissipation = SNODissipation(zero(T), zero(T), convert(T, 0.006)))
+        m_full = ToroidalMHDPotential(mR, mZ, 2;
+            dissipation = ToroidalMHDDissipation(convert(T, 0.005), convert(T, 0.002), convert(T, 0.006)))
+        m_D_only = ToroidalMHDPotential(mR, mZ, 2;
+            dissipation = ToroidalMHDDissipation(convert(T, 0.005), zero(T), zero(T)))
+        m_chi_only = ToroidalMHDPotential(mR, mZ, 2;
+            dissipation = ToroidalMHDDissipation(zero(T), zero(T), convert(T, 0.006)))
 
         lay = layout(m_full)
         m_bg = field_space(m_full)[:m].lift
         s_bg = field_space(m_full)[:sigma].lift
         n = state_length(m_full)
 
-        # blob_sno_mhd pins boundary DOFs of m (D > 0) and sigma (chi > 0)
-        u_full = blob_sno_mhd(m_full; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.02))
+        # blob_toroidal_mhd pins boundary DOFs of m (D > 0) and sigma (chi > 0)
+        u_full = blob_toroidal_mhd(m_full; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.02))
         @test _boundary_max_err(field_view(u_full, lay, :m), m_bg) == zero(T)
         @test _boundary_max_err(field_view(u_full, lay, :sigma), s_bg) == zero(T)
 
@@ -449,7 +450,7 @@ end
 
         # Time stepping under both DiscreteGradient and ImplicitMidpoint maintains wall pinning
         for method in (DiscreteGradient(), ImplicitMidpoint())
-            pc = SNOMHDPreconditioner(m_full)
+            pc = ToroidalMHDPreconditioner(m_full)
             ls = GMRES(; maxiter = 100, restart = 50, flexible = true, preconditioner = pc)
             f_tol = T === Float64 ? 1e-12 : 2.0f-6
             cache = init_integrator(m_full, method, u_full, convert(T, 0.02);
@@ -469,10 +470,10 @@ end
     for T in (Float64, Float32), p in 1:4
 
         mR, mZ = _make_diss_meshes(T, 6, 5; graded = false)
-        m_visc = SNOMHDPotential(mR, mZ, p;
-            dissipation = SNODissipation(zero(T), convert(T, 0.01), zero(T)))
-        m_ideal = SNOMHDPotential(mR, mZ, p)
-        u = blob_sno_mhd(m_visc; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.05))
+        m_visc = ToroidalMHDPotential(mR, mZ, p;
+            dissipation = ToroidalMHDDissipation(zero(T), convert(T, 0.01), zero(T)))
+        m_ideal = ToroidalMHDPotential(mR, mZ, p)
+        u = blob_toroidal_mhd(m_visc; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.05))
         lay = layout(m_visc)
         phi = field_view(u, lay, :phi)
 
@@ -497,10 +498,10 @@ end
     for T in (Float64, Float32), method in (DiscreteGradient(), ImplicitMidpoint())
 
         mR, mZ = _make_diss_meshes(T, 6, 5; graded = false)
-        m_visc = SNOMHDPotential(mR, mZ, 2;
-            dissipation = SNODissipation(zero(T), convert(T, 0.005), zero(T)))
-        u0 = blob_sno_mhd(m_visc; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.05))
-        pc = SNOMHDPreconditioner(m_visc)
+        m_visc = ToroidalMHDPotential(mR, mZ, 2;
+            dissipation = ToroidalMHDDissipation(zero(T), convert(T, 0.005), zero(T)))
+        u0 = blob_toroidal_mhd(m_visc; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.05))
+        pc = ToroidalMHDPreconditioner(m_visc)
         ls = GMRES(; maxiter = 100, restart = 50, flexible = true, preconditioner = pc)
         f_tol = T === Float64 ? 1e-12 : 2.0f-5
         cache = init_integrator(m_visc, method, u0, convert(T, 0.02);
@@ -519,10 +520,10 @@ end
     for T in (Float64, Float32), p in 1:4
 
         mR, mZ = _make_diss_meshes(T, 6, 5; graded = false)
-        m_diff = SNOMHDPotential(mR, mZ, p;
-            dissipation = SNODissipation(convert(T, 0.01), zero(T), zero(T)))
-        m_ideal = SNOMHDPotential(mR, mZ, p)
-        u = blob_sno_mhd(m_diff; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.05))
+        m_diff = ToroidalMHDPotential(mR, mZ, p;
+            dissipation = ToroidalMHDDissipation(convert(T, 0.01), zero(T), zero(T)))
+        m_ideal = ToroidalMHDPotential(mR, mZ, p)
+        u = blob_toroidal_mhd(m_diff; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.05))
         lay = layout(m_diff)
         phi = field_view(u, lay, :phi)
 
@@ -556,8 +557,8 @@ end
     #    and chi * Delta T vanishes on constant T = T_bg (m_bg, sigma_bg) for p >= 3.
     for T in (Float64, Float32)
         mR, mZ = _make_diss_meshes(T, 6, 5; graded = false)
-        m_eq = SNOMHDPotential(mR, mZ, 3;
-            dissipation = SNODissipation(convert(T, 0.01), zero(T), convert(T, 0.01)))
+        m_eq = ToroidalMHDPotential(mR, mZ, 3;
+            dissipation = ToroidalMHDDissipation(convert(T, 0.01), zero(T), convert(T, 0.01)))
         lay = layout(m_eq)
         u_eq = zeros(T, state_length(m_eq))
         m_bg = field_space(m_eq)[:m].lift
@@ -631,9 +632,9 @@ end
 @testset "Non-clamped non-positive density under chi > 0 propagates NONFINITE cleanly" begin
     for T in (Float64, Float32)
         mR, mZ = _make_diss_meshes(T, 6, 5; graded = false)
-        m_cond = SNOMHDPotential(mR, mZ, 2;
-            dissipation = SNODissipation(convert(T, 1e-3), convert(T, 1e-3), convert(T, 1e-2)))
-        u0 = blob_sno_mhd(m_cond; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.01))
+        m_cond = ToroidalMHDPotential(mR, mZ, 2;
+            dissipation = ToroidalMHDDissipation(convert(T, 1e-3), convert(T, 1e-3), convert(T, 1e-2)))
+        u0 = blob_toroidal_mhd(m_cond; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.01))
         lay = layout(m_cond)
 
         for bad_kind in (:zero_m, :neg_m)
@@ -697,13 +698,13 @@ end
     end
 end
 
-@testset "verify_structure on dissipative SNOMHDPotential (including chi > 0 and corrupt JVP)" begin
+@testset "verify_structure on dissipative ToroidalMHDPotential (including chi > 0 and corrupt JVP)" begin
     for T in (Float64, Float32), graded in (false, true)
 
         mR, mZ = _make_diss_meshes(T, 6, 5; graded = graded)
-        m = SNOMHDPotential(mR, mZ, 2;
-            dissipation = SNODissipation(convert(T, 0.005), convert(T, 0.003), convert(T, 0.007)))
-        u = blob_sno_mhd(m; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.03))
+        m = ToroidalMHDPotential(mR, mZ, 2;
+            dissipation = ToroidalMHDDissipation(convert(T, 0.005), convert(T, 0.003), convert(T, 0.007)))
+        u = blob_toroidal_mhd(m; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.03))
         rep = verify_structure(m, u)
         @test rep.passed
         @test rep.bracket_error <= 128 * eps(T)
@@ -718,16 +719,16 @@ end
     end
 end
 
-@testset "Zero-allocation hot paths for dissipative SNOMHDPotential and viscous SNOMHDPreconditioner" begin
+@testset "Zero-allocation hot paths for dissipative ToroidalMHDPotential and viscous ToroidalMHDPreconditioner" begin
     # Allocation detector control (shows _diss_allocations detects heap allocations)
     @test _diss_allocations(collect, 1:8) > 0
 
     for T in (Float64, Float32), graded in (false, true)
 
         mR, mZ = _make_diss_meshes(T, 6, 5; graded = graded)
-        m = SNOMHDPotential(mR, mZ, 2;
-            dissipation = SNODissipation(convert(T, 0.005), convert(T, 0.003), convert(T, 0.007)))
-        u = blob_sno_mhd(m; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.03))
+        m = ToroidalMHDPotential(mR, mZ, 2;
+            dissipation = ToroidalMHDDissipation(convert(T, 0.005), convert(T, 0.003), convert(T, 0.007)))
+        u = blob_toroidal_mhd(m; blobs = _diss_smooth_blobs(T), phi0 = convert(T, 0.03))
         u2 = copy(u)
         n = state_length(m)
         rng = MersenneTwister(5500)
@@ -735,7 +736,7 @@ end
         out = similar(u)
         dt = convert(T, 0.05)
 
-        pc = SNOMHDPreconditioner(m)
+        pc = ToroidalMHDPreconditioner(m)
         GeometricSolvers.refresh!(pc, u, dt / convert(T, 2))
         V = zeros(T, n, 2)
         V[:, 2] .= v
@@ -757,7 +758,7 @@ end
     end
 end
 
-@testset "Viscous Schur and pinned-boundary SNOMHDPreconditioner exactness, guards, and 16x16 FGMRES" begin
+@testset "Viscous Schur and pinned-boundary ToroidalMHDPreconditioner exactness, guards, and 16x16 FGMRES" begin
     # 1. Uniform density n = n_bg exactness for pinned mass blocks and viscous Schur block
     for T in (Float64, Float32), graded in (false, true)
 
@@ -765,8 +766,8 @@ end
         D = convert(T, 0.004)
         eta = convert(T, 0.008)
         chi = convert(T, 0.006)
-        m = SNOMHDPotential(mR, mZ, 2; dissipation = SNODissipation(D, eta, chi))
-        pc = SNOMHDPreconditioner(m)
+        m = ToroidalMHDPotential(mR, mZ, 2; dissipation = ToroidalMHDDissipation(D, eta, chi))
+        pc = ToroidalMHDPreconditioner(m)
         @test eltype(pc) === T
 
         lay = layout(m)
@@ -833,16 +834,16 @@ end
         end
     end
 
-    # 2. Guard checks on viscous SNOMHDPreconditioner
+    # 2. Guard checks on viscous ToroidalMHDPreconditioner
     mR, mZ = _make_diss_meshes(Float64, 6, 5; graded = false)
-    m_g = SNOMHDPotential(mR, mZ, 2; dissipation = SNODissipation(1e-3, 1e-3, 1e-3))
-    pc_g = SNOMHDPreconditioner(m_g)
+    m_g = ToroidalMHDPotential(mR, mZ, 2; dissipation = ToroidalMHDDissipation(1e-3, 1e-3, 1e-3))
+    pc_g = ToroidalMHDPreconditioner(m_g)
     n_g = state_length(m_g)
     r_g = ones(Float64, n_g)
     z_g = similar(r_g)
     @test_throws r"^ArgumentError: apply_preconditioner!: preconditioner has not been refreshed" GeometricSolvers.apply_preconditioner!(
         z_g, pc_g, r_g)
-    u_g = blob_sno_mhd(m_g; blobs = _diss_smooth_blobs(Float64), phi0 = 0.01)
+    u_g = blob_toroidal_mhd(m_g; blobs = _diss_smooth_blobs(Float64), phi0 = 0.01)
     @test_throws r"^ArgumentError: refresh!: c must be a finite positive Real" GeometricSolvers.refresh!(
         pc_g, u_g, 0.0)
     @test_throws r"^ArgumentError: refresh!: c must be a finite positive Real" GeometricSolvers.refresh!(
@@ -853,18 +854,18 @@ end
     @test_throws r"^ArgumentError: apply_preconditioner!: z must not alias r" GeometricSolvers.apply_preconditioner!(
         z_g, pc_g, z_g)
     @test_throws r"^ArgumentError: apply_preconditioner!: z must use 1-based indexing" GeometricSolvers.apply_preconditioner!(
-        _SNODissOffsetVec(z_g), pc_g, r_g)
+        _ToroidalDissOffsetVec(z_g), pc_g, r_g)
     @test_throws r"^DimensionMismatch: apply_preconditioner!: r has length" GeometricSolvers.apply_preconditioner!(
         z_g, pc_g, ones(Float64, n_g - 1))
 
-    # 3. 16x16 dissipative SNOMHDPotential: preconditioned FGMRES strictly reduces JVP calls
+    # 3. 16x16 dissipative ToroidalMHDPotential: preconditioned FGMRES strictly reduces JVP calls
     #    vs unpreconditioned GMRES and matches UMFPACKFactorization in Float64 and Float32.
     mR64, mZ64 = _make_diss_meshes(Float64, 16, 16; graded = false)
-    m64 = SNOMHDPotential(mR64, mZ64, 1; dissipation = SNODissipation(2e-4, 5e-4, 2e-4))
-    u0_64 = blob_sno_mhd(m64; phi0 = 0.01)
+    m64 = ToroidalMHDPotential(mR64, mZ64, 1; dissipation = ToroidalMHDDissipation(2e-4, 5e-4, 2e-4))
+    u0_64 = blob_toroidal_mhd(m64; phi0 = 0.01)
     dt64 = 0.005
 
-    pc64 = SNOMHDPreconditioner(m64)
+    pc64 = ToroidalMHDPreconditioner(m64)
     ls_pc64 = GMRES(; maxiter = 300, restart = 60, flexible = true,
         forcing = EisenstatWalkerChoice2(), preconditioner = pc64)
     ls_un64 = GMRES(; maxiter = 300, restart = 60, flexible = true,
@@ -888,10 +889,10 @@ end
 
     # Float32 16x16 FGMRES vs unpreconditioned GMRES and Float64 UMFPACK reference
     mR32, mZ32 = _make_diss_meshes(Float32, 16, 16; graded = false)
-    m32 = SNOMHDPotential(mR32, mZ32, 1; dissipation = SNODissipation(2.0f-4, 5.0f-4, 2.0f-4))
-    u0_32 = blob_sno_mhd(m32; phi0 = 0.01f0)
+    m32 = ToroidalMHDPotential(mR32, mZ32, 1; dissipation = ToroidalMHDDissipation(2.0f-4, 5.0f-4, 2.0f-4))
+    u0_32 = blob_toroidal_mhd(m32; phi0 = 0.01f0)
     dt32 = 0.005f0
-    pc32 = SNOMHDPreconditioner(m32)
+    pc32 = ToroidalMHDPreconditioner(m32)
     ls_pc32 = GMRES(; maxiter = 300, restart = 60, flexible = true,
         forcing = EisenstatWalkerChoice2(), preconditioner = pc32)
     ls_un32 = GMRES(; maxiter = 300, restart = 60, flexible = true,
@@ -915,18 +916,18 @@ end
     @test norm(c_pc32.u .- c_lu32.u) <= 1.0f-5 * max(norm(c_lu32.u), 1.0f0)
 end
 
-@testset "multi_blob_sno_mhd determinism, validation, positivity, and dissipative evolution" begin
+@testset "multi_blob_toroidal_mhd determinism, validation, positivity, and dissipative evolution" begin
     for T in (Float64, Float32)
         mR, mZ = _make_diss_meshes(T, 16, 16; graded = false)
-        m_ideal = SNOMHDPotential(mR, mZ, 2)
-        m_diss = SNOMHDPotential(mR, mZ, 2;
-            dissipation = SNODissipation(convert(T, 2e-4), convert(T, 5e-4), convert(T, 2e-4)))
+        m_ideal = ToroidalMHDPotential(mR, mZ, 2)
+        m_diss = ToroidalMHDPotential(mR, mZ, 2;
+            dissipation = ToroidalMHDDissipation(convert(T, 2e-4), convert(T, 5e-4), convert(T, 2e-4)))
 
         # Determinism in seed and difference across seeds / n_blobs
-        u1 = multi_blob_sno_mhd(m_ideal; n_blobs = 3, seed = 42)
-        u2 = multi_blob_sno_mhd(m_ideal; n_blobs = 3, seed = 42)
-        u3 = multi_blob_sno_mhd(m_ideal; n_blobs = 3, seed = 99)
-        u4 = multi_blob_sno_mhd(m_ideal; n_blobs = 5, seed = 42)
+        u1 = multi_blob_toroidal_mhd(m_ideal; n_blobs = 3, seed = 42)
+        u2 = multi_blob_toroidal_mhd(m_ideal; n_blobs = 3, seed = 42)
+        u3 = multi_blob_toroidal_mhd(m_ideal; n_blobs = 3, seed = 99)
+        u4 = multi_blob_toroidal_mhd(m_ideal; n_blobs = 5, seed = 42)
         @test eltype(u1) === T
         @test u1 == u2
         @test u1 != u3
@@ -939,7 +940,7 @@ end
         @test verify_structure(m_ideal, u1).passed
 
         # Dissipative model with phi0 != 0: wall pinning + positivity + interchange evolution
-        u_d = multi_blob_sno_mhd(m_diss; n_blobs = 3, seed = 42, phi0 = convert(T, 0.01))
+        u_d = multi_blob_toroidal_mhd(m_diss; n_blobs = 3, seed = 42, phi0 = convert(T, 0.01))
         lay = layout(m_diss)
         @test _boundary_max_err(field_view(u_d, lay, :m), field_space(m_diss)[:m].lift) ==
               zero(T)
@@ -950,7 +951,7 @@ end
         @test iv_d0.min_temperature > zero(T)
         @test verify_structure(m_diss, u_d).passed
 
-        pc = SNOMHDPreconditioner(m_diss)
+        pc = ToroidalMHDPreconditioner(m_diss)
         ls = GMRES(; maxiter = 100, restart = 50, flexible = true,
             forcing = EisenstatWalkerChoice2(), preconditioner = pc)
         f_tol = T === Float64 ? 1e-11 : 5.0f-6
@@ -971,8 +972,8 @@ end
         # Custom domain scaling (verifies blobs actually land inside [4, 6] x [-2, 2])
         mR_sc = UniformMesh(16, convert(T, 4.0) .. convert(T, 6.0))
         mZ_sc = UniformMesh(16, convert(T, -2.0) .. convert(T, 2.0))
-        m_sc = SNOMHDPotential(mR_sc, mZ_sc, 2)
-        u_sc = multi_blob_sno_mhd(m_sc; n_blobs = 2, seed = 7)
+        m_sc = ToroidalMHDPotential(mR_sc, mZ_sc, 2)
+        u_sc = multi_blob_toroidal_mhd(m_sc; n_blobs = 2, seed = 7)
         iv_sc = invariants(m_sc, u_sc)
         @test iv_sc.min_density > zero(T)
         @test iv_sc.min_temperature > zero(T)
@@ -985,16 +986,16 @@ end
         # Unclamped width sampling on 16x16 spans w_k < 0.09 across seeds
         sampled_ws = T[]
         for sd in 1:10
-            sb = Magnetohydrodynamics._sample_sno_multi_blobs(m_ideal, 3, sd)
+            sb = Magnetohydrodynamics._sample_toroidal_multi_blobs(m_ideal, 3, sd)
             for b in sb
                 push!(sampled_ws, b[3])
             end
         end
         @test any(w -> w < convert(T, 0.09), sampled_ws)
         @test all(w -> convert(T, 0.02) <= w <= convert(T, 0.10), sampled_ws)
-        sb42 = Magnetohydrodynamics._sample_sno_multi_blobs(m_ideal, 3, 42)
-        @test multi_blob_sno_mhd(m_ideal; n_blobs = 3, seed = 42) ==
-              multi_blob_sno_mhd(m_ideal; blobs = sb42)
+        sb42 = Magnetohydrodynamics._sample_toroidal_multi_blobs(m_ideal, 3, 42)
+        @test multi_blob_toroidal_mhd(m_ideal; n_blobs = 3, seed = 42) ==
+              multi_blob_toroidal_mhd(m_ideal; blobs = sb42)
 
         # Coarse, anisotropic, graded, and high-degree meshes preserve strict positivity
         for (nr, nz, Rdom, Zdom, p, nb, sd) in (
@@ -1019,10 +1020,10 @@ end
             convert(T, -0.5) .. convert(T, 0.5),
             4, 1, 3)
         )
-            m_pos = SNOMHDPotential(UniformMesh(nr, Rdom), UniformMesh(nz, Zdom), p;
-                dissipation = SNODissipation(
+            m_pos = ToroidalMHDPotential(UniformMesh(nr, Rdom), UniformMesh(nz, Zdom), p;
+                dissipation = ToroidalMHDDissipation(
                     convert(T, 2e-4), convert(T, 5e-4), convert(T, 2e-4)))
-            u_pos = multi_blob_sno_mhd(m_pos; n_blobs = nb, seed = sd)
+            u_pos = multi_blob_toroidal_mhd(m_pos; n_blobs = nb, seed = sd)
             iv_pos = invariants(m_pos, u_pos)
             @test iv_pos.min_density > zero(T)
             @test iv_pos.min_temperature > zero(T)
@@ -1031,17 +1032,17 @@ end
         # Sharp JOREK/BOUT++ blob (w = 0.02, AT = 72) stays positive on 16x16 p = 2
         sharp = ((convert(T, 9.85), zero(T), convert(T, 0.02),
             convert(T, 2.0), convert(T, 72.0)),)
-        u_sharp = multi_blob_sno_mhd(m_diss; blobs = sharp)
+        u_sharp = multi_blob_toroidal_mhd(m_diss; blobs = sharp)
         iv_sharp = invariants(m_diss, u_sharp)
         @test iv_sharp.min_density > zero(T)
         @test iv_sharp.min_temperature > zero(T)
         @test iv_sharp.excess_mass > zero(T)
 
         # Zero-excess explicit blob reproduces exact consistent L2 FieldSpace.lift
-        m_zero_ex = SNOMHDPotential(
+        m_zero_ex = ToroidalMHDPotential(
             UniformMesh(6, convert(T, 9.5) .. convert(T, 10.5)),
             UniformMesh(6, convert(T, -0.5) .. convert(T, 0.5)), 2)
-        u_zero_ex = multi_blob_sno_mhd(
+        u_zero_ex = multi_blob_toroidal_mhd(
             m_zero_ex; blobs = ((convert(T, 9.85), zero(T), convert(T, 0.1),
                 zero(T), zero(T)),))
         @test field_view(u_zero_ex, layout(m_zero_ex), :m) ==
@@ -1050,10 +1051,10 @@ end
               field_space(m_zero_ex)[:sigma].lift
 
         # Negative-excess explicit blob with n, T > 0 falls back to total lumped-mass positivity
-        m_neg_ex = SNOMHDPotential(
+        m_neg_ex = ToroidalMHDPotential(
             UniformMesh(6, convert(T, 0.05) .. convert(T, 0.5)),
             UniformMesh(6, convert(T, -0.5) .. convert(T, 0.5)), 1)
-        u_neg_ex = multi_blob_sno_mhd(
+        u_neg_ex = multi_blob_toroidal_mhd(
             m_neg_ex;
             blobs = ((convert(T, 0.1), zero(T), convert(T, 0.2),
                 convert(T, -0.0999999), convert(T, -0.999999)),))
@@ -1064,9 +1065,9 @@ end
         # Explicit blobs override preserves positivity, total mass, and structure
         custom = ((
             convert(T, 9.85), zero(T), convert(T, 0.12), convert(T, 1.5), convert(T, 15.0)),)
-        u_cust = multi_blob_sno_mhd(m_ideal; blobs = custom)
+        u_cust = multi_blob_toroidal_mhd(m_ideal; blobs = custom)
         iv_cust = invariants(m_ideal, u_cust)
-        iv_blob = invariants(m_ideal, blob_sno_mhd(m_ideal; blobs = custom))
+        iv_blob = invariants(m_ideal, blob_toroidal_mhd(m_ideal; blobs = custom))
         @test iv_cust.min_density > zero(T)
         @test iv_cust.min_temperature > zero(T)
         @test iv_cust.excess_mass > zero(T)
@@ -1075,36 +1076,36 @@ end
 
         # Parameter guards
         for bad_n in (0, -1, 11, true, false, 2.5)
-            @test_throws r"^ArgumentError: multi_blob_sno_mhd: n_blobs must be an Integer in 1:10" multi_blob_sno_mhd(
+            @test_throws r"^ArgumentError: multi_blob_toroidal_mhd: n_blobs must be an Integer in 1:10" multi_blob_toroidal_mhd(
                 m_ideal; n_blobs = bad_n)
         end
         for bad_seed in (-1, true, false, 1.5)
-            @test_throws r"^ArgumentError: multi_blob_sno_mhd: seed must be a non-negative Integer" multi_blob_sno_mhd(
+            @test_throws r"^ArgumentError: multi_blob_toroidal_mhd: seed must be a non-negative Integer" multi_blob_toroidal_mhd(
                 m_ideal; seed = bad_seed)
         end
         for bad_phi0 in (T(NaN), T(Inf), true)
-            @test_throws r"^ArgumentError: multi_blob_sno_mhd: phi0 must be a finite Real" multi_blob_sno_mhd(
+            @test_throws r"^ArgumentError: multi_blob_toroidal_mhd: phi0 must be a finite Real" multi_blob_toroidal_mhd(
                 m_ideal; phi0 = bad_phi0)
         end
-        @test_throws r"^ArgumentError: multi_blob_sno_mhd: blobs must contain at least one blob" multi_blob_sno_mhd(
+        @test_throws r"^ArgumentError: multi_blob_toroidal_mhd: blobs must contain at least one blob" multi_blob_toroidal_mhd(
             m_ideal; blobs = ())
-        @test_throws r"^ArgumentError: multi_blob_sno_mhd: each blob must be a 5-tuple" multi_blob_sno_mhd(
+        @test_throws r"^ArgumentError: multi_blob_toroidal_mhd: each blob must be a 5-tuple" multi_blob_toroidal_mhd(
             m_ideal; blobs = ((convert(T, 9.8), zero(T), convert(T, 0.1)),))
 
         # Domain positivity guards (negative and exact-zero density and temperature) and overflow guard
-        @test_throws r"^ArgumentError: multi_blob_sno_mhd: density n\(R, Z\) must be strictly positive" multi_blob_sno_mhd(
+        @test_throws r"^ArgumentError: multi_blob_toroidal_mhd: density n\(R, Z\) must be strictly positive" multi_blob_toroidal_mhd(
             m_ideal;
             blobs = ((
                 convert(T, 9.85), zero(T), convert(T, 0.2), convert(T, -1.0), one(T)),))
-        @test_throws r"^ArgumentError: multi_blob_sno_mhd: density n\(R, Z\) must be strictly positive" multi_blob_sno_mhd(
+        @test_throws r"^ArgumentError: multi_blob_toroidal_mhd: density n\(R, Z\) must be strictly positive" multi_blob_toroidal_mhd(
             m_ideal;
             blobs = ((
                 m_ideal.R_q[1], m_ideal.Z_q[1], convert(T, 0.2), -m_ideal.n_bg, zero(T)),))
-        @test_throws r"^ArgumentError: multi_blob_sno_mhd: temperature T\(R, Z\) must be strictly positive" multi_blob_sno_mhd(
+        @test_throws r"^ArgumentError: multi_blob_toroidal_mhd: temperature T\(R, Z\) must be strictly positive" multi_blob_toroidal_mhd(
             m_ideal;
             blobs = ((
                 convert(T, 9.85), zero(T), convert(T, 0.2), zero(T), convert(T, -5.0)),))
-        @test_throws r"^ArgumentError: multi_blob_sno_mhd: temperature T\(R, Z\) must be strictly positive" multi_blob_sno_mhd(
+        @test_throws r"^ArgumentError: multi_blob_toroidal_mhd: temperature T\(R, Z\) must be strictly positive" multi_blob_toroidal_mhd(
             m_ideal;
             blobs = ((
                 m_ideal.R_q[1], m_ideal.Z_q[1], convert(T, 0.2), zero(T), -m_ideal.T_bg),))
@@ -1112,23 +1113,24 @@ end
             convert(T, 9.85), zero(T), convert(T, 0.5),
             floatmax(T) / convert(T, 10), one(T)),)
         if T === Float64
-            @test_throws r"^ArgumentError: multi_blob_sno_mhd: blob state overflows Float64" multi_blob_sno_mhd(
+            @test_throws r"^ArgumentError: multi_blob_toroidal_mhd: blob state overflows Float64" multi_blob_toroidal_mhd(
                 m_ideal; blobs = ovf_blobs)
         else
-            @test_throws r"^ArgumentError: multi_blob_sno_mhd: blob state overflows Float32" multi_blob_sno_mhd(
+            @test_throws r"^ArgumentError: multi_blob_toroidal_mhd: blob state overflows Float32" multi_blob_toroidal_mhd(
                 m_ideal; blobs = ovf_blobs)
         end
     end
 end
 
-@testset "scripts/verify_sno_mhd.jl argument parsing and smoke run" begin
-    script_path = normpath(joinpath(@__DIR__, "..", "..", "scripts", "verify_sno_mhd.jl"))
+@testset "scripts/verify_toroidal_mhd.jl argument parsing and smoke run" begin
+    script_path = normpath(joinpath(
+        @__DIR__, "..", "..", "scripts", "verify_toroidal_mhd.jl"))
     @test isfile(script_path)
 
-    mod = Module(:_VerifySNOScriptTest)
+    mod = Module(:_VerifyToroidalScriptTest)
     Base.include(mod, script_path)
 
-    opts_def = mod.parse_sno_args(String[])
+    opts_def = mod.parse_toroidal_args(String[])
     @test endswith(opts_def.runs_dir, "runs")
     @test endswith(opts_def.results_dir, "results")
     @test opts_def.dt == 0.005
@@ -1136,7 +1138,7 @@ end
     mktempdir() do tmp
         rdir = joinpath(tmp, "runs_out")
         resdir = joinpath(tmp, "results_out")
-        opts1 = mod.parse_sno_args(["--runs-dir", rdir, "--results-dir=$resdir",
+        opts1 = mod.parse_toroidal_args(["--runs-dir", rdir, "--results-dir=$resdir",
             "--nr", "8", "--nz=8", "--degree", "2", "--nt", "2", "--dt=0.01"])
         @test opts1.runs_dir == rdir
         @test opts1.results_dir == resdir
@@ -1144,36 +1146,37 @@ end
         @test opts1.dt == 0.01
 
         # Reject invalid flags and missing/empty/out-of-range values
-        @test_throws r"^ArgumentError: verify_sno_mhd: unknown argument" mod.parse_sno_args(["--bogus"])
-        @test_throws r"^ArgumentError: verify_sno_mhd: unknown argument" mod.parse_sno_args(["--bogus=1"])
-        @test_throws r"^ArgumentError: verify_sno_mhd: missing value for --runs-dir" mod.parse_sno_args(["--runs-dir"])
-        @test_throws r"^ArgumentError: verify_sno_mhd: empty value for --results-dir" mod.parse_sno_args(["--results-dir="])
-        @test_throws r"^ArgumentError: verify_sno_mhd: nr must be >= 6" mod.parse_sno_args([
+        @test_throws r"^ArgumentError: verify_toroidal_mhd: unknown argument" mod.parse_toroidal_args(["--bogus"])
+        @test_throws r"^ArgumentError: verify_toroidal_mhd: unknown argument" mod.parse_toroidal_args(["--bogus=1"])
+        @test_throws r"^ArgumentError: verify_toroidal_mhd: missing value for --runs-dir" mod.parse_toroidal_args(["--runs-dir"])
+        @test_throws r"^ArgumentError: verify_toroidal_mhd: empty value for --results-dir" mod.parse_toroidal_args(["--results-dir="])
+        @test_throws r"^ArgumentError: verify_toroidal_mhd: nr must be >= 6" mod.parse_toroidal_args([
             "--nr", "2"])
-        @test_throws r"^ArgumentError: verify_sno_mhd: nt must be >= 1" mod.parse_sno_args([
+        @test_throws r"^ArgumentError: verify_toroidal_mhd: nt must be >= 1" mod.parse_toroidal_args([
             "--nt", "0"])
-        @test_throws r"^ArgumentError: verify_sno_mhd: dt must be finite and > 0" mod.parse_sno_args([
+        @test_throws r"^ArgumentError: verify_toroidal_mhd: dt must be finite and > 0" mod.parse_toroidal_args([
             "--dt", "-0.1"])
 
         # Fast smoke execution on both coarse 6x6 and default 16x16 grids
         rdir6 = joinpath(tmp, "runs_out6")
         resdir6 = joinpath(tmp, "results_out6")
-        smoke_opts6 = mod.parse_sno_args(["--runs-dir", rdir6, "--results-dir", resdir6,
+        smoke_opts6 = mod.parse_toroidal_args([
+            "--runs-dir", rdir6, "--results-dir", resdir6,
             "--nr", "6", "--nz", "6", "--degree", "2", "--nt", "2", "--dt", "0.005"])
-        summary6 = mod.run_sno_verification(smoke_opts6)
+        summary6 = mod.run_toroidal_verification(smoke_opts6)
         @test summary6.dissipative_min_density > 0.0
         @test summary6.dissipative_min_temperature > 0.0
 
-        smoke_opts = mod.parse_sno_args(["--runs-dir", rdir, "--results-dir", resdir,
+        smoke_opts = mod.parse_toroidal_args(["--runs-dir", rdir, "--results-dir", resdir,
             "--nr", "16", "--nz", "16", "--degree", "2", "--nt", "2", "--dt", "0.005"])
-        summary = mod.run_sno_verification(smoke_opts)
+        summary = mod.run_toroidal_verification(smoke_opts)
         @test summary.ideal_energy_drift < 1e-11
         @test summary.clebsch_equiv_ok
         @test summary.dissipative_min_density > 0.0
         @test summary.dissipative_min_temperature > 0.0
-        @test isfile(joinpath(rdir, "sno_mhd_verification.csv"))
-        @test isfile(joinpath(rdir, "sno_mhd_verification.h5"))
-        @test isfile(joinpath(resdir, "sno_mhd_summary.png"))
-        @test isfile(joinpath(resdir, "sno_mhd_report.md"))
+        @test isfile(joinpath(rdir, "toroidal_mhd_verification.csv"))
+        @test isfile(joinpath(rdir, "toroidal_mhd_verification.h5"))
+        @test isfile(joinpath(resdir, "toroidal_mhd_summary.png"))
+        @test isfile(joinpath(resdir, "toroidal_mhd_report.md"))
     end
 end
