@@ -13,6 +13,9 @@ DoubleBracketDissipation
 ToroidalMHDDissipation
 AbstractMetriplecticDissipation
 CompositeDissipation
+JorekViscosity
+NewtonianViscosity
+OnsagerDiffusion
 ```
 
 ## Spatial Field Models

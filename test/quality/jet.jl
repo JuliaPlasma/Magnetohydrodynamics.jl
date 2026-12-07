@@ -682,3 +682,83 @@ end
         end
     end
 end
+
+@testset "JET report_opt on dissipative MetriplecticMHDPotential and viscous MetriplecticMHDPreconditioner hot paths" begin
+    for T in (Float64, Float32)
+        for graded in (false, true)
+            mR = graded ? GradedMesh(6, convert(T, 9.5) .. convert(T, 10.5)) :
+                 UniformMesh(6, convert(T, 9.5) .. convert(T, 10.5))
+            mZ = graded ? GradedMesh(5, convert(T, -0.5) .. convert(T, 0.5)) :
+                 UniformMesh(5, convert(T, -0.5) .. convert(T, 0.5))
+            dt = convert(T, 0.05)
+
+            diss = CompositeDissipation(
+                JorekViscosity(convert(T, 0.01); order = 1),
+                NewtonianViscosity(convert(T, 0.01), convert(T, 0.005)),
+                OnsagerDiffusion(
+                    convert(T, 0.02), convert(T, 0.01);
+                    coupling = :type_b, cross_coupling = :fickian))
+            m = MetriplecticMHDPotential(mR, mZ, 2; dissipation = diss)
+            pc = MetriplecticMHDPreconditioner(m)
+            n = state_length(m)
+            u = zeros(T, n)
+            u2 = zeros(T, n)
+            v = zeros(T, n)
+            out = zeros(T, n)
+            V = zeros(T, n, 2)
+            v_sub = @view V[:, 2]
+
+            r_mass = JET.report_opt(
+                mass_apply!, (typeof(out), typeof(m), typeof(u));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_mass))
+
+            r_res = JET.report_opt(
+                residual!, (typeof(out), typeof(m), typeof(u));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_res))
+
+            r_jvp = JET.report_opt(
+                jvp!, (typeof(out), typeof(m), typeof(u), typeof(v));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_jvp))
+
+            r_dgr = JET.report_opt(
+                Magnetohydrodynamics.dg_residual!,
+                (typeof(out), typeof(m), typeof(u), typeof(u2), T);
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_dgr))
+
+            r_dgj = JET.report_opt(
+                Magnetohydrodynamics.dg_jvp!,
+                (typeof(out), typeof(m), typeof(u), typeof(u2), typeof(v), T);
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_dgj))
+
+            r_app_vec = JET.report_opt(
+                GeometricSolvers.apply_preconditioner!,
+                (typeof(out), typeof(pc), typeof(v));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_app_vec))
+
+            r_app_sub = JET.report_opt(
+                GeometricSolvers.apply_preconditioner!,
+                (typeof(out), typeof(pc), typeof(v_sub));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_app_sub))
+
+            r_ref3 = JET.report_opt(
+                GeometricSolvers.refresh!,
+                (typeof(pc), typeof(u), T);
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_ref3))
+
+            cache = init_integrator(m, DiscreteGradient(), u, dt)
+            r_ref5 = JET.report_opt(
+                GeometricSolvers.refresh!,
+                (typeof(pc), Nothing, typeof(u), typeof(v), typeof(cache.params));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_ref5))
+        end
+    end
+end
