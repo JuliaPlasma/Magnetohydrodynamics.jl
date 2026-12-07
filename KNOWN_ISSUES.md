@@ -452,7 +452,7 @@
 
 ### K44 · `_verify_metriplectic_jvp` exceeds `128 * eps(Float64)` on minimal `1×1` `p = 2` meshes due to finite-difference cancellation floor
 
-- **location:** `src/models/metriplectic_mhd.jl:2257-2354`
+- **location:** `src/models/metriplectic_mhd.jl:2262-2359`
 - **evidence:** On a minimal `1×1` `p = 2` mesh (`UniformMesh(1, 9.5 .. 10.5) × UniformMesh(1, -0.5 .. 0.5)`,
   20 DOFs, `blob_metriplectic_mhd(mod; phi0 = 0.01)`), `jvp!` agrees with `ForwardDiff` to
   `8.12e-16`, but large cancellation between the pressure-gradient bracket terms gives a
@@ -461,3 +461,28 @@
   `Float64` (`Float32` passes with `jvp_error = 2.00f-6`).
 - **kind:** found late
 - **found:** 2026-12-07 (`MetriplecticMHDPotential` `verify_structure` clause)
+
+### K45 · `logmean` nested second-order `ForwardDiff` returns `NaN` in `_logmean_borchardt` at `floatmin(T)` and wide subnormal-to-`floatmax` ratios give `da = Inf`
+
+- **location:** `src/models/thermodynamics.jl:233-261`
+- **evidence:** Evaluating nested second-order `ForwardDiff` (`ForwardDiff.derivative(x -> ForwardDiff.derivative(y -> logmean(x, y), x), floatmin(T))`
+  and `ForwardDiff.hessian(v -> logmean(v[1], v[2]), T[floatmin(T), floatmin(T)])`) through
+  `_logmean_borchardt` returns `NaN` in `Float64` and `NaN32` in `Float32`; in addition,
+  `_logmean_with_partials(nextfloat(zero(T)), floatmax(T) / convert(T, 2))` returns
+  `da = Inf` (`Float64`) and `Inf32` (`Float32`) while `db` stays finite (`6.88e-4` and
+  `5.20f-3`).
+- **kind:** found late
+- **found:** 2026-12-07 (`logmean` accuracy and derivatives clause)
+
+### K46 · `DiscreteGradient()` on a coarse `5×5` mesh with the default sharp `w = 0.08` blob hits `NONFINITE` or `MAXITERS` at higher spline degrees
+
+- **location:** `src/models/metriplectic_mhd.jl:1700-1934`
+- **evidence:** Integrating `blob_metriplectic_mhd(mod; phi0 = convert(T, 0.03))` (default sharp
+  width `w = 0.08`) on a coarse `5×5` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`, `dt = 0.01`,
+  `f_abstol = 1e-13` / `2f-6`) with `DiscreteGradient()` and `MetriplecticMHDPreconditioner`
+  behaves identically under both `wall_bc = :isolated` and `wall_bc = :dirichlet`: `Float64`
+  `p = 3` returns `NONFINITE` at step `8`, `Float64` `p = 4` returns `MAXITERS` at step `1`,
+  and `Float32` `p in 2:4` returns `MAXITERS` at step `1`, whereas smooth blobs (`w = 0.18`)
+  or finer meshes (`12×12`) converge across all `p in 1:4`.
+- **kind:** found late
+- **found:** 2026-12-07 (`DiscreteGradient` conservation clause)

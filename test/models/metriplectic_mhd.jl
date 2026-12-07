@@ -374,67 +374,217 @@ end
                       tol8 * max(abs(ad_s2_T), abs(Tb / m2), one(T))
             end
 
-            # Extreme-scale density inputs (tiny, subnormal, and large) stay finite and accurate
-            extreme_cases = if T === Float64
+            # Extreme-scale density inputs (1e±8 non-power-of-2, gamma=3 under/overflow pairs,
+            # floatmax, floatmin, and subnormal nextfloat(0)) stay finite and accurate vs BigFloat
+            extreme_quads = if T === Float64
                 (
-                    (1e-105, 0.0, 1e-105, 0.0),
-                    (1e-160, 1e-160, 1.1e-160, 1.2e-160),
-                    (1e-165, 0.0, 1e-165, 0.0),
-                    (1e-165, 1e-165, 1e-165, 1e-165),
-                    (1e-170, 0.0, 1e-170, 0.0),
-                    (floatmin(Float64), 0.0, floatmin(Float64), 0.0),
-                    (1e155, 1e155, 2e155, 3e155)
+                    (1.3e-8, 0.4e-8, 1.7e-8, 0.6e-8, 0.042, gamma),
+                    (1.3e8, 0.4e8, 1.7e8, 0.6e8, 0.042, gamma),
+                    (1e-105, 0.0, 1e-105, 0.0, 1.0, gamma),
+                    (1e-160, 1e-160, 1.1e-160, 1.2e-160, 1.0, gamma),
+                    (1e-165, 0.0, 1e-165, 0.0, 1.0, gamma),
+                    (1e-165, 1e-165, 1e-165, 1e-165, 1.0, gamma),
+                    (1e-170, 0.0, 1e-170, 0.0, 1.0, gamma),
+                    (1.3e-165, 0.0, 1.3e-165, 0.0, 1.7e200, 3.0),
+                    (1.3e165, 0.0, 1.3e165, 0.0, 1.7e-200, 3.0),
+                    (0.7 * floatmax(Float64), 0.0, 0.7 * floatmax(Float64),
+                        0.0, 1.3e-150, gamma),
+                    (1.3 * floatmin(Float64), 0.0,
+                        1.3 * floatmin(Float64), 0.0, 1.0, gamma),
+                    (floatmin(Float64), 0.0, floatmin(Float64), 0.0, 1.0, gamma),
+                    (nextfloat(0.0), 0.0, nextfloat(0.0), 0.0, 1.0, gamma),
+                    (nextfloat(0.0), 3.0 * nextfloat(0.0), 2.0 * nextfloat(0.0),
+                        5.0 * nextfloat(0.0), 1.0, gamma),
+                    (nextfloat(0.0), 0.0, nextfloat(0.0), 0.0,
+                        0.3 * floatmax(Float64), gamma),
+                    (nextfloat(0.0), 3.0 * nextfloat(0.0), 2.0 * nextfloat(0.0),
+                        5.0 * nextfloat(0.0), 0.3 * floatmax(Float64), gamma),
+                    (1e155, 1e155, 2e155, 3e155, 1.0, gamma)
                 )
             else
                 (
-                    (1.0f-14, 0.0f0, 1.0f-14, 0.0f0),
-                    (1.0f-20, 0.0f0, 1.0f-20, 0.0f0),
-                    (1.0f-23, 0.0f0, 1.0f-23, 0.0f0),
-                    (1.0f-23, 1.0f-23, 1.0f-23, 1.0f-23),
-                    (1.0f-30, 0.0f0, 1.0f-30, 0.0f0),
-                    (floatmin(Float32), 0.0f0, floatmin(Float32), 0.0f0),
-                    (1.0f20, 1.0f20, 2.0f20, 3.0f20)
+                    (1.3f-8, 0.4f-8, 1.7f-8, 0.6f-8, 0.042f0, gamma),
+                    (1.3f8, 0.4f8, 1.7f8, 0.6f8, 0.042f0, gamma),
+                    (1.0f-14, 0.0f0, 1.0f-14, 0.0f0, 1.0f0, gamma),
+                    (1.0f-20, 0.0f0, 1.0f-20, 0.0f0, 1.0f0, gamma),
+                    (1.0f-23, 0.0f0, 1.0f-23, 0.0f0, 1.0f0, gamma),
+                    (1.0f-23, 1.0f-23, 1.0f-23, 1.0f-23, 1.0f0, gamma),
+                    (1.0f-30, 0.0f0, 1.0f-30, 0.0f0, 1.0f0, gamma),
+                    (1.3f-24, 0.0f0, 1.3f-24, 0.0f0, 1.7f28, 3.0f0),
+                    (1.3f24, 0.0f0, 1.3f24, 0.0f0, 1.7f-28, 3.0f0),
+                    (0.7f0 * floatmax(Float32), 0.0f0, 0.7f0 * floatmax(Float32),
+                        0.0f0, 1.3f-20, gamma),
+                    (1.3f0 * floatmin(Float32), 0.0f0, 1.3f0 * floatmin(Float32),
+                        0.0f0, 1.0f0, gamma),
+                    (floatmin(Float32), 0.0f0, floatmin(Float32), 0.0f0, 1.0f0, gamma),
+                    (nextfloat(0.0f0), 0.0f0, nextfloat(0.0f0), 0.0f0, 1.0f0, gamma),
+                    (nextfloat(0.0f0), 3.0f0 * nextfloat(0.0f0),
+                        2.0f0 * nextfloat(0.0f0),
+                        5.0f0 * nextfloat(0.0f0), 1.0f0, gamma),
+                    (nextfloat(0.0f0), 0.0f0, nextfloat(0.0f0), 0.0f0,
+                        0.3f0 * floatmax(Float32), gamma),
+                    (nextfloat(0.0f0), 3.0f0 * nextfloat(0.0f0),
+                        2.0f0 * nextfloat(0.0f0),
+                        5.0f0 * nextfloat(0.0f0), 0.3f0 * floatmax(Float32), gamma),
+                    (1.0f20, 1.0f20, 2.0f20, 3.0f20, 1.0f0, gamma)
                 )
             end
-            for (m1e, st1e, m2e, st2e) in extreme_cases
-                hm_e, Tb_e = dg_internal_energy(m1e, st1e, m2e, st2e, one(T), gamma)
+            for (m1e, st1e, m2e, st2e, Ve, ge) in extreme_quads
+                hm_e, Tb_e = dg_internal_energy(m1e, st1e, m2e, st2e, Ve, ge)
                 hm_ep, Tb_ep,
                 dhm_dm2_e,
                 dhm_ds2_e,
                 dT_dm2_e, dT_ds2_e = Magnetohydrodynamics._dg_internal_energy_with_partials(
-                    m1e, st1e, m2e, st2e, one(T), gamma)
+                    m1e, st1e, m2e, st2e, Ve, ge)
                 hm_b, Tb_b, dhm_dm2_b, dhm_ds2_b, dT_dm2_b, dT_ds2_b = setprecision(BigFloat, 256) do
                     Magnetohydrodynamics._dg_internal_energy_with_partials(
-                        big(m1e), big(st1e), big(m2e), big(st2e), big(one(T)), big(gamma))
+                        big(m1e), big(st1e), big(m2e), big(st2e), big(Ve), big(ge))
                 end
                 @test isfinite(hm_e) && isfinite(Tb_e) && Tb_e > zero(T)
                 @test isfinite(hm_ep) && isfinite(Tb_ep)
-                @test isfinite(dhm_dm2_e) && isfinite(dhm_ds2_e) &&
-                      isfinite(dT_dm2_e) && isfinite(dT_ds2_e)
                 @test abs(big(hm_e) - hm_b) <= big(tol32) * abs(hm_b)
                 @test abs(big(Tb_e) - Tb_b) <= big(tol32) * abs(Tb_b)
-                @test abs(big(dhm_dm2_e) - dhm_dm2_b) <=
-                      big(tol32) * max(abs(dhm_dm2_b), abs(hm_b / big(m2e)))
-                @test abs(big(dhm_ds2_e) - dhm_ds2_b) <=
-                      big(tol32) * max(abs(dhm_ds2_b), abs(Tb_b / big(m2e)))
-                @test abs(big(dT_dm2_e) - dT_dm2_b) <=
-                      big(tol32) * max(abs(dT_dm2_b), abs(Tb_b / big(m2e)))
-                @test abs(big(dT_ds2_e) - dT_ds2_b) <=
-                      big(tol32) * max(abs(dT_ds2_b), abs(Tb_b / big(m2e)))
-                ad_hm_m2 = ForwardDiff.derivative(
-                    x -> dg_internal_energy(m1e, st1e, x, st2e, one(T), gamma)[1], m2e)
-                @test isfinite(ad_hm_m2)
-                @test abs(big(ad_hm_m2) - dhm_dm2_b) <=
-                      big(tol32) * max(abs(dhm_dm2_b), abs(hm_b / big(m2e)))
+                for (got_d, ref_d, scl_d) in (
+                    (dhm_dm2_e, dhm_dm2_b, abs(hm_b / big(m2e))),
+                    (dhm_ds2_e, dhm_ds2_b, abs(Tb_b / big(m2e))),
+                    (dT_dm2_e, dT_dm2_b, abs(Tb_b / big(m2e))),
+                    (dT_ds2_e, dT_ds2_b, abs(Tb_b / big(m2e)))
+                )
+                    if abs(ref_d) < big(floatmax(T)) && abs(ref_d) > big(floatmin(T))
+                        @test isfinite(got_d)
+                        @test abs(big(got_d) - ref_d) <= big(tol32) * max(abs(ref_d), scl_d)
+                    elseif abs(ref_d) > big(floatmax(T))
+                        @test isinf(got_d)
+                    end
+                end
             end
 
-            # Subnormal positive density with zero stilde keeps analytic partials finite
-            m_sub = floatmin(T) / convert(T, 100)
-            hm_s, Tb_s, dhm_dm2_s, dhm_ds2_s,
-            dT_dm2_s, dT_ds2_s = Magnetohydrodynamics._dg_internal_energy_with_partials(
-                m_sub, zero(T), m_sub, zero(T), one(T), gamma)
-            @test all(isfinite, (hm_s, Tb_s, dhm_dm2_s, dhm_ds2_s, dT_dm2_s, dT_ds2_s))
-            @test Tb_s > zero(T)
+            # Extreme shift clamp (|k * ex| > 8192) returns signed 0 / Inf without InexactError
+            huge_g = T === Float64 ? 1.0e20 : 1.0f20
+            hm_huge_g, Tb_huge_g = dg_internal_energy(
+                nextfloat(zero(T)), zero(T), nextfloat(zero(T)), zero(T),
+                one(T), huge_g)
+            @test hm_huge_g === zero(T) && Tb_huge_g === zero(T)
+            hm_huge_m, Tb_huge_m = dg_internal_energy(
+                convert(T, 0.7) * floatmax(T), zero(T),
+                convert(T, 0.7) * floatmax(T), zero(T), one(T), huge_g)
+            @test isinf(hm_huge_m) && hm_huge_m > zero(T)
+            @test isinf(Tb_huge_m) && Tb_huge_m > zero(T)
+
+            # Subnormal m with large V in _dg_internal_energy_jvp_unchecked stays finite and accurate
+            nf = nextfloat(zero(T))
+            Vbig = convert(T, 0.3) * floatmax(T)
+            hm_j, Tb_j, dhm_j,
+            dT_j = Magnetohydrodynamics._dg_internal_energy_jvp_unchecked(
+                nf, zero(T), nf, zero(T), nf, zero(T), Vbig, gamma)
+            @test all(isfinite, (hm_j, Tb_j, dhm_j, dT_j))
+            _, _, dhm_dm2_nf_b, _, dT_dm2_nf_b, _ = setprecision(BigFloat, 256) do
+                Magnetohydrodynamics._dg_internal_energy_with_partials(
+                    big(nf), big(zero(T)), big(nf), big(zero(T)), big(Vbig), big(gamma))
+            end
+            @test abs(big(dhm_j) - dhm_dm2_nf_b * big(nf)) <=
+                  big(tol32) * abs(dhm_dm2_nf_b * big(nf))
+            @test abs(big(dT_j) - dT_dm2_nf_b * big(nf)) <=
+                  big(tol32) * abs(dT_dm2_nf_b * big(nf))
+
+            # ForwardDiff.derivative at near-floatmin and subnormal densities wrt m1, st1, m2, st2, V
+            ad_extreme_pts = if T === Float64
+                (
+                    (3.0e-308, 1.0e-306),
+                    (1.0e-308, 0.0),
+                    (1.0e-315, 0.0),
+                    (nextfloat(0.0), 0.0)
+                )
+            else
+                (
+                    (2.0f-38, 1.0f-36),
+                    (1.0f-42, 0.0f0),
+                    (floatmin(Float32) / 100.0f0, 0.0f0),
+                    (nextfloat(0.0f0), 0.0f0)
+                )
+            end
+            for (m1a, st1a) in ad_extreme_pts
+                for factor in (one(T), convert(T, 1.3))
+                    m2a = factor * m1a
+                    if factor != one(T) && m2a == m1a
+                        m2a = convert(T, 2) * m1a
+                    end
+                    st2a = factor * st1a
+                    Va = one(T)
+                    _, _, dhm_dm2_a, dhm_ds2_a,
+                    dT_dm2_a,
+                    dT_ds2_a = Magnetohydrodynamics._dg_internal_energy_with_partials(
+                        m1a, st1a, m2a, st2a, Va, gamma)
+                    _, _, dhm_dm1_a, dhm_ds1_a,
+                    dT_dm1_a,
+                    dT_ds1_a = Magnetohydrodynamics._dg_internal_energy_with_partials(
+                        m2a, st2a, m1a, st1a, Va, gamma)
+                    hm_V1_a, Tb_V1_a = dg_internal_energy(
+                        m1a, st1a, m2a, st2a, one(T), gamma)
+                    for (fd_val, an_val) in (
+                        (
+                        ForwardDiff.derivative(
+                            x -> dg_internal_energy(x, st1a, m2a, st2a, Va, gamma)[1], m1a),
+                        dhm_dm1_a),
+                        (
+                        ForwardDiff.derivative(
+                            x -> dg_internal_energy(x, st1a, m2a, st2a, Va, gamma)[2], m1a),
+                        dT_dm1_a),
+                        (
+                        ForwardDiff.derivative(
+                            y -> dg_internal_energy(m1a, y, m2a, st2a, Va, gamma)[1], st1a),
+                        dhm_ds1_a),
+                        (
+                        ForwardDiff.derivative(
+                            y -> dg_internal_energy(m1a, y, m2a, st2a, Va, gamma)[2], st1a),
+                        dT_ds1_a),
+                        (
+                        ForwardDiff.derivative(
+                            x -> dg_internal_energy(m1a, st1a, x, st2a, Va, gamma)[1], m2a),
+                        dhm_dm2_a),
+                        (
+                        ForwardDiff.derivative(
+                            x -> dg_internal_energy(m1a, st1a, x, st2a, Va, gamma)[2], m2a),
+                        dT_dm2_a),
+                        (
+                        ForwardDiff.derivative(
+                            y -> dg_internal_energy(m1a, st1a, m2a, y, Va, gamma)[1], st2a),
+                        dhm_ds2_a),
+                        (
+                        ForwardDiff.derivative(
+                            y -> dg_internal_energy(m1a, st1a, m2a, y, Va, gamma)[2], st2a),
+                        dT_ds2_a),
+                        (
+                        ForwardDiff.derivative(
+                            v -> dg_internal_energy(m1a, st1a, m2a, st2a, v, gamma)[1], Va),
+                        hm_V1_a),
+                        (
+                        ForwardDiff.derivative(
+                            v -> dg_internal_energy(m1a, st1a, m2a, st2a, v, gamma)[2], Va),
+                        Tb_V1_a)
+                    )
+                        @test isfinite(fd_val)
+                        @test abs(fd_val - an_val) <=
+                              tol8 * max(abs(an_val), floatmin(T))
+                    end
+                end
+            end
+
+            # Multi-partial gradient at (nextfloat(0), V = 0.3 * floatmax): no NaN from Inf * 0, finite d/dV
+            grad_hm = ForwardDiff.gradient(
+                z -> dg_internal_energy(z[1], z[2], z[3], z[4], z[5], gamma)[1],
+                T[nf, zero(T), nf, zero(T), Vbig])
+            grad_Tb = ForwardDiff.gradient(
+                z -> dg_internal_energy(z[1], z[2], z[3], z[4], z[5], gamma)[2],
+                T[nf, zero(T), nf, zero(T), Vbig])
+            @test !any(isnan, grad_hm) && isfinite(grad_hm[5])
+            @test !any(isnan, grad_Tb) && isfinite(grad_Tb[5])
+
+            # Higher-order AD at normal scales (k == 0) remains finite and nonzero
+            hess_hm = ForwardDiff.hessian(
+                z -> dg_internal_energy(z[1], z[2], z[3], z[4], V, gamma)[1],
+                T[convert(T, 10.0), convert(T, 3.0), convert(T, 12.0), convert(T, 4.0)])
+            @test all(isfinite, hess_hm) && !all(iszero, hess_hm)
 
             # Invalid inputs throw anchored ArgumentError
             @test_throws r"^ArgumentError: dg_internal_energy: m1 must be positive" dg_internal_energy(
@@ -448,6 +598,12 @@ end
             @test_throws r"^ArgumentError: dg_internal_energy: arguments must be non-Bool" dg_internal_energy(
                 true, zero(T), one(T), zero(T), V, gamma)
             @test all(isnan, dg_internal_energy(T(NaN), zero(T), one(T), zero(T), V, gamma))
+            @test all(isnan,
+                dg_internal_energy(
+                    ForwardDiff.Dual(T(NaN), one(T)), zero(T), one(T), zero(T), V, gamma))
+            @test all(isnan,
+                dg_internal_energy(
+                    ForwardDiff.Dual(nf, one(T)), T(NaN), nf, zero(T), V, gamma))
         end
     end
 
@@ -691,6 +847,7 @@ end
             v = similar(u)
             fill!(v, convert(T, 0.01))
             out = similar(u)
+            fill!(out, convert(T, 3.5))
             dt = convert(T, 0.05)
 
             # Length mismatch
@@ -763,8 +920,12 @@ end
                 model, u_real_i64)
             @test_throws r"^ArgumentError: invariants: u element type Real cannot be represented" invariants(
                 model, u_real_i64)
+            u_union_f = Union{Float64, Float32}[i == 1 ? 1.0 : Float32(u[i]) for i in 1:n]
+            @test_throws r"^ArgumentError: invariants: u element type Union" invariants(
+                model, u_union_f)
 
             # Invalid dt guards on dg_residual! and dg_jvp! (without mutating output)
+            fill!(out, convert(T, 3.5))
             out_snap = copy(out)
             for bad_dt in (zero(T), -one(T), T(NaN), T(Inf), true)
                 @test_throws r"^ArgumentError: dg_residual!: dt must be a finite positive Real" Magnetohydrodynamics.dg_residual!(
@@ -871,7 +1032,8 @@ end
                 @test isequal(u_bad_st, u_bad_st_snap)
             end
 
-            # Subnormal positive density m with zero stilde stays finite across residual!, jvp!, dg_residual!, dg_jvp!
+            # Subnormal positive density m with zero stilde stays finite across residual!, jvp!,
+            # dg_residual!, dg_jvp!, and ForwardDiff.derivative of dg_residual!
             u_sub_m = zeros(T, n)
             field_view(u_sub_m, layout(model), :m) .= floatmin(T) / convert(T, 100)
             v_sub_m = ones(T, n)
@@ -887,6 +1049,60 @@ end
             @test all(isfinite, out_j_sub)
             @test all(isfinite, out_dr_sub)
             @test all(isfinite, out_dj_sub)
+            out_dj_sub_ad = ForwardDiff.derivative(
+                t -> begin
+                    Ft = similar(u_sub_m, typeof(t))
+                    Magnetohydrodynamics.dg_residual!(
+                        Ft, model, u_sub_m, u_sub_m .+ t .* v_sub_m, dt)
+                    Ft
+                end,
+                zero(T))
+            @test all(isfinite, out_dj_sub_ad)
+            @test norm(out_dj_sub .- out_dj_sub_ad) <=
+                  convert(T, 8) * eps(T) * max(norm(out_dj_sub_ad), one(T))
+
+            # Large negative stilde where Tv underflows to zero keeps residual! and jvp! finite
+            for (m_neg, st_neg) in (
+                (one(T), T === Float64 ? -1.0e160 : -1.0f20),
+                (T === Float64 ? 1.0e-200 : 1.0f-25, T === Float64 ? -1.0e200 : -1.0f25)
+            )
+                u_neg_st = zeros(T, n)
+                field_view(u_neg_st, layout(model), :m) .= m_neg
+                field_view(u_neg_st, layout(model), :stilde) .= st_neg
+                r_neg_st = similar(u_neg_st)
+                jv_neg_st = similar(u_neg_st)
+                residual!(r_neg_st, model, u_neg_st)
+                jvp!(jv_neg_st, model, u_neg_st, v_sub_m)
+                @test all(isfinite, r_neg_st)
+                @test all(isfinite, jv_neg_st)
+            end
+
+            # Minimal 1x1 p = 2 mesh dg_residual! and dg_jvp! match ForwardDiff
+            mR1, mZ1 = _make_meshes(T, 1, 1)
+            mod1 = MetriplecticMHDPotential(mR1, mZ1, 2)
+            u1_m = blob_metriplectic_mhd(mod1; phi0 = convert(T, 0.01))
+            v1_m = fill(convert(T, 0.02), state_length(mod1))
+            F1_m = similar(u1_m)
+            dgj1_m = similar(u1_m)
+            Magnetohydrodynamics.dg_residual!(F1_m, mod1, u1_m, u1_m, dt)
+            Magnetohydrodynamics.dg_jvp!(dgj1_m, mod1, u1_m, u1_m, v1_m, dt)
+            dgj1_ad = ForwardDiff.derivative(
+                t -> begin
+                    Ft = similar(u1_m, typeof(t))
+                    Magnetohydrodynamics.dg_residual!(
+                        Ft, mod1, u1_m, u1_m .+ t .* v1_m, dt)
+                    Ft
+                end,
+                zero(T))
+            @test all(isfinite, F1_m) && all(isfinite, dgj1_m)
+            @test norm(dgj1_m .- dgj1_ad) <=
+                  convert(T, 8) * eps(T) * max(norm(dgj1_ad), one(T))
+
+            # Overflow-safe product-quotient helper _mt_mul_div
+            big_a = T === Float64 ? 1.0e200 : 1.0f25
+            @test isfinite(Magnetohydrodynamics._mt_mul_div(big_a, big_a, big_a))
+            @test abs(Magnetohydrodynamics._mt_mul_div(big_a, big_a, big_a) - big_a) <=
+                  convert(T, 8) * eps(T) * big_a
 
             if T === Float32
                 mod16 = MetriplecticMHDPotential(
@@ -990,8 +1206,8 @@ end
                         @test hasproperty(vs.invariant_errors, :t_parity)
                         @test vs.passed === true
 
-                        # verify_structure negative controls (at p == 2, uniform, isolated)
-                        if p == 2 && !graded && wall_bc === :isolated
+                        # verify_structure negative controls (at p == 2, uniform, both wall_bc modes)
+                        if p == 2 && !graded
                             # Broken elliptic constraint fails verify_structure
                             u_bad_ell = copy(u1)
                             field_view(u_bad_ell, layout(model), :phi) .+= convert(T, 0.1)
@@ -1003,6 +1219,37 @@ end
                             vs_bad_jvp = verify_structure(_CorruptedJVPModel(model), u1)
                             @test vs_bad_jvp.passed === false
                             @test vs_bad_jvp.jvp_error > convert(T, 1e-3)
+
+                            # Under ideal wall_bc = :dirichlet, RawBracket breaks semi-discrete
+                            # conservation in _verify_invariants while CyclicBracket passes
+                            if wall_bc === :dirichlet
+                                mR6, mZ6 = _make_meshes(T, 6, 6)
+                                blob_asym = ((
+                                    convert(T, 9.85), convert(T, 0.08),
+                                    convert(T, 0.14), one(T), convert(T, 10.0)),)
+                                mod_dir_cyc = MetriplecticMHDPotential(
+                                    mR6, mZ6, 3; nq = 2, n_bg = convert(T, 0.5),
+                                    bracket = :cyclic, wall_bc = :dirichlet)
+                                u_dir_cyc = blob_metriplectic_mhd(
+                                    mod_dir_cyc; blobs = blob_asym, phi0 = convert(T, 0.2))
+                                vs_cyc = verify_structure(mod_dir_cyc, u_dir_cyc)
+                                @test vs_cyc.invariant_errors.energy <=
+                                      convert(T, 128) * eps(T)
+                                @test vs_cyc.invariant_errors.m_l2 <=
+                                      convert(T, 128) * eps(T)
+
+                                mod_dir_raw = MetriplecticMHDPotential(
+                                    mR6, mZ6, 3; nq = 2, n_bg = convert(T, 0.5),
+                                    bracket = :raw, wall_bc = :dirichlet)
+                                u_dir_raw = blob_metriplectic_mhd(
+                                    mod_dir_raw; blobs = blob_asym, phi0 = convert(T, 0.2))
+                                vs_raw = verify_structure(mod_dir_raw, u_dir_raw)
+                                @test vs_raw.passed === false
+                                @test vs_raw.invariant_errors.energy >
+                                      convert(T, 128) * eps(T)
+                                @test vs_raw.invariant_errors.m_l2 >
+                                      convert(T, 128) * eps(T)
+                            end
                         end
 
                         # 0-byte hot-path allocations (skipped where a run forces --check-bounds=yes)

@@ -432,44 +432,93 @@ end
 # Symmetric 2-variable coordinate-increment (Itoh-Abe) discrete gradient of u(m, stilde)
 # ---------------------------------------------------------------------------
 
-# Power-of-two rescaling shift k so ldexp(max(m1, m2), k) sits near O(1) whenever density
+# Extract the plain floating-point primal value of `x` as type `P` using pure Base
+# operations (preserving subnormals, floatmax, zero, Inf, and NaN without AD deps).
+@inline function _dg_plain_value(x::R, ::Type{P}) where {R <: Real, P <: AbstractFloat}
+    R === P && return x
+    isnan(x) && return convert(P, NaN)
+    if isinf(x)
+        return x < zero(R) ? convert(P, -Inf) : convert(P, Inf)
+    end
+    if floor(x) == zero(P) && ceil(x) == zero(P)
+        return zero(P)
+    end
+    neg = x < zero(R)
+    ax = neg ? -x : x
+    e = exponent(ax)
+    s = (precision(P) - 1) - e
+    s1 = div(s, 2)
+    s2 = s - s1
+    m_int = round((ax * ldexp(one(P), s1)) * ldexp(one(P), s2), RoundToZero)
+    m_p = m_int isa P ? m_int : _dg_plain_value(m_int, P)
+    val = ldexp(ldexp(m_p, -s2), -s1)
+    return neg ? -val : val
+end
+
+# Accumulate first-order tangent term `coeff * d` onto `acc` where `d` has zero primal,
+# guarding `iszero(d)` and infinite `coeff` so `Inf * 0` never corrupts the primal to NaN.
+@inline function _dg_add_tangent(
+        acc::R, coeff::P, d::R
+) where {R <: Real, P <: AbstractFloat}
+    iszero(d) && return acc
+    if isfinite(coeff)
+        return acc + coeff * d
+    elseif isinf(coeff)
+        fmax = floatmax(P)
+        c1 = copysign(fmax, coeff)
+        return acc + (((d * fmax) * fmax) * c1)
+    end
+    return acc + coeff * d
+end
+
+const _IEEEFloat = Union{Float16, Float32, Float64}
+
+# Power-of-two rescaling shift k so ldexp(mmax, k) sits in [1, 2) whenever density
 # approaches extreme scales, preventing intermediate overflow/underflow in m^gamma and 1/m^2.
 @inline function _dg_scale_shift(mmax::R) where {R <: Real}
     P = typeof(eps(one(R)))
-    P === BigFloat && return 0
+    P <: _IEEEFloat || return 0
     e = exponent(mmax)
     thresh = P === Float32 ? 10 : 60
     abs(e) <= thresh && return 0
-    max_shift = exponent(floatmax(P)) - 1
-    return clamp(-e, -max_shift, max_shift)
+    return -e
 end
 
-@inline function _dg_apply_pow2_scale(val::R, V::R, k::Int, ex::R) where {R <: Real}
-    P = typeof(eps(one(R)))
-    e_min = exponent(floatmin(P))
-    e_max = exponent(floatmax(P))
-    if -k >= e_min && -k <= e_max
-        return val * (V * (convert(R, ldexp(one(P), -k))^ex))
+@inline function _dg_rescale_triple(mref::R, a::R, b::R, c::R, V::R) where {R <: Real}
+    if R <: _IEEEFloat
+        k = _dg_scale_shift(mref)
+        if k != 0
+            return k, ldexp(a, k), ldexp(b, k), ldexp(c, k), one(R)
+        end
     end
-    k1 = div(k, 2)
-    k2 = k - k1
-    p1 = convert(R, ldexp(one(P), -k1))^ex
-    p2 = convert(R, ldexp(one(P), -k2))^ex
-    return (val * p1) * (V * p2)
+    return 0, a, b, c, V
+end
+
+@inline function _dg_apply_pow2_scale(
+        val::P, V::P, k::Int, ex::P, extra_exp::Int = 0
+) where {P <: _IEEEFloat}
+    if isnan(val) || isnan(V)
+        return convert(P, NaN)
+    end
+    if iszero(val) || isinf(val)
+        return val
+    end
+    shift = -Float64(k) * Float64(ex)
+    if !(abs(shift) <= 8192.0)
+        return shift < 0.0 ? copysign(zero(P), val) : copysign(convert(P, Inf), val)
+    end
+    n_k = round(Int, shift)
+    f_k = P === Float64 ? fma(Float64(-k), ex, Float64(-n_k)) : shift - Float64(n_k)
+    mv, ev = frexp(val)
+    mV, eV = frexp(V)
+    return ldexp(
+        convert(P, Float64(mv) * Float64(mV) * exp2(f_k)), ev + eV + n_k + extra_exp)
 end
 
 @inline function _dg_s_step_val(
         m::R, st1::R, st2::R, V::R, gamma::R
 ) where {R <: Real}
-    k = _dg_scale_shift(m)
-    if k != 0
-        ms = ldexp(m, k)
-        st1s = ldexp(st1, k)
-        st2s = ldexp(st2, k)
-        V_eff = one(R)
-    else
-        ms, st1s, st2s, V_eff = m, st1, st2, V
-    end
+    k, ms, st1s, st2s, V_eff = _dg_rescale_triple(m, m, st1, st2, V)
     gm1 = gamma - one(R)
     a1 = gm1 * (st1s / ms)
     a2 = gm1 * (st2s / ms)
@@ -483,21 +532,13 @@ end
         mg = V_eff * (ms^gamma)
         mg * (exp(a2) - exp(a1)) / (st2s - st1s)
     end
-    return k != 0 ? _dg_apply_pow2_scale(Tb, V, k, gm1) : Tb
+    return (R <: _IEEEFloat && k != 0) ? _dg_apply_pow2_scale(Tb, V, k, gm1) : Tb
 end
 
 @inline function _dg_s_step_with_partials(
         m::R, st1::R, st2::R, V::R, gamma::R
 ) where {R <: Real}
-    k = _dg_scale_shift(m)
-    if k != 0
-        ms = ldexp(m, k)
-        st1s = ldexp(st1, k)
-        st2s = ldexp(st2, k)
-        V_eff = one(R)
-    else
-        ms, st1s, st2s, V_eff = m, st1, st2, V
-    end
+    k, ms, st1s, st2s, V_eff = _dg_rescale_triple(m, m, st1, st2, V)
     gm1 = gamma - one(R)
     a1 = gm1 * (st1s / ms)
     a2 = gm1 * (st2s / ms)
@@ -525,7 +566,7 @@ end
         mu2 = (gamma - a2) * mg_m1 * e2
         dTb_dm = (mu2 - mu1) / ds
     end
-    if k != 0
+    if R <: _IEEEFloat && k != 0
         ex_der = gamma - convert(R, 2)
         return _dg_apply_pow2_scale(Tb, V, k, gm1),
         _dg_apply_pow2_scale(dTb_dm, V, k, ex_der),
@@ -537,15 +578,7 @@ end
 @inline function _dg_m_step_val(
         m1::R, m2::R, st::R, V::R, gamma::R
 ) where {R <: Real}
-    k = _dg_scale_shift(max(m1, m2))
-    if k != 0
-        m1s = ldexp(m1, k)
-        m2s = ldexp(m2, k)
-        sts = ldexp(st, k)
-        V_eff = one(R)
-    else
-        m1s, m2s, sts, V_eff = m1, m2, st, V
-    end
+    k, m1s, m2s, sts, V_eff = _dg_rescale_triple(max(m1, m2), m1, m2, st, V)
     gm1 = gamma - one(R)
     lm = _logmean_unchecked(m1s, m2s)
     s1 = sts / m1s
@@ -563,21 +596,13 @@ end
         u2 = V_eff * (m2s^gamma) * exp(gm1 * s2)
         (u2 - u1) / (m2s - m1s)
     end
-    return k != 0 ? _dg_apply_pow2_scale(hm, V, k, gm1) : hm
+    return (R <: _IEEEFloat && k != 0) ? _dg_apply_pow2_scale(hm, V, k, gm1) : hm
 end
 
 @inline function _dg_m_step_with_partials(
         m1::R, m2::R, st::R, V::R, gamma::R
 ) where {R <: Real}
-    k = _dg_scale_shift(max(m1, m2))
-    if k != 0
-        m1s = ldexp(m1, k)
-        m2s = ldexp(m2, k)
-        sts = ldexp(st, k)
-        V_eff = one(R)
-    else
-        m1s, m2s, sts, V_eff = m1, m2, st, V
-    end
+    k, m1s, m2s, sts, V_eff = _dg_rescale_triple(max(m1, m2), m1, m2, st, V)
     gm1 = gamma - one(R)
     lm, _, dlm_dm2 = _logmean_with_partials_unchecked(m1s, m2s)
     s1 = sts / m1s
@@ -613,7 +638,7 @@ end
         T2 = gm1 * (u2 / m2s)
         dhm_ds = (T2 - T1) / dm
     end
-    if k != 0
+    if R <: _IEEEFloat && k != 0
         ex_der = gamma - convert(R, 2)
         return _dg_apply_pow2_scale(hm, V, k, gm1),
         _dg_apply_pow2_scale(dhm_dm2, V, k, ex_der),
@@ -628,6 +653,52 @@ end
     if !(m1 > zero(R) && m2 > zero(R))
         nanR = convert(R, NaN)
         return nanR, nanR
+    end
+    P = typeof(eps(one(R)))
+    if R !== P && P <: _IEEEFloat
+        if (floor(m1) == zero(P) && ceil(m1) == zero(P)) ||
+           (floor(m2) == zero(P) && ceil(m2) == zero(P))
+            nanR = convert(R, NaN)
+            return nanR, nanR
+        end
+        if _dg_scale_shift(m1) != 0 || _dg_scale_shift(m2) != 0
+            m1_0 = _dg_plain_value(m1, P)
+            st1_0 = _dg_plain_value(st1, P)
+            m2_0 = _dg_plain_value(m2, P)
+            st2_0 = _dg_plain_value(st2, P)
+            V_0 = _dg_plain_value(V, P)
+            g_0 = _dg_plain_value(gamma, P)
+            hm0, Tb0, dhm_dm2, dhm_ds2,
+            dT_dm2, dT_ds2 = _dg_internal_energy_with_partials_unchecked(
+                m1_0, st1_0, m2_0, st2_0, V_0, g_0)
+            dm1 = m1 - m1_0
+            ds1 = st1 - st1_0
+            dm2 = m2 - m2_0
+            ds2 = st2 - st2_0
+            dV = V - V_0
+            hm = convert(R, hm0)
+            Tb = convert(R, Tb0)
+            hm = _dg_add_tangent(hm, dhm_dm2, dm2)
+            Tb = _dg_add_tangent(Tb, dT_dm2, dm2)
+            hm = _dg_add_tangent(hm, dhm_ds2, ds2)
+            Tb = _dg_add_tangent(Tb, dT_ds2, ds2)
+            if !iszero(dm1) || !iszero(ds1)
+                _, _, dhm_dm1, dhm_ds1,
+                dT_dm1, dT_ds1 = _dg_internal_energy_with_partials_unchecked(
+                    m2_0, st2_0, m1_0, st1_0, V_0, g_0)
+                hm = _dg_add_tangent(hm, dhm_dm1, dm1)
+                Tb = _dg_add_tangent(Tb, dT_dm1, dm1)
+                hm = _dg_add_tangent(hm, dhm_ds1, ds1)
+                Tb = _dg_add_tangent(Tb, dT_ds1, ds1)
+            end
+            if !iszero(dV)
+                hm_V1, Tb_V1 = _dg_internal_energy_unchecked(
+                    m1_0, st1_0, m2_0, st2_0, one(P), g_0)
+                hm = _dg_add_tangent(hm, hm_V1, dV)
+                Tb = _dg_add_tangent(Tb, Tb_V1, dV)
+            end
+            return hm, Tb
+        end
     end
     half = inv(convert(R, 2))
     hm1 = _dg_m_step_val(m1, m2, st1, V, gamma)
@@ -659,7 +730,7 @@ end
 end
 
 # Evaluate (hm, Tb) and directional derivatives (dhm, dTb) along (dm, dst) in one rescaled
-# pass so subnormal m with O(1) T and tiny (dm, dst) never forms overflowing T / m.
+# pass so extreme m with arbitrary V and (dm, dst) avoids intermediate overflow/underflow.
 @inline function _dg_internal_energy_jvp_unchecked(
         m1::R, st1::R, m2::R, st2::R, dm::R, dst::R, V::R, gamma::R
 ) where {R <: Real}
@@ -667,24 +738,41 @@ end
         nanR = convert(R, NaN)
         return nanR, nanR, nanR, nanR
     end
-    k = _dg_scale_shift(max(m1, m2))
-    if k != 0
-        m1s = ldexp(m1, k)
-        st1s = ldexp(st1, k)
-        m2s = ldexp(m2, k)
-        st2s = ldexp(st2, k)
-        dms = ldexp(dm, k)
-        dsts = ldexp(dst, k)
-        hm_s, Tb_s, dhm_dm2_s, dhm_ds2_s,
-        dT_dm2_s, dT_ds2_s = _dg_internal_energy_with_partials_unchecked(
-            m1s, st1s, m2s, st2s, one(R), gamma)
-        dhm_s = dhm_dm2_s * dms + dhm_ds2_s * dsts
-        dT_s = dT_dm2_s * dms + dT_ds2_s * dsts
-        gm1 = gamma - one(R)
-        return _dg_apply_pow2_scale(hm_s, V, k, gm1),
-        _dg_apply_pow2_scale(Tb_s, V, k, gm1),
-        _dg_apply_pow2_scale(dhm_s, V, k, gm1),
-        _dg_apply_pow2_scale(dT_s, V, k, gm1)
+    if R <: _IEEEFloat
+        k = _dg_scale_shift(max(m1, m2))
+        if k != 0
+            m1s = ldexp(m1, k)
+            st1s = ldexp(st1, k)
+            m2s = ldexp(m2, k)
+            st2s = ldexp(st2, k)
+            hm_s, Tb_s, dhm_dm2_s, dhm_ds2_s,
+            dT_dm2_s, dT_ds2_s = _dg_internal_energy_with_partials_unchecked(
+                m1s, st1s, m2s, st2s, one(R), gamma)
+            gm1 = gamma - one(R)
+            hm = _dg_apply_pow2_scale(hm_s, V, k, gm1)
+            Tb = _dg_apply_pow2_scale(Tb_s, V, k, gm1)
+            md = max(abs(dm), abs(dst))
+            if iszero(md) && isfinite(dhm_dm2_s) && isfinite(dhm_ds2_s) &&
+               isfinite(dT_dm2_s) && isfinite(dT_ds2_s)
+                return hm, Tb, zero(R), zero(R)
+            end
+            ex_der = gamma - convert(R, 2)
+            if !iszero(md) && isfinite(md)
+                kd = -exponent(md)
+                dm_n = ldexp(dm, kd)
+                dst_n = ldexp(dst, kd)
+                dhm_s = dhm_dm2_s * dm_n + dhm_ds2_s * dst_n
+                dT_s = dT_dm2_s * dm_n + dT_ds2_s * dst_n
+                return hm, Tb,
+                _dg_apply_pow2_scale(dhm_s, V, k, ex_der, -kd),
+                _dg_apply_pow2_scale(dT_s, V, k, ex_der, -kd)
+            end
+            dhm_s = dhm_dm2_s * dm + dhm_ds2_s * dst
+            dT_s = dT_dm2_s * dm + dT_ds2_s * dst
+            return hm, Tb,
+            _dg_apply_pow2_scale(dhm_s, V, k, ex_der),
+            _dg_apply_pow2_scale(dT_s, V, k, ex_der)
+        end
     end
     hm, Tb, dhm_dm2, dhm_ds2, dT_dm2, dT_ds2 = _dg_internal_energy_with_partials_unchecked(
         m1, st1, m2, st2, V, gamma)

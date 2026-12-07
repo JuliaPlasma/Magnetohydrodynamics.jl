@@ -1234,7 +1234,7 @@ function _mt_compute_functional_derivs!(
         if mv > zero(R)
             s = stv / mv
             Tv = gm1 * convert(R, V_q[i]) * (mv^gm1) * exp(gm1 * s)
-            much = (g_over_gm1 - s) * Tv
+            much = iszero(Tv) ? zero(R) : (g_over_gm1 - s) * Tv
             w_ij = convert(R, W_w[i, j])
             q_hm[i, j] = w_ij * much - convert(R, half_R2_W_w[i, j]) * (pr * pr + pz * pz)
             q_T[i, j] = w_ij * Tv
@@ -1317,13 +1317,18 @@ function _mt_compute_functional_derivs_and_jvp!(
         if mv > zero(R)
             s = stv / mv
             Tv = gm1 * convert(R, V_q[i]) * (mv^gm1) * exp(gm1 * s)
-            much = (g_over_gm1 - s) * Tv
-            d_dm = _mt_mul_div(Tv, dmv, mv)
-            d_dst = _mt_mul_div(Tv, dstv, mv)
-            one_m_s = one(R) - s
-            dTv = gm1 * (one_m_s * d_dm + d_dst)
-            dmuch = (one(R) + gm1 * (one_m_s * one_m_s)) * d_dm +
-                    gm1 * one_m_s * d_dst
+            if iszero(Tv)
+                much = zero(R)
+                dTv = zero(R)
+                dmuch = zero(R)
+            else
+                much = (g_over_gm1 - s) * Tv
+                d_dm = _mt_mul_div(Tv, dmv, mv)
+                d_dst = _mt_mul_div(Tv, dstv, mv)
+                one_m_s = one(R) - s
+                dTv = gm1 * (one_m_s * d_dm + d_dst)
+                dmuch = d_dm + gm1 * one_m_s * (one_m_s * d_dm + d_dst)
+            end
             w_ij = convert(R, W_w[i, j])
             q_hm[i, j] = w_ij * much - convert(R, half_R2_W_w[i, j]) * (pr * pr + pz * pz)
             q_T[i, j] = w_ij * Tv
