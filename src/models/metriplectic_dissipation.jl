@@ -11,29 +11,7 @@
 # Shared parameter validation helpers
 # ---------------------------------------------------------------------------
 
-function _validate_mt_diss_coeff(
-        owner::String, name::String, @nospecialize(val), ::Type{T}
-) where {T <: AbstractFloat}
-    if !(val isa Real) || val isa Bool || !isfinite(val) || val < 0
-        throw(ArgumentError(
-            "$owner: $name must be a finite Real >= 0 (not Bool), got $(repr(val))"))
-    end
-    val_f = val isa AbstractFloat ? val : float(val)
-    if !(val_f isa AbstractFloat)
-        throw(ArgumentError(
-            "$owner: float($name) must be an AbstractFloat, got $(typeof(val_f)) for $name = $(repr(val))"))
-    end
-    val_T = convert(T, val)
-    isfinite(val_T) || throw(ArgumentError(
-        "$owner: $name overflows in $T for $name = $(repr(val))"))
-    if val > 0 && iszero(val_T)
-        throw(ArgumentError(
-            "$owner: positive $name underflows to zero in $T for $name = $(repr(val))"))
-    end
-    return iszero(val_T) ? zero(T) : val_T
-end
-
-function _promote_mt_diss_arg(owner::String, name::String, @nospecialize(val))
+function _promote_mt_diss_arg(owner::String, name::String, val)
     if !(val isa Real) || val isa Bool || !isfinite(val) || val < 0
         throw(ArgumentError(
             "$owner: $name must be a finite Real >= 0 (not Bool), got $(repr(val))"))
@@ -44,6 +22,20 @@ function _promote_mt_diss_arg(owner::String, name::String, @nospecialize(val))
             "$owner: float($name) must be an AbstractFloat, got $(typeof(val_f)) for $name = $(repr(val))"))
     end
     return val_f
+end
+
+function _validate_mt_diss_coeff(
+        owner::String, name::String, val, ::Type{T}
+) where {T <: AbstractFloat}
+    _promote_mt_diss_arg(owner, name, val)
+    val_T = convert(T, val)
+    isfinite(val_T) || throw(ArgumentError(
+        "$owner: $name overflows in $T for $name = $(repr(val))"))
+    if val > 0 && iszero(val_T)
+        throw(ArgumentError(
+            "$owner: positive $name underflows to zero in $T for $name = $(repr(val))"))
+    end
+    return iszero(val_T) ? zero(T) : val_T
 end
 
 # ---------------------------------------------------------------------------
@@ -1355,7 +1347,7 @@ function _add_onsager_residual_core!(
 
         mv = m_q[i, j]
         Tv = T_q[i, j]
-        Tdv = Tden_q[i, j]
+        Tdv = same_T ? Tv : Tden_q[i, j]
         if !(mv > zero(R) && Tv > zero(R) && Tdv > zero(R))
             qm_R[i, j] = nanR
             qm_Z[i, j] = nanR
@@ -1368,20 +1360,30 @@ function _add_onsager_residual_core!(
         nv = mv * convert(R, inv_R2_q[i])
         inv_T = inv(Tv)
         inv_T2 = inv_T * inv_T
-        inv_Td = inv(Tdv)
-        inv_Td2 = inv_Td * inv_Td
 
         Hv = Hm_q[i, j]
         HR = Hm_R[i, j]
         HZ = Hm_Z[i, j]
         TR = T_R[i, j]
         TZ = T_Z[i, j]
-        TdR = Tden_R[i, j]
-        TdZ = Tden_Z[i, j]
 
-        rho = Tv * inv_Td
-        rhoR = (TR * Tdv - Tv * TdR) * inv_Td2
-        rhoZ = (TZ * Tdv - Tv * TdZ) * inv_Td2
+        if same_T
+            inv_Td = inv_T
+            inv_Td2 = inv_T2
+            TdR = TR
+            TdZ = TZ
+            rho = one(R)
+            rhoR = zero(R)
+            rhoZ = zero(R)
+        else
+            inv_Td = inv(Tdv)
+            inv_Td2 = inv_Td * inv_Td
+            TdR = Tden_R[i, j]
+            TdZ = Tden_Z[i, j]
+            rho = Tv * inv_Td
+            rhoR = (TR * Tdv - Tv * TdR) * inv_Td2
+            rhoZ = (TZ * Tdv - Tv * TdZ) * inv_Td2
+        end
 
         alpha = Hv * inv_Td
         XmR = -(HR * Tdv - Hv * TdR) * inv_Td2
