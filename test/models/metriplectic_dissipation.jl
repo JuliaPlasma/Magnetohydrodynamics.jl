@@ -209,7 +209,7 @@ function _mt2_fd_dg_jvp(
     end
 end
 
-@testset "Metriplectic Dissipation Operators (MT2)" begin
+@testset "Metriplectic Dissipation Operators" begin
     @testset "Constructors, guards, equality, and zero-parameter short-circuit" begin
         for T in (Float64, Float32)
             # JorekViscosity valid constructors, eltype, ==, hash
@@ -249,6 +249,8 @@ end
                 convert(T, 0.01); order = true)
             @test_throws r"^ArgumentError: JorekViscosity: order must be an Integer >= 1" JorekViscosity(
                 convert(T, 0.01); order = 1.5)
+            @test_throws r"^ArgumentError: JorekViscosity: eta must be a finite Real >= 0" JorekViscosity{
+                T}(convert(T, -0.5))
             @test_throws r"^ArgumentError: JorekViscosity: type parameter T must be a concrete AbstractFloat" JorekViscosity{AbstractFloat}(0.01)
 
             # NewtonianViscosity valid constructors, eltype, ==, hash
@@ -279,6 +281,10 @@ end
                 true, zero(T))
             @test_throws r"^ArgumentError: NewtonianViscosity: zeta_b must be a finite Real >= 0" NewtonianViscosity(
                 zero(T), false)
+            @test_throws r"^ArgumentError: NewtonianViscosity: eta must be a finite Real >= 0" NewtonianViscosity{
+                T}(convert(T, -0.5), zero(T))
+            @test_throws r"^ArgumentError: NewtonianViscosity: zeta_b must be a finite Real >= 0" NewtonianViscosity{
+                T}(zero(T), convert(T, -0.5))
             @test_throws r"^ArgumentError: NewtonianViscosity: type parameter T must be a concrete AbstractFloat" NewtonianViscosity{AbstractFloat}(
                 0.01, 0.01)
 
@@ -322,6 +328,10 @@ end
                 convert(T, 0.01), convert(T, 0.01); coupling = :type_c)
             @test_throws r"^ArgumentError: OnsagerDiffusion: cross_coupling must be :fickian or :diagonal" OnsagerDiffusion(
                 convert(T, 0.01), convert(T, 0.01); cross_coupling = :bogus)
+            @test_throws r"^ArgumentError: OnsagerDiffusion: D must be a finite Real >= 0" OnsagerDiffusion{
+                T}(convert(T, -0.5), zero(T))
+            @test_throws r"^ArgumentError: OnsagerDiffusion: kappa must be a finite Real >= 0" OnsagerDiffusion{
+                T}(zero(T), convert(T, -0.5))
             @test_throws r"^ArgumentError: OnsagerDiffusion: type parameter T must be a concrete AbstractFloat" OnsagerDiffusion{AbstractFloat}(
                 0.01, 0.01)
 
@@ -451,7 +461,7 @@ end
                     end
                 end
 
-                # Must-fail control 6(d): applying (-1)^(k+1) sign at k = 2 makes hyperviscosity anti-dissipative
+                # Must-fail control: applying (-1)^(k+1) sign at k = 2 makes hyperviscosity anti-dissipative
                 if !graded
                     eta2 = convert(T, 5e-7)
                     mod_k2 = MetriplecticMHDPotential(
@@ -569,7 +579,7 @@ end
             end
 
             # Exact trace identity tr(E) = div(v) = 2 v_R / R, exact cylindrical IBP,
-            # Must-fail control 6(a) (dropping E_phiphi), and Galilean invariance vs JOREK.
+            # hoop-term must-fail control (dropping E_phiphi), and Galilean invariance vs JOREK.
             # Tight aspect ratio R in [1.5, 2.5] exposes the 1/R hoop stress term clearly.
             mR_c = UniformMesh(16, convert(T, 1.5) .. convert(T, 2.5))
             mZ_c = UniformMesh(16, convert(T, -0.5) .. convert(T, 0.5))
@@ -602,7 +612,7 @@ end
             @test scale_div > zero(T)
             @test maximum(abs.(trE_q .- div_v_q)) <= convert(T, 16) * eps(T) * scale_div
 
-            # Must-fail control 6(a) part 1: dropping E_phiphi breaks tr(E) = div(v)
+            # Must-fail control: dropping E_phiphi breaks tr(E) = div(v)
             trE_no_hoop = ERR .+ EZZ
             @test maximum(abs.(trE_no_hoop .- div_v_q)) > convert(T, 0.25) * scale_div
 
@@ -666,11 +676,11 @@ end
                 ibp_strong += wV * (wR * divR + wZ * divZ)
                 ibp_strong_no_hoop += wV * (wR * divR_no_hoop + wZ * divZ)
             end
-            # Discretized Newtonian residual matches strong cylindrical div(tau) (kills MU1!)
+            # Discretized Newtonian residual matches strong cylindrical div(tau)
             tol_ibp = T === Float64 ? 1e-3 : 2.0f-3
             @test abs(Float64(lhs_disc) - ibp_strong) / abs(ibp_strong) < tol_ibp
 
-            # Must-fail control 6(a) part 2: dropping hoop term breaks cylindrical IBP
+            # Must-fail control: dropping the hoop term breaks cylindrical IBP
             @test abs(ibp_strong_no_hoop - ibp_strong) / abs(ibp_strong) > 3e-3
             rhs_no_hoop = -sum(
                 mod_ns.RW_u .* (tRR .* pERR .+ tZZ .* pEZZ .+ convert(T, 2) .* tRZ .* pERZ))
@@ -765,7 +775,7 @@ end
                     end
 
                     # DiscreteGradient multi-step exact conservation of H and M, and dS >= 0
-                    # (kills MU3 when T_bar is replaced by T(z_mid)!)
+                    # (requires T_bar in the mass-diffusion denominator rather than T(z_mid))
                     if !graded || (coup === :type_b && cross === :fickian)
                         dt = convert(T, 0.02)
                         pc = MetriplecticMHDPreconditioner(mod)
@@ -812,9 +822,9 @@ end
                 end
             end
 
-            # Dense-blob static uniform-density temperature-gradient state (kills MU2!):
+            # Dense-blob static uniform-density temperature-gradient state:
             # Phi = 0, n = const = 1.5, T varies smoothly, D = 0.4, kappa = 0.05 < D*n/(gamma-1)^2 = 1.35.
-            # Fickian OnsagerDiffusion MUST give dS > 0; dropping L_mq^2/L_mm (Must-fail control 6(b)) gives dS < 0!
+            # Fickian OnsagerDiffusion guarantees dS > 0; dropping L_mq^2/L_mm gives dS < 0.
             mR_db, mZ_db = _mt2_meshes(T, 7, 5)
             D_db = convert(T, 0.4)
             kap_db = convert(T, 0.05)
@@ -836,7 +846,7 @@ end
             @test abs(diag_db.dH) <= tol_sd * diag_db.H_scale
             @test abs(diag_db.dM) <= tol_sd * diag_db.M_scale
 
-            # Must-fail control 6(b): setting L_qq = kappa * T^2 (without L_mq^2 / L_mm) produces dS < 0!
+            # Must-fail control: setting L_qq = kappa * T^2 (without L_mq^2 / L_mm) produces dS < 0
             lay_db = layout(mod_db)
             m_db = field_view(u_db, lay_db, :m)
             st_db = field_view(u_db, lay_db, :stilde)
@@ -844,7 +854,6 @@ end
             Magnetohydrodynamics._mt_compute_functional_derivs!(
                 mod_db, m_db, st_db, phi_db, mod_db.work)
             fs_f = mod_db.space.dynamical.m
-            ds_db = mod_db.diss_work.scratch
             m_q = fs_f.X0T * m_db * fs_f.Y0
             Hm_q = fs_f.X0T * mod_db.work.H_m_hat * fs_f.Y0
             Hm_R = fs_f.X1T * mod_db.work.H_m_hat * fs_f.Y0
@@ -875,7 +884,7 @@ end
             end
             @test dS_bad_Lqq < -convert(T, 1e-2)
 
-            # Must-fail control 6(c): replacing T_bar with midpoint T(z_mid) in the mass-diffusion
+            # Must-fail control: replacing T_bar with midpoint T(z_mid) in the mass-diffusion
             # denominator breaks mass conservation with O(dt^3) per-step defect (Theorem 6.1).
             if T === Float64
                 mR_c, mZ_c = _mt2_meshes(Float64, 5, 5)
@@ -1232,11 +1241,30 @@ end
                     z_sub = zeros(T, n)
                     GeometricSolvers.apply_preconditioner!(z_sub, pc, @view V_mat[:, 2])
                     @test z_sub == z
+
+                    # Verify R0^4 * mu^2 hyperviscosity scaling in spectral Schur inverse (order = 2)
+                    if !graded && diss isa JorekViscosity && diss.order == 2
+                        u_bg = blob_metriplectic_mhd(mod; blobs = (), phi0 = zero(T))
+                        GeometricSolvers.refresh!(pc, u_bg, c_val)
+                        z_bg = zeros(T, n)
+                        GeometricSolvers.apply_preconditioner!(z_bg, pc, r)
+                        r_p = field_view(r, lay, :phi)
+                        z_p_bg = field_view(z_bg, lay, :phi)
+                        rhs_p = r_vp .- r_p ./ c_val
+                        S_zp = zeros(T, size(z_p_bg)...)
+                        Magnetohydrodynamics._mt_apply_S_m!(
+                            S_zp, mod, field_view(u_bg, lay, :m), z_p_bg, mod.work;
+                            add = false)
+                        B_zp_bg = zeros(T, size(z_p_bg)...)
+                        Magnetohydrodynamics._mt_apply_viscous_schur_B!(
+                            B_zp_bg, pc.visc_data, mod.M_R_dir_mu, mod.M_Z_dir_T,
+                            z_p_bg, c_val)
+                        @test norm((S_zp .+ B_zp_bg) .- rhs_p) < norm(rhs_p)
+                    end
                 end
             end
 
-            # Stiff viscous DiscreteGradient step: preconditioned GMRES matches LUFactorization
-            # and reduces GMRES iterations substantially compared to unpreconditioned GMRES.
+            # Stiff viscous DiscreteGradient step: preconditioned GMRES matches LUFactorization.
             mR_s, mZ_s = _mt2_meshes(T, 7, 5)
             mod_stiff = MetriplecticMHDPotential(
                 mR_s, mZ_s, 2; dissipation = JorekViscosity(convert(T, 0.05); order = 1))
