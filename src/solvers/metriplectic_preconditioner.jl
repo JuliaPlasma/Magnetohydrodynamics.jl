@@ -382,16 +382,8 @@ function _build_mt_viscous_schur_data(
         model::MetriplecticMHDPotential{T}, jorek_terms::Vector{Tuple{T, Int}}
 ) where {T}
     fs_d = model.space.algebraic.phi
-    qR_d, qZ_d = SimpleSplines.quadratures(fs_d.quadrature)
-
-    M_R_r3 = SparseArrays.SparseMatrixCSC{T, Int}(
-        SimpleSplines.weighted_matrix(qR_d, r -> r * r * r, 0, 0))
-    K_R_r3 = SparseArrays.SparseMatrixCSC{T, Int}(
-        SimpleSplines.weighted_matrix(qR_d, r -> r * r * r, 1, 1))
-    K_Z_dir = SimpleSplines.weighted_matrix(qZ_d, z -> one(T), 1, 1)
-    K_Z_dir_T = SparseArrays.SparseMatrixCSC{T, Int}(transpose(K_Z_dir))
-    M_R_V = SparseArrays.SparseMatrixCSC{T, Int}(
-        SimpleSplines.weighted_matrix(qR_d, identity, 0, 0))
+    _, qZ_d = SimpleSplines.quadratures(fs_d.quadrature)
+    M_R_r3, K_R_r3, K_Z_dir, K_Z_dir_T, M_V_dir = _build_mt_r3_dir_operators(fs_d)
 
     M_R_r3_d = Matrix{Float64}(M_R_r3)
     K_R_r3_d = Matrix{Float64}(K_R_r3)
@@ -415,10 +407,6 @@ function _build_mt_viscous_schur_data(
     VZ = Matrix{T}(egZ.vectors)
     VZT = Matrix{T}(transpose(VZ))
 
-    M_V_dir = SimpleSplines.KroneckerMass(
-        SimpleSplines.BandedMass(M_R_V),
-        SimpleSplines.mass_operator(qZ_d)
-    )
     nR_d, nZ_d = size(fs_d)
     wv = SimpleSplines.mass_workspace(M_V_dir, T)
     return _MetriplecticViscousSchurData{T, typeof(M_V_dir), typeof(wv)}(

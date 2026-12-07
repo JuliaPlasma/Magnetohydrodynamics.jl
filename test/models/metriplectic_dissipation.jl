@@ -884,6 +884,91 @@ end
             end
             @test dS_bad_Lqq < -convert(T, 1e-2)
 
+            # Explicit :diagonal vs :fickian distinction (L_mq = 0, L_qq = kappa * T^2):
+            # on u_db (grad n = 0), :fickian cancels thermal-force mass flux while :diagonal
+            # leaves the Soret mass flux uncancelled and matches the pointwise diagonal weak form.
+            mod_db_diag = MetriplecticMHDPotential(
+                mR_db, mZ_db, 2; n_bg = convert(T, 1.5), T_bg = convert(T, 2.0),
+                dissipation = OnsagerDiffusion(
+                    D_db, kap_db; coupling = :type_a, cross_coupling = :diagonal))
+            diag_db_diag = _mt2_semi_discrete_diagnostics(mod_db_diag, mod_db_id, u_db)
+            @test diag_db_diag.dS > zero(T)
+            @test norm(diag_db_diag.r_diss .- diag_db.r_diss) >
+                  convert(T, 0.1) * norm(diag_db.r_diss)
+            rm_fick = field_view(diag_db.r_diss, lay_db, :m)
+            rm_diag = field_view(diag_db_diag.r_diss, lay_db, :m)
+            rst_diag = field_view(diag_db_diag.r_diss, lay_db, :stilde)
+            @test norm(rm_diag) > convert(T, 5) * norm(rm_fick)
+
+            # Independent pointwise L_mq = 0, L_qq = kappa * T^2 weak-form reference
+            qm_R_ref = Matrix{T}(undef, size(m_q)...)
+            qm_Z_ref = Matrix{T}(undef, size(m_q)...)
+            qs_R_ref = Matrix{T}(undef, size(m_q)...)
+            qs_Z_ref = Matrix{T}(undef, size(m_q)...)
+            qs_0_ref = Matrix{T}(undef, size(m_q)...)
+            for j in axes(m_q, 2), i in axes(m_q, 1)
+
+                nv = m_q[i, j] * mod_db.inv_R2_q[i]
+                Tv = T_q[i, j]
+                Hv = Hm_q[i, j]
+                alpha = Hv / Tv
+                XmR = -(Hm_R[i, j] - alpha * T_R[i, j]) / Tv
+                XmZ = -(Hm_Z[i, j] - alpha * T_Z[i, j]) / Tv
+                XqR = -(T_R[i, j] / Tv) / Tv
+                XqZ = -(T_Z[i, j] / Tv) / Tv
+                Lmm = D_db * nv
+                Lqq_d = kap_db * Tv * Tv
+                JmR = Lmm * XmR
+                JmZ = Lmm * XmZ
+                JqR = Lqq_d * XqR
+                JqZ = Lqq_d * XqZ
+                wV = mod_db.RW_u[i, j]
+                qm_R_ref[i, j] = wV * JmR
+                qm_Z_ref[i, j] = wV * JmZ
+                qs_R_ref[i, j] = wV * (-alpha * JmR + JqR / Tv)
+                qs_Z_ref[i, j] = wV * (-alpha * JmZ + JqZ / Tv)
+                qs_0_ref[i, j] = wV * (XmR * JmR + XmZ * JmZ + XqR * JqR + XqZ * JqZ)
+            end
+            rm_ref = fs_f.X1 * (qm_R_ref * fs_f.Y0T) + fs_f.X0 * (qm_Z_ref * fs_f.Y1T)
+            rst_ref = fs_f.X1 * (qs_R_ref * fs_f.Y0T) + fs_f.X0 * (qs_Z_ref * fs_f.Y1T) +
+                      fs_f.X0 * (qs_0_ref * fs_f.Y0T)
+            @test norm(rm_diag .- rm_ref) <=
+                  convert(T, 64) * eps(T) * max(norm(rm_ref), one(T))
+            @test norm(rst_diag .- rst_ref) <=
+                  convert(T, 64) * eps(T) * max(norm(rst_ref), one(T))
+
+            # jvp! also distinguishes :diagonal from :fickian (for both :type_a and :type_b)
+            n_db = state_length(mod_db)
+            v_db = _mt2_random_dir(T, n_db, 241)
+            jv_fick = zeros(T, n_db)
+            jv_diag = zeros(T, n_db)
+            jv_id = zeros(T, n_db)
+            jvp!(jv_fick, mod_db, u_db, v_db)
+            jvp!(jv_diag, mod_db_diag, u_db, v_db)
+            jvp!(jv_id, mod_db_id, u_db, v_db)
+            @test norm((jv_diag .- jv_id) .- (jv_fick .- jv_id)) >
+                  convert(T, 0.5) * norm(jv_fick .- jv_id)
+
+            mod_b_fick = MetriplecticMHDPotential(
+                mR_db, mZ_db, 2;
+                dissipation = OnsagerDiffusion(
+                    D_db, kap_db; coupling = :type_b, cross_coupling = :fickian))
+            mod_b_diag = MetriplecticMHDPotential(
+                mR_db, mZ_db, 2;
+                dissipation = OnsagerDiffusion(
+                    D_db, kap_db; coupling = :type_b, cross_coupling = :diagonal))
+            u_b = _mt2_nontrivial_state(mod_b_fick; seed = 43)
+            rb_f = zeros(T, n_db)
+            rb_d = zeros(T, n_db)
+            jvb_f = zeros(T, n_db)
+            jvb_d = zeros(T, n_db)
+            residual!(rb_f, mod_b_fick, u_b)
+            residual!(rb_d, mod_b_diag, u_b)
+            jvp!(jvb_f, mod_b_fick, u_b, v_db)
+            jvp!(jvb_d, mod_b_diag, u_b, v_db)
+            @test norm(rb_d .- rb_f) > zero(T)
+            @test norm(jvb_d .- jvb_f) > zero(T)
+
             # Must-fail control: replacing T_bar with midpoint T(z_mid) in the mass-diffusion
             # denominator breaks mass conservation with O(dt^3) per-step defect (Theorem 6.1).
             if T === Float64
@@ -1138,6 +1223,62 @@ end
                 end
             end
 
+            # Higher and lower spline degrees p in (1, 3, 4) vs ForwardDiff
+            mR_p, mZ_p = _mt2_meshes(T, 4, 4)
+            for p_deg in (1, 3, 4)
+                p_cases = p_deg >= 2 ?
+                          (
+                    JorekViscosity(convert(T, 0.01); order = 1),
+                    NewtonianViscosity(convert(T, 0.015), convert(T, 0.01)),
+                    OnsagerDiffusion(
+                        convert(T, 0.04), convert(T, 0.02);
+                        coupling = :type_b, cross_coupling = :fickian)
+                ) :
+                          (
+                    JorekViscosity(convert(T, 0.01); order = 1),
+                    OnsagerDiffusion(
+                        convert(T, 0.04), convert(T, 0.02);
+                        coupling = :type_b, cross_coupling = :fickian)
+                )
+                for (ci, diss) in enumerate(p_cases)
+                    mod_p = MetriplecticMHDPotential(mR_p, mZ_p, p_deg; dissipation = diss)
+                    n_p = state_length(mod_p)
+                    u1_p = _mt2_nontrivial_state(mod_p; seed = 300 + 10 * p_deg + ci)
+                    u2_p = _mt2_nontrivial_state(mod_p; seed = 350 + 10 * p_deg + ci)
+                    lay_p = layout(mod_p)
+                    field_view(u2_p, lay_p, :m) .*= convert(T, 1.05)
+                    field_view(u2_p, lay_p, :stilde) .+= convert(T, 0.2)
+                    field_view(u2_p, lay_p, :varpi) .*= convert(T, 0.9)
+                    project_constraints!(u2_p, mod_p)
+                    v_p = _mt2_random_dir(T, n_p, 400 + 10 * p_deg + ci)
+                    jv_p = zeros(T, n_p)
+                    jvp!(jv_p, mod_p, u1_p, v_p)
+                    jv_p_ad = _mt2_fd_jvp(mod_p, u1_p, v_p)
+                    scale_jvp = if p_deg >= 3 && diss isa OnsagerDiffusion
+                        J_p = ForwardDiff.jacobian(
+                            x -> (r = zeros(eltype(x), n_p); residual!(r, mod_p, x); r), u1_p)
+                        opnorm(J_p) * norm(v_p)
+                    else
+                        max(norm(jv_p_ad), one(T))
+                    end
+                    @test norm(jv_p .- jv_p_ad) <= tol_ad * scale_jvp
+                    dgj_p = zeros(T, n_p)
+                    Magnetohydrodynamics.dg_jvp!(dgj_p, mod_p, u1_p, u2_p, v_p, dt)
+                    dgj_p_ad = _mt2_fd_dg_jvp(mod_p, u1_p, u2_p, v_p, dt)
+                    scale_dgj = if p_deg >= 3 && diss isa OnsagerDiffusion
+                        J_dg = ForwardDiff.jacobian(
+                            x -> (r = zeros(eltype(x), n_p);
+                                Magnetohydrodynamics.dg_residual!(r, mod_p, u1_p, x, dt);
+                                r),
+                            u2_p)
+                        opnorm(J_dg) * norm(v_p)
+                    else
+                        max(norm(dgj_p_ad), one(T))
+                    end
+                    @test norm(dgj_p .- dgj_p_ad) <= tol_ad * scale_dgj
+                end
+            end
+
             # Non-positive density m <= 0 and non-positive temperature T <= 0: never silently clamped;
             # propagates NaN/Inf into NONFINITE solver status.
             mR_np, mZ_np = _mt2_meshes(T, 5, 4)
@@ -1183,6 +1324,77 @@ end
                 res_np = step!(u_out, cache_np)
                 @test res_np.code == GeometricSolvers.NONFINITE
             end
+
+            # Extreme normal temperature and large-scale velocity/subnormal-T stability (D10)
+            T_extremes = T === Float64 ? (1.0e-160, 1.0e160) : (1.0f-20, 1.0f20)
+            for T_bg_ext in T_extremes
+                m_od_ext = MetriplecticMHDPotential(
+                    mR_np, mZ_np, 2; T_bg = T_bg_ext,
+                    dissipation = OnsagerDiffusion(
+                        convert(T, 0.02), convert(T, 0.01);
+                        coupling = :type_b, cross_coupling = :fickian))
+                u_eq = blob_metriplectic_mhd(m_od_ext; blobs = (), phi0 = zero(T))
+                n_eq = state_length(m_od_ext)
+                r_eq = zeros(T, n_eq)
+                jv_eq = zeros(T, n_eq)
+                dgr_eq = zeros(T, n_eq)
+                dgj_eq = zeros(T, n_eq)
+                v_eq = ones(T, n_eq)
+                residual!(r_eq, m_od_ext, u_eq)
+                jvp!(jv_eq, m_od_ext, u_eq, v_eq)
+                Magnetohydrodynamics.dg_residual!(dgr_eq, m_od_ext, u_eq, u_eq, dt)
+                Magnetohydrodynamics.dg_jvp!(dgj_eq, m_od_ext, u_eq, u_eq, v_eq, dt)
+                @test all(isfinite, r_eq)
+                @test all(isfinite, jv_eq)
+                @test all(isfinite, dgr_eq)
+                @test all(isfinite, dgj_eq)
+            end
+
+            phi_ext, eta_ext = T === Float64 ? (1.0e160, 1.0e-200) : (1.0f20, 1.0f-25)
+            for diss_ext in (
+                JorekViscosity(eta_ext; order = 1),
+                NewtonianViscosity(eta_ext, eta_ext)
+            )
+                m_v_ext = MetriplecticMHDPotential(mR_np, mZ_np, 2; dissipation = diss_ext)
+                sz_f = size(m_v_ext.space.dynamical.m)
+                sz_d = size(m_v_ext.space.algebraic.phi)
+                rm_e = zeros(T, sz_f)
+                rst_e = zeros(T, sz_f)
+                rvp_e = zeros(T, sz_d)
+                jvm_e = zeros(T, sz_f)
+                jvst_e = zeros(T, sz_f)
+                jvvp_e = zeros(T, sz_d)
+                phi_big = fill(phi_ext, sz_d)
+                Magnetohydrodynamics._add_metriplectic_residual!(
+                    rm_e, rst_e, rvp_e, m_v_ext, m_v_ext.dissipation, m_v_ext.diss_work,
+                    ones(T, sz_f), zeros(T, sz_f), zeros(T, sz_d), phi_big,
+                    ones(T, sz_f), ones(T, sz_f), m_v_ext.work, T)
+                Magnetohydrodynamics._add_metriplectic_jvp!(
+                    jvm_e, jvst_e, jvvp_e, m_v_ext, m_v_ext.dissipation, m_v_ext.diss_work,
+                    ones(T, sz_f), zeros(T, sz_f), zeros(T, sz_d), phi_big,
+                    ones(T, sz_f), ones(T, sz_f),
+                    ones(T, sz_f), ones(T, sz_f), zeros(T, sz_d), ones(T, sz_d),
+                    ones(T, sz_f), ones(T, sz_f), m_v_ext.work, T)
+                @test all(isfinite, rst_e) && all(isfinite, rvp_e)
+                @test all(isfinite, jvst_e) && all(isfinite, jvvp_e)
+
+                # Subnormal T = nextfloat(zero(T)) with zero flow stays finite in residual! and jvp!
+                fill!(rst_e, zero(T))
+                fill!(jvst_e, zero(T))
+                T_sub = fill(nextfloat(zero(T)), sz_f)
+                Magnetohydrodynamics._add_metriplectic_residual!(
+                    rm_e, rst_e, rvp_e, m_v_ext, m_v_ext.dissipation, m_v_ext.diss_work,
+                    ones(T, sz_f), zeros(T, sz_f), zeros(T, sz_d), zeros(T, sz_d),
+                    ones(T, sz_f), T_sub, m_v_ext.work, T)
+                Magnetohydrodynamics._add_metriplectic_jvp!(
+                    jvm_e, jvst_e, jvvp_e, m_v_ext, m_v_ext.dissipation, m_v_ext.diss_work,
+                    ones(T, sz_f), zeros(T, sz_f), zeros(T, sz_d), zeros(T, sz_d),
+                    ones(T, sz_f), T_sub,
+                    ones(T, sz_f), ones(T, sz_f), zeros(T, sz_d), ones(T, sz_d),
+                    ones(T, sz_f), ones(T, sz_f), m_v_ext.work, T)
+                @test all(isfinite, rst_e) && iszero(rst_e)
+                @test all(isfinite, jvst_e) && iszero(jvst_e)
+            end
         end
     end
 
@@ -1193,6 +1405,7 @@ end
                 for diss in (
                     JorekViscosity(convert(T, 0.02); order = 1),
                     JorekViscosity(convert(T, 1e-6); order = 2),
+                    JorekViscosity(convert(T, 1e-18); order = 3),
                     CompositeDissipation(
                     JorekViscosity(convert(T, 0.02); order = 1),
                     OnsagerDiffusion(convert(T, 0.01), convert(T, 0.005)))
@@ -1242,8 +1455,8 @@ end
                     GeometricSolvers.apply_preconditioner!(z_sub, pc, @view V_mat[:, 2])
                     @test z_sub == z
 
-                    # Verify R0^4 * mu^2 hyperviscosity scaling in spectral Schur inverse (order = 2)
-                    if !graded && diss isa JorekViscosity && diss.order == 2
+                    # Verify R0^(4*(k-1)) * mu^(2*(k-1)) hyperviscosity scaling in spectral Schur inverse (order = 2, 3)
+                    if !graded && diss isa JorekViscosity && diss.order in (2, 3)
                         u_bg = blob_metriplectic_mhd(mod; blobs = (), phi0 = zero(T))
                         GeometricSolvers.refresh!(pc, u_bg, c_val)
                         z_bg = zeros(T, n)
@@ -1293,6 +1506,64 @@ end
             res_pc = step!(u_pc, cache_pc)
             @test res_pc.code == GeometricSolvers.SUCCESS
             @test norm(u_pc .- u_lu) <= (T === Float64 ? 1e-10 : 5.0f-4) * norm(u_lu)
+
+            # ImplicitMidpoint with viscous MetriplecticMHDPreconditioner matches LUFactorization
+            cache_im_lu = init_integrator(
+                mod_stiff, ImplicitMidpoint(), u_s0, dt_s;
+                linsolve = GeometricSolvers.LUFactorization(),
+                f_abstol = f_tol, f_reltol = f_tol)
+            u_im_lu = copy(u_s0)
+            res_im_lu = step!(u_im_lu, cache_im_lu)
+            @test res_im_lu.code == GeometricSolvers.SUCCESS
+            cache_im_pc = init_integrator(
+                mod_stiff, ImplicitMidpoint(), u_s0, dt_s;
+                linsolve = ls_pc,
+                f_abstol = f_tol, f_reltol = f_tol)
+            u_im_pc = copy(u_s0)
+            res_im_pc = step!(u_im_pc, cache_im_pc)
+            @test res_im_pc.code == GeometricSolvers.SUCCESS
+            @test norm(u_im_pc .- u_im_lu) <=
+                  (T === Float64 ? 1e-10 : 5.0f-4) * norm(u_im_lu)
+
+            # Stiff order = 3 hyperviscosity (R0^8 * mu^6 scaling): preconditioned GMRES converges
+            # and matches LUFactorization while unpreconditioned GMRES fails to converge.
+            mR_k3, mZ_k3 = _mt2_meshes(T, 6, 5)
+            eta_k3 = T === Float64 ? 1.0e-17 : 1.0f-19
+            dt_k3 = T === Float64 ? 0.05 : 0.02f0
+            f_ab_k3 = T === Float64 ? 1e-12 : 2.0f-6
+            f_re_k3 = T === Float64 ? 1e-12 : 2.0f-5
+            mod_k3 = MetriplecticMHDPotential(
+                mR_k3, mZ_k3, 2; dissipation = JorekViscosity(eta_k3; order = 3))
+            u_k3 = _mt2_nontrivial_state(mod_k3; seed = 143)
+            pc_k3 = MetriplecticMHDPreconditioner(mod_k3)
+            ls_k3_pc = GeometricSolvers.GMRES(;
+                maxiter = 100, restart = 50, flexible = true,
+                preconditioner = pc_k3,
+                forcing = GeometricSolvers.EisenstatWalkerChoice2())
+            ls_k3_un = GeometricSolvers.GMRES(; maxiter = 40, restart = 40)
+            cache_k3_lu = init_integrator(
+                mod_k3, DiscreteGradient(), u_k3, dt_k3;
+                linsolve = GeometricSolvers.LUFactorization(),
+                f_abstol = f_ab_k3, f_reltol = f_re_k3)
+            u_k3_lu = copy(u_k3)
+            res_k3_lu = step!(u_k3_lu, cache_k3_lu)
+            @test res_k3_lu.code == GeometricSolvers.SUCCESS
+            cache_k3_pc = init_integrator(
+                mod_k3, DiscreteGradient(), u_k3, dt_k3;
+                linsolve = ls_k3_pc,
+                f_abstol = f_ab_k3, f_reltol = f_re_k3)
+            u_k3_pc = copy(u_k3)
+            res_k3_pc = step!(u_k3_pc, cache_k3_pc)
+            @test res_k3_pc.code == GeometricSolvers.SUCCESS
+            @test norm(u_k3_pc .- u_k3_lu) <=
+                  (T === Float64 ? 1e-9 : 5.0f-4) * norm(u_k3_lu)
+            cache_k3_un = init_integrator(
+                mod_k3, DiscreteGradient(), u_k3, dt_k3;
+                linsolve = ls_k3_un,
+                f_abstol = f_ab_k3, f_reltol = f_re_k3, max_iterations = 5)
+            u_k3_un = copy(u_k3)
+            res_k3_un = step!(u_k3_un, cache_k3_un)
+            @test res_k3_un.code != GeometricSolvers.SUCCESS
 
             # 0-byte hot-path allocation checks (skipped where a run forces --check-bounds=yes)
             if Base.JLOptions().check_bounds != 1

@@ -157,14 +157,8 @@ struct _JorekViscosityWorkspace{T, MV <: SimpleSplines.KroneckerMass{T, 2}, WV}
     scratch::_JorekViscosityScratch{T, WV}
 end
 
-function _build_metriplectic_workspace(d::JorekViscosity{T}, model_data) where {T}
-    fs_f = model_data.fs_m
-    fs_d = model_data.fs_dir
-    nR_f, nZ_f = size(fs_f)
-    nR_d, nZ_d = size(fs_d)
-    Q_R, Q_Z = size(fs_f.W_unweighted)
+function _build_mt_r3_dir_operators(fs_d::FieldSpace{T}) where {T}
     qR_d, qZ_d = SimpleSplines.quadratures(fs_d.quadrature)
-
     M_R_r3 = SparseArrays.SparseMatrixCSC{T, Int}(
         SimpleSplines.weighted_matrix(qR_d, r -> r * r * r, 0, 0))
     K_R_r3 = SparseArrays.SparseMatrixCSC{T, Int}(
@@ -186,6 +180,32 @@ function _build_metriplectic_workspace(d::JorekViscosity{T}, model_data) where {
         SimpleSplines.BandedMass(M_R_V),
         SimpleSplines.mass_operator(qZ_d)
     )
+    return M_R_r3, K_R_r3, K_Z_dir, K_Z_dir_T, M_V_dir
+end
+
+@inline function _add_free_load_mu!(
+        out::AbstractMatrix,
+        q_mat::Matrix{R},
+        tmp_qR_f::Matrix{R},
+        r_buf::Matrix{R},
+        fs_f::FieldSpace{T}
+) where {T, R}
+    LinearAlgebra.mul!(tmp_qR_f, q_mat, fs_f.Y0T)
+    LinearAlgebra.mul!(r_buf, fs_f.X0, tmp_qR_f)
+    @inbounds for idx in eachindex(out, r_buf)
+        out[idx] += r_buf[idx]
+    end
+    return out
+end
+
+function _build_metriplectic_workspace(d::JorekViscosity{T}, model_data) where {T}
+    fs_f = model_data.fs_m
+    fs_d = model_data.fs_dir
+    nR_f, nZ_f = size(fs_f)
+    nR_d, nZ_d = size(fs_d)
+    Q_R, Q_Z = size(fs_f.W_unweighted)
+
+    M_R_r3, K_R_r3, _, K_Z_dir_T, M_V_dir = _build_mt_r3_dir_operators(fs_d)
     scratch = _JorekViscosityScratch(T, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, M_V_dir)
     return _JorekViscosityWorkspace{T, typeof(M_V_dir), typeof(scratch.work_V)}(
         M_R_r3, K_R_r3, K_Z_dir_T, M_V_dir, scratch)
@@ -323,17 +343,14 @@ function _add_jorek_residual!(
         Tv = T_q[idx]
         if Tv > zero(R)
             uv = u_q[idx]
-            q_heat[idx] = (scale_eta * convert(R, W_w[idx])) * ((uv * uv) / Tv)
+            c_wt = scale_eta * convert(R, W_w[idx])
+            q_heat[idx] = (c_wt * uv) * (uv / Tv)
         else
             q_heat[idx] = nanR
         end
     end
 
-    LinearAlgebra.mul!(ds.tmp_qR_f, q_heat, fs_f.Y0T)
-    LinearAlgebra.mul!(ds.r_st_buf, fs_f.X0, ds.tmp_qR_f)
-    @inbounds for idx in eachindex(r_stilde, ds.r_st_buf)
-        r_stilde[idx] += ds.r_st_buf[idx]
-    end
+    _add_free_load_mu!(r_stilde, q_heat, ds.tmp_qR_f, ds.r_st_buf, fs_f)
     return nothing
 end
 
@@ -405,19 +422,20 @@ function _add_jorek_jvp!(
             uv = u_q[idx]
             duv = du_q[idx]
             dTv = dT_q[idx]
-            inv_T = inv(Tv)
-            q_heat[idx] = (scale_eta * convert(R, W_w[idx])) *
-                          ((two * uv * duv) * inv_T - (uv * uv) * (dTv * inv_T) * inv_T)
+            if iszero(uv) && isfinite(duv) && isfinite(dTv)
+                q_heat[idx] = zero(R)
+            else
+                c_wt = scale_eta * convert(R, W_w[idx])
+                u_over_T = uv / Tv
+                q_heat[idx] = (two * (c_wt * duv)) * u_over_T -
+                              ((c_wt * uv) * u_over_T) * (dTv / Tv)
+            end
         else
             q_heat[idx] = nanR
         end
     end
 
-    LinearAlgebra.mul!(ds.tmp_qR_f, q_heat, fs_f.Y0T)
-    LinearAlgebra.mul!(ds.r_st_buf, fs_f.X0, ds.tmp_qR_f)
-    @inbounds for idx in eachindex(Jv_stilde, ds.r_st_buf)
-        Jv_stilde[idx] += ds.r_st_buf[idx]
-    end
+    _add_free_load_mu!(Jv_stilde, q_heat, ds.tmp_qR_f, ds.r_st_buf, fs_f)
     return nothing
 end
 
@@ -782,9 +800,12 @@ function _add_newtonian_residual!(
             dRR = eRR - tr_third
             dZZ = eZZ - tr_third
             dphi = ephi - tr_third
-            diss_pt = two_eta * (dRR * dRR + dZZ * dZZ + dphi * dphi + two * (eRZ * eRZ)) +
-                      zb_R * (trE * trE)
-            q_heat[i, j] = wV * (diss_pt / Tv)
+            c_eta = wV * two_eta
+            c_zb = wV * zb_R
+            q_heat[i, j] = ((c_eta * dRR) * (dRR / Tv) + (c_eta * dZZ) * (dZZ / Tv) +
+                            (c_eta * dphi) * (dphi / Tv) +
+                            (two * c_eta * eRZ) * (eRZ / Tv)) +
+                           (c_zb * trE) * (trE / Tv)
         else
             q_heat[i, j] = nanR
         end
@@ -796,11 +817,7 @@ function _add_newtonian_residual!(
         r_varpi[idx] += ds.r_vp_buf[idx]
     end
 
-    LinearAlgebra.mul!(ds.tmp_qR_f, q_heat, fs_f.Y0T)
-    LinearAlgebra.mul!(ds.r_st_buf, fs_f.X0, ds.tmp_qR_f)
-    @inbounds for idx in eachindex(r_stilde, ds.r_st_buf)
-        r_stilde[idx] += ds.r_st_buf[idx]
-    end
+    _add_free_load_mu!(r_stilde, q_heat, ds.tmp_qR_f, ds.r_st_buf, fs_f)
     return nothing
 end
 
@@ -901,15 +918,26 @@ function _add_newtonian_jvp!(
         Tv = T_q[i, j]
         if Tv > zero(R)
             dTv = dT_q[i, j]
-            inv_T = inv(Tv)
-            tr_third = third * trE
-            dRR = eRR - tr_third
-            dZZ = eZZ - tr_third
-            dphi = ephi - tr_third
-            diss_pt = two_eta * (dRR * dRR + dZZ * dZZ + dphi * dphi + two * (eRZ * eRZ)) +
-                      zb_R * (trE * trE)
-            ddiss_pt = two * (tRR * deRR + tZZ * deZZ + tphi * dephi + two * (tRZ * deRZ))
-            q_heat[i, j] = wV * (ddiss_pt * inv_T - diss_pt * (dTv * inv_T) * inv_T)
+            if iszero(eRR) && iszero(eZZ) && iszero(ephi) && iszero(eRZ) &&
+               isfinite(deRR) && isfinite(deZZ) && isfinite(dephi) && isfinite(deRZ) &&
+               isfinite(dTv)
+                q_heat[i, j] = zero(R)
+            else
+                tr_third = third * trE
+                dRR = eRR - tr_third
+                dZZ = eZZ - tr_third
+                dphi = ephi - tr_third
+                c_eta = wV * two_eta
+                c_zb = wV * zb_R
+                diss_over_T = ((c_eta * dRR) * (dRR / Tv) + (c_eta * dZZ) * (dZZ / Tv) +
+                               (c_eta * dphi) * (dphi / Tv) +
+                               (two * c_eta * eRZ) * (eRZ / Tv)) +
+                              (c_zb * trE) * (trE / Tv)
+                ddiss_over_T = two * (wV * tRR * (deRR / Tv) + wV * tZZ * (deZZ / Tv) +
+                                wV * tphi * (dephi / Tv) +
+                                two * (wV * tRZ * (deRZ / Tv)))
+                q_heat[i, j] = ddiss_over_T - diss_over_T * (dTv / Tv)
+            end
         else
             q_heat[i, j] = nanR
         end
@@ -921,11 +949,7 @@ function _add_newtonian_jvp!(
         Jv_varpi[idx] += ds.r_vp_buf[idx]
     end
 
-    LinearAlgebra.mul!(ds.tmp_qR_f, q_heat, fs_f.Y0T)
-    LinearAlgebra.mul!(ds.r_st_buf, fs_f.X0, ds.tmp_qR_f)
-    @inbounds for idx in eachindex(Jv_stilde, ds.r_st_buf)
-        Jv_stilde[idx] += ds.r_st_buf[idx]
-    end
+    _add_free_load_mu!(Jv_stilde, q_heat, ds.tmp_qR_f, ds.r_st_buf, fs_f)
     return nothing
 end
 
@@ -1199,14 +1223,46 @@ end
     end
 end
 
-@inline function _onsager_mobility_pt(
-        D_R::R, kap_R::R, nv::R, Tv::R, inv_gm1::R, is_fickian::Bool
+# Temperature-scaled Onsager mobility coefficients:
+# L_mm = D*n, L_mq / T = c_fick * D*n / (gamma - 1), L_qq / T^2 = kappa + (L_mq / T)^2 / L_mm.
+# Pairing with X_q_s = T * X_q = -grad(T) / T eliminates T^2 and 1/T^2 overflows algebraically.
+@inline function _onsager_scaled_mobility_pt(
+        D_R::R, kap_R::R, nv::R, inv_gm1::R, is_fickian::Bool
 ) where {R}
     Lmm = D_R * nv
-    Lmq = is_fickian ? (Lmm * Tv) * inv_gm1 : zero(R)
-    Lqq_cross = is_fickian ? (Lmq * Tv) * inv_gm1 : zero(R)
-    Lqq = kap_R * (Tv * Tv) + Lqq_cross
-    return Lmm, Lmq, Lqq
+    Lmq_s = is_fickian ? Lmm * inv_gm1 : zero(R)
+    Lqq_cross_s = is_fickian ? Lmq_s * inv_gm1 : zero(R)
+    Lqq_s = kap_R + Lqq_cross_s
+    return Lmm, Lmq_s, Lqq_s
+end
+
+@inline function _onsager_PB_shift!(
+        out_B::Matrix{R},
+        phi_eval::AbstractMatrix,
+        Hm_A_hat::AbstractMatrix,
+        model::MetriplecticMHDPotential{T},
+        ds::_OnsagerDiffusionScratch{R},
+        ::Type{R}
+) where {T, R}
+    fs_f = model.space.dynamical.m
+    fs_d = model.space.algebraic.phi
+    LinearAlgebra.mul!(ds.tmp_qR_d, fs_d.X1T, phi_eval)
+    LinearAlgebra.mul!(ds.phi_R, ds.tmp_qR_d, fs_d.Y0)
+    LinearAlgebra.mul!(ds.tmp_qR_d, fs_d.X0T, phi_eval)
+    LinearAlgebra.mul!(ds.phi_Z, ds.tmp_qR_d, fs_d.Y1)
+    R2_W_w = model.R2_W_w
+    @inbounds for idx in eachindex(ds.q_sbuf, ds.phi_R, ds.phi_Z, R2_W_w)
+        pr = ds.phi_R[idx]
+        pz = ds.phi_Z[idx]
+        ds.q_sbuf[idx] = convert(R, R2_W_w[idx]) * (pr * pr + pz * pz)
+    end
+    LinearAlgebra.mul!(ds.tmp_qR_f, ds.q_sbuf, fs_f.Y0T)
+    LinearAlgebra.mul!(ds.load_buf, fs_f.X0, ds.tmp_qR_f)
+    SimpleSplines.mass_solve!(out_B, model.M_free_mu, ds.load_buf, ds.work_free)
+    @inbounds for idx in eachindex(out_B, Hm_A_hat)
+        out_B[idx] += Hm_A_hat[idx]
+    end
+    return out_B
 end
 
 @inline function _onsager_apply_S_local!(
@@ -1277,7 +1333,6 @@ function _add_onsager_residual_core!(
         ::Type{R}
 ) where {T, R}
     fs_f = model.space.dynamical.m
-    fs_d = model.space.algebraic.phi
     nR_f, nZ_f = size(r_m)
     nR_d, nZ_d = size(r_varpi)
     Q_R, Q_Z = size(model.RW_u)
@@ -1288,23 +1343,7 @@ function _add_onsager_residual_core!(
 
     # For Type B, shift H_m by P_B(phi) = M_free_mu^{-1} load_mu(R^2 |grad phi|^2)
     Hm_use = if is_type_b
-        LinearAlgebra.mul!(ds.tmp_qR_d, fs_d.X1T, phi_eval)
-        LinearAlgebra.mul!(ds.phi_R, ds.tmp_qR_d, fs_d.Y0)
-        LinearAlgebra.mul!(ds.tmp_qR_d, fs_d.X0T, phi_eval)
-        LinearAlgebra.mul!(ds.phi_Z, ds.tmp_qR_d, fs_d.Y1)
-        R2_W_w = model.R2_W_w
-        @inbounds for idx in eachindex(ds.q_sbuf, ds.phi_R, ds.phi_Z, R2_W_w)
-            pr = ds.phi_R[idx]
-            pz = ds.phi_Z[idx]
-            ds.q_sbuf[idx] = convert(R, R2_W_w[idx]) * (pr * pr + pz * pz)
-        end
-        LinearAlgebra.mul!(ds.tmp_qR_f, ds.q_sbuf, fs_f.Y0T)
-        LinearAlgebra.mul!(ds.load_buf, fs_f.X0, ds.tmp_qR_f)
-        SimpleSplines.mass_solve!(ds.Hm_hat_B, model.M_free_mu, ds.load_buf, ds.work_free)
-        @inbounds for idx in eachindex(ds.Hm_hat_B, Hm_A_hat)
-            ds.Hm_hat_B[idx] += Hm_A_hat[idx]
-        end
-        ds.Hm_hat_B
+        _onsager_PB_shift!(ds.Hm_hat_B, phi_eval, Hm_A_hat, model, ds, R)
     else
         Hm_A_hat
     end
@@ -1358,9 +1397,6 @@ function _add_onsager_residual_core!(
             continue
         end
         nv = mv * convert(R, inv_R2_q[i])
-        inv_T = inv(Tv)
-        inv_T2 = inv_T * inv_T
-
         Hv = Hm_q[i, j]
         HR = Hm_R[i, j]
         HZ = Hm_Z[i, j]
@@ -1368,43 +1404,38 @@ function _add_onsager_residual_core!(
         TZ = T_Z[i, j]
 
         if same_T
-            inv_Td = inv_T
-            inv_Td2 = inv_T2
             TdR = TR
             TdZ = TZ
             rho = one(R)
             rhoR = zero(R)
             rhoZ = zero(R)
         else
-            inv_Td = inv(Tdv)
-            inv_Td2 = inv_Td * inv_Td
             TdR = Tden_R[i, j]
             TdZ = Tden_Z[i, j]
-            rho = Tv * inv_Td
-            rhoR = (TR * Tdv - Tv * TdR) * inv_Td2
-            rhoZ = (TZ * Tdv - Tv * TdZ) * inv_Td2
+            rho = Tv / Tdv
+            rhoR = (TR - rho * TdR) / Tdv
+            rhoZ = (TZ - rho * TdZ) / Tdv
         end
 
-        alpha = Hv * inv_Td
-        XmR = -(HR * Tdv - Hv * TdR) * inv_Td2
-        XmZ = -(HZ * Tdv - Hv * TdZ) * inv_Td2
-        beta = inv_T
-        XqR = -TR * inv_T2
-        XqZ = -TZ * inv_T2
+        alpha = Hv / Tdv
+        XmR = -(HR - alpha * TdR) / Tdv
+        XmZ = -(HZ - alpha * TdZ) / Tdv
+        XqR_s = -TR / Tv
+        XqZ_s = -TZ / Tv
 
-        Lmm, Lmq, Lqq = _onsager_mobility_pt(D_R, kap_R, nv, Tv, inv_gm1, is_fickian)
-        JmR = Lmm * XmR + Lmq * XqR
-        JmZ = Lmm * XmZ + Lmq * XqZ
-        JqR = Lmq * XmR + Lqq * XqR
-        JqZ = Lmq * XmZ + Lqq * XqZ
+        Lmm, Lmq_s, Lqq_s = _onsager_scaled_mobility_pt(D_R, kap_R, nv, inv_gm1, is_fickian)
+        JmR = Lmm * XmR + Lmq_s * XqR_s
+        JmZ = Lmm * XmZ + Lmq_s * XqZ_s
+        JqR_s = Lmq_s * XmR + Lqq_s * XqR_s
+        JqZ_s = Lmq_s * XmZ + Lqq_s * XqZ_s
 
         wV = convert(R, RW_u[i, j])
         qm_R[i, j] = wV * (rho * JmR)
         qm_Z[i, j] = wV * (rho * JmZ)
         qm_0[i, j] = wV * (rhoR * JmR + rhoZ * JmZ)
-        qs_R[i, j] = wV * (-alpha * JmR + beta * JqR)
-        qs_Z[i, j] = wV * (-alpha * JmZ + beta * JqZ)
-        qs_0[i, j] = wV * (XmR * JmR + XmZ * JmZ + XqR * JqR + XqZ * JqZ)
+        qs_R[i, j] = wV * (-alpha * JmR + JqR_s)
+        qs_Z[i, j] = wV * (-alpha * JmZ + JqZ_s)
+        qs_0[i, j] = wV * (XmR * JmR + XmZ * JmZ + XqR_s * JqR_s + XqZ_s * JqZ_s)
     end
 
     _onsager_assemble_free!(ds.r_m_buf, qm_R, qm_Z, qm_0, ds.tmp_qR_f, fs_f)
@@ -1462,10 +1493,7 @@ function _add_onsager_jvp_core!(
 
     # Type B shift P_B(phi) and its directional variation dP_B(phi; dphi)
     Hm_use, dHm_use = if is_type_b
-        LinearAlgebra.mul!(ds.tmp_qR_d, fs_d.X1T, phi_eval)
-        LinearAlgebra.mul!(ds.phi_R, ds.tmp_qR_d, fs_d.Y0)
-        LinearAlgebra.mul!(ds.tmp_qR_d, fs_d.X0T, phi_eval)
-        LinearAlgebra.mul!(ds.phi_Z, ds.tmp_qR_d, fs_d.Y1)
+        _onsager_PB_shift!(ds.Hm_hat_B, phi_eval, Hm_A_hat, model, ds, R)
         LinearAlgebra.mul!(ds.tmp_qR_d, fs_d.X1T, dphi_in)
         LinearAlgebra.mul!(ds.dphi_R, ds.tmp_qR_d, fs_d.Y0)
         LinearAlgebra.mul!(ds.tmp_qR_d, fs_d.X0T, dphi_in)
@@ -1477,18 +1505,6 @@ function _add_onsager_jvp_core!(
             end
         end
         R2_W_w = model.R2_W_w
-        @inbounds for idx in eachindex(ds.q_sbuf, ds.phi_R, ds.phi_Z, R2_W_w)
-            pr = ds.phi_R[idx]
-            pz = ds.phi_Z[idx]
-            ds.q_sbuf[idx] = convert(R, R2_W_w[idx]) * (pr * pr + pz * pz)
-        end
-        LinearAlgebra.mul!(ds.tmp_qR_f, ds.q_sbuf, fs_f.Y0T)
-        LinearAlgebra.mul!(ds.load_buf, fs_f.X0, ds.tmp_qR_f)
-        SimpleSplines.mass_solve!(ds.Hm_hat_B, model.M_free_mu, ds.load_buf, ds.work_free)
-        @inbounds for idx in eachindex(ds.Hm_hat_B, Hm_A_hat)
-            ds.Hm_hat_B[idx] += Hm_A_hat[idx]
-        end
-
         @inbounds for idx in eachindex(
             ds.q_sbuf, ds.phi_R, ds.phi_Z, ds.dphi_R, ds.dphi_Z, R2_W_w)
             ds.q_sbuf[idx] = (two * convert(R, R2_W_w[idx])) *
@@ -1577,38 +1593,32 @@ function _add_onsager_jvp_core!(
         dHR = dHm_R[i, j]
         dHZ = dHm_Z[i, j]
 
-        inv_T = inv(Tv)
-        inv_T2 = inv_T * inv_T
+        alpha = Hv / Tv
+        dalpha = (dHv - alpha * dTv) / Tv
+        XmR = -(HR - alpha * TR) / Tv
+        XmZ = -(HZ - alpha * TZ) / Tv
+        dXmR = -(dHR + XmR * dTv - dalpha * TR - alpha * dTR) / Tv
+        dXmZ = -(dHZ + XmZ * dTv - dalpha * TZ - alpha * dTZ) / Tv
 
-        alpha = Hv * inv_T
-        dalpha = (dHv - alpha * dTv) * inv_T
-        XmR = -(HR * Tv - Hv * TR) * inv_T2
-        XmZ = -(HZ * Tv - Hv * TZ) * inv_T2
-        dXmR = -(dHR + XmR * dTv - dalpha * TR - alpha * dTR) * inv_T
-        dXmZ = -(dHZ + XmZ * dTv - dalpha * TZ - alpha * dTZ) * inv_T
+        XqR_s = -TR / Tv
+        XqZ_s = -TZ / Tv
+        dXqR_s = -(dTR + XqR_s * dTv) / Tv
+        dXqZ_s = -(dTZ + XqZ_s * dTv) / Tv
 
-        beta = inv_T
-        dbeta = -(beta * dTv) * inv_T
-        XqR = -TR * inv_T2
-        XqZ = -TZ * inv_T2
-        dXqR = -(beta * dTR + dbeta * TR + XqR * dTv) * inv_T
-        dXqZ = -(beta * dTZ + dbeta * TZ + XqZ * dTv) * inv_T
-
-        Lmm, Lmq, Lqq = _onsager_mobility_pt(D_R, kap_R, nv, Tv, inv_gm1, is_fickian)
+        Lmm, Lmq_s, Lqq_s = _onsager_scaled_mobility_pt(D_R, kap_R, nv, inv_gm1, is_fickian)
         dLmm = D_R * dnv
-        dLmq = is_fickian ? (dLmm * Tv + Lmm * dTv) * inv_gm1 : zero(R)
-        dLqq_cross = is_fickian ? (dLmq * Tv + Lmq * dTv) * inv_gm1 : zero(R)
-        dLqq = (two * kap_R * Tv) * dTv + dLqq_cross
+        dLmq_s = is_fickian ? dLmm * inv_gm1 : zero(R)
+        dLqq_s = is_fickian ? dLmq_s * inv_gm1 : zero(R)
 
-        JmR = Lmm * XmR + Lmq * XqR
-        JmZ = Lmm * XmZ + Lmq * XqZ
-        JqR = Lmq * XmR + Lqq * XqR
-        JqZ = Lmq * XmZ + Lqq * XqZ
+        JmR = Lmm * XmR + Lmq_s * XqR_s
+        JmZ = Lmm * XmZ + Lmq_s * XqZ_s
+        JqR_s = Lmq_s * XmR + Lqq_s * XqR_s
+        JqZ_s = Lmq_s * XmZ + Lqq_s * XqZ_s
 
-        dJmR = dLmm * XmR + Lmm * dXmR + dLmq * XqR + Lmq * dXqR
-        dJmZ = dLmm * XmZ + Lmm * dXmZ + dLmq * XqZ + Lmq * dXqZ
-        dJqR = dLmq * XmR + Lmq * dXmR + dLqq * XqR + Lqq * dXqR
-        dJqZ = dLmq * XmZ + Lmq * dXmZ + dLqq * XqZ + Lqq * dXqZ
+        dJmR = dLmm * XmR + Lmm * dXmR + dLmq_s * XqR_s + Lmq_s * dXqR_s
+        dJmZ = dLmm * XmZ + Lmm * dXmZ + dLmq_s * XqZ_s + Lmq_s * dXqZ_s
+        dJqR_s = dLmq_s * XmR + Lmq_s * dXmR + dLqq_s * XqR_s + Lqq_s * dXqR_s
+        dJqZ_s = dLmq_s * XmZ + Lmq_s * dXmZ + dLqq_s * XqZ_s + Lqq_s * dXqZ_s
 
         wV = convert(R, RW_u[i, j])
         if is_type_b
@@ -1619,10 +1629,10 @@ function _add_onsager_jvp_core!(
         dqm_R[i, j] = wV * dJmR
         dqm_Z[i, j] = wV * dJmZ
         dqm_0[i, j] = zero(R)
-        qs_R[i, j] = wV * (-dalpha * JmR - alpha * dJmR + dbeta * JqR + beta * dJqR)
-        qs_Z[i, j] = wV * (-dalpha * JmZ - alpha * dJmZ + dbeta * JqZ + beta * dJqZ)
+        qs_R[i, j] = wV * (-dalpha * JmR - alpha * dJmR + dJqR_s)
+        qs_Z[i, j] = wV * (-dalpha * JmZ - alpha * dJmZ + dJqZ_s)
         qs_0[i, j] = wV * (dXmR * JmR + XmR * dJmR + dXmZ * JmZ + XmZ * dJmZ +
-                      dXqR * JqR + XqR * dJqR + dXqZ * JqZ + XqZ * dJqZ)
+                      dXqR_s * JqR_s + XqR_s * dJqR_s + dXqZ_s * JqZ_s + XqZ_s * dJqZ_s)
     end
 
     _onsager_assemble_free!(ds.dr_m_buf, dqm_R, dqm_Z, dqm_0, ds.tmp_qR_f, fs_f)

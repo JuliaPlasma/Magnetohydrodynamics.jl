@@ -759,6 +759,11 @@ end
                 (typeof(pc), Nothing, typeof(u), typeof(v), typeof(cache.params));
                 target_modules = (Magnetohydrodynamics,))
             @test isempty(JET.get_reports(r_ref5))
+
+            r_step = JET.report_opt(
+                step!, (typeof(u), typeof(cache));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_step))
         end
     end
 end

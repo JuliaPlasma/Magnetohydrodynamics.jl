@@ -531,3 +531,30 @@
   leaves all `3906/3906` tests passing).
 - **kind:** missing test
 - **found:** 2026-12-07 (`dg_internal_energy` extreme-scale clause)
+
+### K51 · Consistent `L^2(Ω, μ)` projection `T_bar_hat` can undershoot negative on `p = 1` sharp-gradient grids, propagating `NaN` into dissipative `dg_residual!` and `dg_jvp!`
+
+- **location:** `src/models/metriplectic_dissipation.jl:1390, 1569`
+- **evidence:** On a `p = 1` tight-aspect uniform grid (`5×4` on `[0.3, 1.7] × [-0.5, 0.5]`,
+  `blob_metriplectic_mhd(m; blobs = ((0.85, 0.05, 0.18, 0.7, 3.0),), phi0 = 0.04)`,
+  `min_m = 0.0130`), shifting `stilde .+= 0.2` creates a large boundary temperature spike whose
+  consistent `L^2(Ω, μ)` projection `T_bar_hat` (from `src/models/metriplectic_mhd.jl:1408`)
+  undershoots negative (`extrema(T_bar_q) = (-376.96, 2770.34)`) even though both endpoint
+  states have strictly positive quadrature temperature (`min_temperature = 0.952` and `1.640`).
+  Because dissipative brackets never silently clamp `T <= 0`, `dg_residual!` and `dg_jvp!`
+  propagate `NaN` (`NONFINITE` solver status).
+- **kind:** found late
+- **found:** 2026-12-07 (`OnsagerDiffusion` discrete-gradient and non-positive temperature clauses)
+
+### K52 · Tight-aspect `p = 4` `OnsagerDiffusion` Type B `jvp!` exceeds `8 * eps(T)` relative to `ForwardDiff` due to `M_free_mu` conditioning
+
+- **location:** `src/models/metriplectic_dissipation.jl:1239-1266, 1494-1520`
+- **evidence:** On a tight-aspect `5×4` `p = 4` uniform mesh (`[0.4, 1.9] × [-0.5, 0.5]`) with
+  `OnsagerDiffusion(0.05, 0.02; coupling = :type_b, cross_coupling = :fickian)` and
+  `blob_metriplectic_mhd(m; blobs = ((1.0, 0.05, 0.22, 0.7, 3.0),), phi0 = 0.04)`, the consistent
+  mass operator `M_free_mu` has condition number `κ ≈ 7915.6`, amplifying round-off in
+  `jvp!` versus `ForwardDiff` to `80.1 * eps(Float64)` / `122.6 * eps(Float32)` relative to
+  `norm(jv_ad)` (`~16 * eps(T)` scaled by `opnorm(J) * norm(v)`), whereas well-conditioned
+  `[9.5, 10.5]` `p = 1:4` domains stay within `8 * eps(T)`.
+- **kind:** found late
+- **found:** 2026-12-07 (`Analytic JVP verification` clause)
