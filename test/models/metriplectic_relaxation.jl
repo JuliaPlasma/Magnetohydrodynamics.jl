@@ -1006,6 +1006,33 @@ function _test_cdp_validation(::Type{T}) where {T <: AbstractFloat}
     JR_h, JZ_h = Magnetohydrodynamics._eval_potential_flux(sol_kw, X_huge, z_pt)
     @test isfinite(JR_h) && isfinite(JZ_h)
     @test isapprox(JR_h, q_fs; rtol = convert(T, 1e-4))
+    pot_h = sol_kw(X_huge, z_pt)
+    @test isfinite(pot_h) && isapprox(pot_h, q_fs * X_huge[1]; rtol = convert(T, 1e-4))
+    dn_h = convert(T, 0.1)
+    dT_h = convert(T, 0.2)
+    JR_hj, JZ_hj, dJR_h, dJZ_h = Magnetohydrodynamics._sol_flux_jvp(
+        sol_kw.potential, X_huge[1], X_huge[2], one(T), zero(T),
+        z_pt.n, dn_h, z_pt.T, dT_h)
+    dq_fs_h = q_fs * (dn_h / z_pt.n + convert(T, 1.5) * dT_h / z_pt.T)
+    @test isfinite(JR_hj) && isfinite(JZ_hj) && isfinite(dJR_h) && isfinite(dJZ_h)
+    @test isapprox(dJR_h, dq_fs_h; rtol = convert(T, 1e-4))
+    @test iszero(dJZ_h)
+
+    # Scalar dual/hyperdual min/max with Real and zero-tangent sqrt/^ stay finite and concrete
+    SD = Magnetohydrodynamics._ScalarDual
+    SD2 = Magnetohydrodynamics._ScalarDual2
+    d1 = SD{T}(one(T), convert(T, 2))
+    @test max(d1, convert(T, 0.5)) === d1
+    @test min(d1, convert(T, 0.5)) === SD{T}(convert(T, 0.5), zero(T))
+    @test max(convert(T, 0.5), d1) === d1
+    @test min(convert(T, 0.5), d1) === SD{T}(convert(T, 0.5), zero(T))
+    @test sqrt(SD{T}(zero(T), zero(T))) === SD{T}(zero(T), zero(T))
+    @test SD{T}(zero(T), zero(T))^convert(T, 0.5) === SD{T}(zero(T), zero(T))
+    d2 = SD2{T}(one(T), convert(T, 2), convert(T, 3), convert(T, 4))
+    @test max(d2, convert(T, 0.5)) === d2
+    @test min(d2, convert(T, 0.5)) === SD2{T}(convert(T, 0.5), zero(T), zero(T), zero(T))
+    @test sqrt(SD2{T}(zero(T), zero(T), zero(T), zero(T))) ===
+          SD2{T}(zero(T), zero(T), zero(T), zero(T))
 end
 
 @noinline function _test_cdp_sol_concrete(model_sol::MetriplecticMHDPotential{T},

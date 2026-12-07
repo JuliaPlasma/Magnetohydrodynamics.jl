@@ -16,11 +16,11 @@ end
     _ScalarDual{P}(convert(P, v), convert(P, d))
 end
 
-Base.convert(::Type{_ScalarDual{R}}, x::_ScalarDual{R}) where {R <: Real} = x
-function Base.convert(::Type{_ScalarDual{R}}, x::_ScalarDual) where {R <: Real}
+@inline _ScalarDual{R}(x::_ScalarDual{R}) where {R <: Real} = x
+@inline function _ScalarDual{R}(x::_ScalarDual) where {R <: Real}
     return _ScalarDual{R}(convert(R, x.val), convert(R, x.deriv))
 end
-function Base.convert(::Type{_ScalarDual{R}}, x::Real) where {R <: Real}
+@inline function _ScalarDual{R}(x::Real) where {R <: Real}
     return _ScalarDual{R}(convert(R, x), zero(R))
 end
 
@@ -50,8 +50,18 @@ Base.:<(a::Real, b::_ScalarDual) = a < b.val
 Base.:<=(a::_ScalarDual, b::_ScalarDual) = a.val <= b.val
 Base.:<=(a::_ScalarDual, b::Real) = a.val <= b
 Base.:<=(a::Real, b::_ScalarDual) = a <= b.val
-Base.min(a::_ScalarDual, b::_ScalarDual) = a.val <= b.val ? a : b
-Base.max(a::_ScalarDual, b::_ScalarDual) = a.val >= b.val ? a : b
+@inline function Base.min(a::_ScalarDual{R}, b::_ScalarDual{S}) where {R <: Real, S <: Real}
+    P = promote_type(R, S)
+    return a.val <= b.val ? _ScalarDual{P}(a) : _ScalarDual{P}(b)
+end
+@inline Base.min(a::_ScalarDual, b::Real) = min(promote(a, b)...)
+@inline Base.min(a::Real, b::_ScalarDual) = min(promote(a, b)...)
+@inline function Base.max(a::_ScalarDual{R}, b::_ScalarDual{S}) where {R <: Real, S <: Real}
+    P = promote_type(R, S)
+    return a.val >= b.val ? _ScalarDual{P}(a) : _ScalarDual{P}(b)
+end
+@inline Base.max(a::_ScalarDual, b::Real) = max(promote(a, b)...)
+@inline Base.max(a::Real, b::_ScalarDual) = max(promote(a, b)...)
 
 @inline Base.:+(a::_ScalarDual) = a
 @inline Base.:-(a::_ScalarDual) = _ScalarDual(-a.val, -a.deriv)
@@ -82,11 +92,13 @@ end
 end
 @inline function Base.sqrt(a::_ScalarDual{R}) where {R <: Real}
     s = sqrt(a.val)
-    return _ScalarDual{R}(s, a.deriv / (s + s))
+    d = iszero(a.deriv) ? zero(R) : a.deriv / (s + s)
+    return _ScalarDual{R}(s, d)
 end
 @inline function Base.cbrt(a::_ScalarDual{R}) where {R <: Real}
     c = cbrt(a.val)
-    return _ScalarDual{R}(c, a.deriv / (convert(R, 3) * c * c))
+    d = iszero(a.deriv) ? zero(R) : a.deriv / (convert(R, 3) * c * c)
+    return _ScalarDual{R}(c, d)
 end
 @inline function Base.hypot(a::_ScalarDual{R}, b::_ScalarDual{R}) where {R <: Real}
     h = hypot(a.val, b.val)
@@ -139,7 +151,8 @@ end
 @inline function Base.:^(a::_ScalarDual{R}, b::_ScalarDual{R}) where {R <: Real}
     p = a.val^b.val
     if iszero(b.deriv)
-        return _ScalarDual{R}(p, b.val * (a.val^(b.val - one(R))) * a.deriv)
+        d = iszero(a.deriv) ? zero(R) : b.val * (a.val^(b.val - one(R))) * a.deriv
+        return _ScalarDual{R}(p, d)
     end
     return _ScalarDual{R}(p, p * (b.deriv * log(a.val) + b.val * a.deriv / a.val))
 end
@@ -162,12 +175,12 @@ struct _ScalarDual2{R <: Real} <: Number
     d12::R
 end
 
-Base.convert(::Type{_ScalarDual2{R}}, x::_ScalarDual2{R}) where {R <: Real} = x
-function Base.convert(::Type{_ScalarDual2{R}}, x::_ScalarDual2) where {R <: Real}
+@inline _ScalarDual2{R}(x::_ScalarDual2{R}) where {R <: Real} = x
+@inline function _ScalarDual2{R}(x::_ScalarDual2) where {R <: Real}
     return _ScalarDual2{R}(
         convert(R, x.val), convert(R, x.d1), convert(R, x.d2), convert(R, x.d12))
 end
-function Base.convert(::Type{_ScalarDual2{R}}, x::Real) where {R <: Real}
+@inline function _ScalarDual2{R}(x::Real) where {R <: Real}
     z = zero(R)
     return _ScalarDual2{R}(convert(R, x), z, z, z)
 end
@@ -206,8 +219,20 @@ Base.:<(a::Real, b::_ScalarDual2) = a < b.val
 Base.:<=(a::_ScalarDual2, b::_ScalarDual2) = a.val <= b.val
 Base.:<=(a::_ScalarDual2, b::Real) = a.val <= b
 Base.:<=(a::Real, b::_ScalarDual2) = a <= b.val
-Base.min(a::_ScalarDual2, b::_ScalarDual2) = a.val <= b.val ? a : b
-Base.max(a::_ScalarDual2, b::_ScalarDual2) = a.val >= b.val ? a : b
+@inline function Base.min(
+        a::_ScalarDual2{R}, b::_ScalarDual2{S}) where {R <: Real, S <: Real}
+    P = promote_type(R, S)
+    return a.val <= b.val ? _ScalarDual2{P}(a) : _ScalarDual2{P}(b)
+end
+@inline Base.min(a::_ScalarDual2, b::Real) = min(promote(a, b)...)
+@inline Base.min(a::Real, b::_ScalarDual2) = min(promote(a, b)...)
+@inline function Base.max(
+        a::_ScalarDual2{R}, b::_ScalarDual2{S}) where {R <: Real, S <: Real}
+    P = promote_type(R, S)
+    return a.val >= b.val ? _ScalarDual2{P}(a) : _ScalarDual2{P}(b)
+end
+@inline Base.max(a::_ScalarDual2, b::Real) = max(promote(a, b)...)
+@inline Base.max(a::Real, b::_ScalarDual2) = max(promote(a, b)...)
 
 @inline function _hd2_chain(a::_ScalarDual2{R}, f::R, df::R, d2f::R) where {R <: Real}
     return _ScalarDual2{R}(
@@ -253,12 +278,18 @@ end
 end
 @inline function Base.sqrt(a::_ScalarDual2{R}) where {R <: Real}
     s = sqrt(a.val)
+    if iszero(a.d1) && iszero(a.d2) && iszero(a.d12)
+        return _ScalarDual2{R}(s)
+    end
     df = inv(s + s)
     d2f = -df / (a.val + a.val)
     return _hd2_chain(a, s, df, d2f)
 end
 @inline function Base.cbrt(a::_ScalarDual2{R}) where {R <: Real}
     c = cbrt(a.val)
+    if iszero(a.d1) && iszero(a.d2) && iszero(a.d12)
+        return _ScalarDual2{R}(c)
+    end
     df = inv(convert(R, 3) * c * c)
     d2f = -convert(R, 2) * df / (convert(R, 3) * a.val)
     return _hd2_chain(a, c, df, d2f)
@@ -328,6 +359,9 @@ end
 @inline function Base.:^(a::_ScalarDual2{R}, b::_ScalarDual2{R}) where {R <: Real}
     if iszero(b.d1) && iszero(b.d2) && iszero(b.d12)
         p = a.val^b.val
+        if iszero(a.d1) && iszero(a.d2) && iszero(a.d12)
+            return _ScalarDual2{R}(p)
+        end
         df = b.val * (a.val^(b.val - one(R)))
         d2f = b.val * (b.val - one(R)) * (a.val^(b.val - convert(R, 2)))
         return _hd2_chain(a, p, df, d2f)
@@ -346,28 +380,6 @@ end
 # ---------------------------------------------------------------------------
 # Shared coefficient validation helpers
 # ---------------------------------------------------------------------------
-
-function _validate_relax_nonneg_real(
-        owner::String, name::String, @nospecialize(val), ::Type{T}
-) where {T <: AbstractFloat}
-    if !(val isa Real) || val isa Bool || !isfinite(val) || val < 0
-        throw(ArgumentError(
-            "$owner: $name must be a finite Real >= 0 (not Bool), got $(repr(val))"))
-    end
-    val_f = val isa AbstractFloat ? val : float(val)
-    if !(val_f isa AbstractFloat)
-        throw(ArgumentError(
-            "$owner: float($name) must be an AbstractFloat, got $(typeof(val_f)) for $name = $(repr(val))"))
-    end
-    val_T = convert(T, val)
-    isfinite(val_T) || throw(ArgumentError(
-        "$owner: $name overflows in $T for $name = $(repr(val))"))
-    if val > 0 && iszero(val_T)
-        throw(ArgumentError(
-            "$owner: positive $name underflows to zero in $T for $name = $(repr(val))"))
-    end
-    return iszero(val_T) ? zero(T) : val_T
-end
 
 function _validate_relax_pos_real(
         owner::String, name::String, @nospecialize(val), ::Type{T}
@@ -429,7 +441,7 @@ struct MetriplecticDoubleBracket{A} <: AbstractMetriplecticDissipation
     function MetriplecticDoubleBracket{T}(alpha) where {T <: AbstractFloat}
         isconcretetype(T) || throw(ArgumentError(
             "MetriplecticDoubleBracket: type parameter T must be a concrete AbstractFloat type, got $T"))
-        alpha_T = _validate_relax_nonneg_real("MetriplecticDoubleBracket", "alpha", alpha, T)
+        alpha_T = _validate_toroidal_diss_coeff("MetriplecticDoubleBracket", "alpha", alpha, T)
         return new{T}(alpha_T)
     end
     function MetriplecticDoubleBracket(alpha)
@@ -471,7 +483,7 @@ end
 function _adapt_metriplectic_dissipation(
         d::MetriplecticDoubleBracket{<:AbstractFloat}, ::Type{T}, pR::Int, pZ::Int
 ) where {T <: AbstractFloat}
-    alpha_T = _validate_relax_nonneg_real("MetriplecticDoubleBracket", "alpha", d.alpha, T)
+    alpha_T = _validate_toroidal_diss_coeff("MetriplecticDoubleBracket", "alpha", d.alpha, T)
     return MetriplecticDoubleBracket{T}(alpha_T)
 end
 
@@ -829,7 +841,7 @@ struct GlobalRelaxation{T <: AbstractFloat} <: AbstractMetriplecticDissipation
             throw(ArgumentError(
                 "GlobalRelaxation: weight must be :mu or :V, got $(repr(weight))"))
         end
-        g_T = _validate_relax_nonneg_real("GlobalRelaxation", "gamma0", gamma0, T)
+        g_T = _validate_toroidal_diss_coeff("GlobalRelaxation", "gamma0", gamma0, T)
         return new{T}(g_T, weight)
     end
 end
@@ -865,7 +877,7 @@ end
 function _adapt_metriplectic_dissipation(
         d::GlobalRelaxation, ::Type{T}, pR::Int, pZ::Int
 ) where {T <: AbstractFloat}
-    g_T = _validate_relax_nonneg_real("GlobalRelaxation", "gamma0", d.gamma0, T)
+    g_T = _validate_toroidal_diss_coeff("GlobalRelaxation", "gamma0", d.gamma0, T)
     return GlobalRelaxation{T}(g_T; weight = d.weight)
 end
 
@@ -1896,9 +1908,12 @@ end
     if !(Tv > zero(R) && nv > zero(R))
         return convert(R, NaN)
     end
-    D, _ = _sol_denom_and_beta(X[1], X[2], nv, Tv, kappa, alpha_fs)
-    q0 = kappa * Tv * Tv
-    return q0 * (X[1] * X[1] + X[2] * X[2]) / (D + one(R))
+    D, beta = _sol_denom_and_beta(X[1], X[2], nv, Tv, kappa, alpha_fs)
+    q_fs = alpha_fs * nv * (Tv * sqrt(Tv))
+    inv_Dp1 = inv(D + one(R))
+    uR = (beta * X[1]) * inv_Dp1
+    uZ = (beta * X[2]) * inv_Dp1
+    return q_fs * (uR * X[1] + uZ * X[2])
 end
 
 @inline function _sol_flux(lim::_SOLFluxLimiter, X::NTuple{2, R}, z) where {R <: Real}
@@ -1930,21 +1945,18 @@ end
     two = convert(R, 2)
     half = inv(two)
     q0 = kappa * Tv * Tv
-    dq0 = two * kappa * Tv * dTv
     invD = inv(D)
     c = q0 * invD
-    dbeta = beta * (half * dTv / Tv - dnv / nv)
-    X2 = XR * XR + XZ * XZ
-    # D * dD = beta * dbeta * X2 + beta^2 * (XR * dXR + XZ * dXZ)
-    # Divide by D^2 safely via invD
-    b_invD = beta * invD
-    db_invD = dbeta * invD
-    dD_over_D = b_invD * (db_invD * X2 + b_invD * (XR * dXR + XZ * dXZ))
-    dc = dq0 * invD - c * dD_over_D
     JR = c * XR
     JZ = c * XZ
-    dJR = dc * XR + c * dXR
-    dJZ = dc * XZ + c * dXZ
+    b_invD = beta * invD
+    uR = (beta * XR) * invD
+    uZ = (beta * XZ) * invD
+    dbeta_over_beta = half * dTv / Tv - dnv / nv
+    dD_over_D = dbeta_over_beta * (uR * uR + uZ * uZ) + b_invD * (uR * dXR + uZ * dXZ)
+    dlog_c = two * dTv / Tv - dD_over_D
+    dJR = dlog_c * JR + c * dXR
+    dJZ = dlog_c * JZ + c * dXZ
     return JR, JZ, dJR, dJZ
 end
 
@@ -1987,7 +1999,7 @@ struct ConvexDissipationPotential{P, G} <: AbstractMetriplecticDissipation
     function ConvexDissipationPotential{T}(kappa, alpha_fs) where {T <: AbstractFloat}
         isconcretetype(T) || throw(ArgumentError(
             "ConvexDissipationPotential: type parameter T must be a concrete AbstractFloat type, got $T"))
-        k_T = _validate_relax_nonneg_real("ConvexDissipationPotential", "kappa", kappa, T)
+        k_T = _validate_toroidal_diss_coeff("ConvexDissipationPotential", "kappa", kappa, T)
         a_T = _validate_relax_pos_real("ConvexDissipationPotential", "alpha_fs", alpha_fs, T)
         lim = _SOLFluxLimiter{T}(k_T, a_T)
         return new{_SOLFluxLimiter{T}, Nothing}(lim, nothing)
@@ -2049,7 +2061,7 @@ function _adapt_metriplectic_dissipation(
         d::ConvexDissipationPotential{_SOLFluxLimiter{S}, Nothing},
         ::Type{T}, pR::Int, pZ::Int
 ) where {S <: AbstractFloat, T <: AbstractFloat}
-    k_T = _validate_relax_nonneg_real("ConvexDissipationPotential", "kappa", d.potential.kappa, T)
+    k_T = _validate_toroidal_diss_coeff("ConvexDissipationPotential", "kappa", d.potential.kappa, T)
     a_T = _validate_relax_pos_real(
         "ConvexDissipationPotential", "alpha_fs", d.potential.alpha_fs, T)
     return ConvexDissipationPotential{T}(k_T, a_T)
