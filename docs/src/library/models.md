@@ -13,6 +13,10 @@ DoubleBracketDissipation
 ToroidalMHDDissipation
 AbstractMetriplecticDissipation
 CompositeDissipation
+MetriplecticDoubleBracket
+GlobalRelaxation
+StateDependentClosure
+ConvexDissipationPotential
 ```
 
 ## Spatial Field Models

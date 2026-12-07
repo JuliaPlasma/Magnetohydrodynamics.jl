@@ -33,6 +33,20 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### New Features
 
+- **Metriplectic relaxation brackets, $\mathcal{T}$-even closures, and convex dissipation
+  potentials (`MetriplecticDoubleBracket`, `GlobalRelaxation`, `StateDependentClosure`, and
+  `ConvexDissipationPotential`).** Added four composable `AbstractMetriplecticDissipation`
+  operators for `MetriplecticMHDPotential` supporting `CompositeDissipation`, exact analytic
+  `jvp!`/`dg_jvp!`, and zero-allocation hot paths in `Float64` and `Float32`:
+  `MetriplecticDoubleBracket(alpha)` for scalar or spatially varying (including wall-vanishing)
+  local Casimir-preserving relaxation conserving $H_h$, $M_h$, and pure-mass Casimirs under
+  `DiscreteGradient()` with $\Delta S_h \ge 0$; `GlobalRelaxation(gamma0; weight = :mu | :V)`
+  implementing the mass-projected global Cauchy–Schwarz bracket relaxing toward isoenergetic
+  equilibrium ($\delta S \parallel \delta H$) without cancellation; `StateDependentClosure`
+  wrapping nonnegative $(\eta(z), \zeta_b(z), \alpha(z))$ closures with algebraic
+  $\mathcal{T}$-even symmetrization; and `ConvexDissipationPotential` implementing non-quadratic
+  GENERIC dissipation potentials including a smooth free-streaming SOL heat-flux limiter
+  saturating at $q_{\mathrm{fs}} = \alpha_{\mathrm{fs}} n T^{3/2}$.
 - **Metriplectic reduced MHD foundation (`MetriplecticMHDPotential`,
   `AbstractMetriplecticDissipation`, `CompositeDissipation`, `MetriplecticMHDPreconditioner`,
   `time_reversal`, `time_reversal!`, `logmean`, `dg_internal_energy`,

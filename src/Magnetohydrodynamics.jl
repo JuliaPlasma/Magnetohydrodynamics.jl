@@ -19,7 +19,9 @@ export bracket!, bracket, bracket_jvp!, bracket_jvp, trilinear_form
 export AbstractFieldModel, ReducedMHD, IdealMHD, InertialMHD, ToroidalMHDPotential,
        ToroidalMHDClebsch, MetriplecticMHDPotential
 export AbstractDissipation, DoubleBracketDissipation, ToroidalMHDDissipation,
-       AbstractMetriplecticDissipation, CompositeDissipation
+       AbstractMetriplecticDissipation, CompositeDissipation,
+       MetriplecticDoubleBracket, GlobalRelaxation, StateDependentClosure,
+       ConvexDissipationPotential
 export field_space, layout, state_length, has_gauge
 export mass_apply!, residual!, jvp!, project_constraints!
 export time_reversal, time_reversal!, logmean, dg_internal_energy
@@ -58,6 +60,7 @@ include("models/toroidal_mhd.jl")
 include("solvers/toroidal_preconditioner.jl")
 include("models/thermodynamics.jl")
 include("models/metriplectic_mhd.jl")
+include("models/metriplectic_relaxation.jl")
 include("solvers/metriplectic_preconditioner.jl")
 include("io.jl")
 include("plots.jl")
