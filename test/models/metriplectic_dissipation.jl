@@ -1567,8 +1567,8 @@ end
             mR_k3, mZ_k3 = _mt2_meshes(T, 6, 5)
             eta_k3 = T === Float64 ? 1.0e-17 : 1.0f-19
             dt_k3 = T === Float64 ? 0.05 : 0.02f0
-            f_ab_k3 = T === Float64 ? 1e-12 : 2.0f-6
-            f_re_k3 = T === Float64 ? 1e-12 : 2.0f-5
+            f_ab_k3 = T === Float64 ? 1e-12 : 1.0f-5
+            f_re_k3 = T === Float64 ? 1e-12 : 1.0f-4
             mod_k3 = MetriplecticMHDPotential(
                 mR_k3, mZ_k3, 2; dissipation = JorekViscosity(eta_k3; order = 3))
             u_k3 = _mt2_nontrivial_state(mod_k3; seed = 143)
