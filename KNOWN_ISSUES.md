@@ -585,3 +585,40 @@
   naming the other floating-point precision still passes the assertion.
 - **kind:** missing test
 - **found:** 2026-12-08 (`JorekViscosity` `R^3` domain-guard clause)
+
+### K55 · `MetriplecticMHDPotential` under `wall_bc = :dirichlet` with Type B `OnsagerDiffusion` solves `mdot` on unpinned boundary DOFs
+
+- **location:** `src/models/metriplectic_dissipation.jl:1452`
+- **evidence:** Under `wall_bc = :dirichlet` with `OnsagerDiffusion(D > 0; coupling = :type_b)`
+  and `phi0 = 0.05` on `[9.5, 10.5] × [-0.5, 0.5]` (`blobs = ((10.0, 0.0, 0.18, 0.5, 5.0),)`,
+  4 `DiscreteGradient()` steps at `dt = 0.01`), `_add_onsager_residual_core!` computes
+  `SimpleSplines.mass_solve!(ds.mdot, model.M_free_mu, ds.r_m_buf, ds.work_free)` on unpinned
+  `Free()` DOFs even though boundary density DOFs are pinned (`mdot[bnd] = 0`). The resulting
+  boundary flux diverges from `MetriplecticMHDVelocity` Type B (`dK_p = +0.001389` vs
+  `dK_v = +0.005646` at `6×6`; `+0.002528` vs `+0.004521` at `12×12`).
+- **kind:** upstream
+- **found:** 2026-12-08 (`MetriplecticMHDVelocity` discrete isomorphism clause)
+
+### K56 · Consistent `L^2_V` projection `T_hat` can undershoot negative on coarse `4×3` `p = 2` grids with sharp default `blob_metriplectic_mhd`
+
+- **location:** `src/models/metriplectic_velocity_mhd.jl:1277`
+- **evidence:** On a coarse `4×3` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`),
+  `blob_metriplectic_mhd(m; phi0 = 0.02)` (default sharp width `w = 0.08`, `A_T = 20`) has
+  strictly positive pointwise density and temperature (`min_density = 0.10002`,
+  `min_temperature = 0.1095`), but its consistent `L^2_V` B-spline projection `T_hat` undershoots
+  negative (`minimum(Th_q) = -69.89`), propagating `NaN` in dissipative `residual!` and `jvp!`
+  because the decided non-clamping contract never clamps `T <= 0`.
+- **kind:** found late
+- **found:** 2026-12-08 (`MetriplecticMHDVelocity` non-clamping and consistent-projection clauses)
+
+### K57 · `OnsagerDiffusion` entropy production rate scales quartically (`~ w^4`), overflowing `Float64` (`w >= 1e100`) and `Float32` (`w >= 1e15`)
+
+- **location:** `src/models/metriplectic_velocity_mhd.jl:1925-1943`
+- **evidence:** Because `Hn ~ |w|^2`, `Xm ~ |w|^2`, and `Jm ~ |w|^2`, the Onsager entropy
+  production density `XmR * JmR + XmZ * JmZ` scales as `|w|^4`. On a `4×3` `p = 2` mesh with
+  `OnsagerDiffusion(0.02, 0.01; coupling = :type_a)`, `residual!` remains finite up to
+  `w = 1e75` in `Float64` (`maximum(abs, rS) = 7.72e304`), then overflows to `Inf - Inf = NaN`
+  at `w >= 1e100` (`Float64`) and `w >= 1e15` (`Float32`) where the mathematical result itself
+  exceeds `floatmax(T)`.
+- **kind:** found late
+- **found:** 2026-12-08 (`MetriplecticMHDVelocity` `OnsagerDiffusion` residual and JVP clause)

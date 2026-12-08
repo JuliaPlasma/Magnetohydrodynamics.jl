@@ -784,7 +784,9 @@ end
 
             for m in (
                 MetriplecticMHDVelocity(mR, mZ, 2),
-                MetriplecticMHDVelocity(mR, mZ, 2; dissipation = diss)
+                MetriplecticMHDVelocity(mR, mZ, 2; dissipation = diss),
+                MetriplecticMHDVelocity(
+                mR, mZ, 2; dissipation = diss, wall_bc = :dirichlet)
             )
                 n = state_length(m)
                 u = zeros(T, n)
@@ -792,6 +794,7 @@ end
                 v = zeros(T, n)
                 out = zeros(T, n)
                 n_mat = zeros(T, size(field_space(m).dynamical.n)...)
+                n_vec = vec(n_mat)
                 nw = prod(size(m.complex.V1[1])) + prod(size(m.complex.V1[2]))
                 w_in = zeros(T, nw)
                 w_out = zeros(T, nw)
@@ -832,6 +835,11 @@ end
                     leray_project!, (typeof(w_out), typeof(m), typeof(n_mat), typeof(w_in));
                     target_modules = (Magnetohydrodynamics,))
                 @test isempty(JET.get_reports(r_leray))
+
+                r_leray_vec = JET.report_opt(
+                    leray_project!, (typeof(w_out), typeof(m), typeof(n_vec), typeof(w_in));
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_leray_vec))
 
                 r_tr = JET.report_opt(
                     time_reversal!, (typeof(out), typeof(m), typeof(u));

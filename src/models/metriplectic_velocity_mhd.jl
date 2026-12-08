@@ -400,6 +400,7 @@ struct MetriplecticMHDVelocity{
     M_Z_fT::SparseArrays.SparseMatrixCSC{T, Int}
     M_V_free::MVF
     M_dir_mu::MDM
+    M_V_int::MDM
     M_1RR_R3::SparseArrays.SparseMatrixCSC{T, Int}
     M_1RZ_T::SparseArrays.SparseMatrixCSC{T, Int}
     M_1ZR_R3::SparseArrays.SparseMatrixCSC{T, Int}
@@ -569,6 +570,12 @@ function MetriplecticMHDVelocity(
         SimpleSplines.BandedMass(M_R_dmu),
         SimpleSplines.mass_operator(qZ_d)
     )
+    M_R_dV = SparseArrays.SparseMatrixCSC{T, Int}(
+        SimpleSplines.weighted_matrix(qR_d, identity, 0, 0))
+    M_V_int = SimpleSplines.KroneckerMass(
+        SimpleSplines.BandedMass(M_R_dV),
+        SimpleSplines.mass_operator(qZ_d)
+    )
 
     M_1RR_R3 = SparseArrays.SparseMatrixCSC{T, Int}(
         SimpleSplines.weighted_matrix(q1RR, r -> r * r * r, 0, 0))
@@ -644,7 +651,7 @@ function MetriplecticMHDVelocity(
         dr, mfs, fs_dir, lay, wall_bc, gamma_T, n_bg_T, T_bg_T,
         R_min, R_max, Z_min, Z_max, R0,
         Dx, DxT, Dy, DyT,
-        M_R_V, M_Z_fT, M_V_free, M_dir_mu,
+        M_R_V, M_Z_fT, M_V_free, M_dir_mu, M_V_int,
         M_1RR_R3, M_1RZ_T, M_1ZR_R3, M_1ZZ_T, M_2R, M_2Z_T,
         X0_1R, X0T_1R, X1_1R, X1T_1R, Y0_1R, Y0T_1R, Y1_1R, Y1T_1R,
         X0_1Z, X0T_1Z, X1_1Z, X1T_1Z, Y0_1Z, Y0T_1Z, Y1_1Z, Y1T_1Z,
@@ -756,6 +763,34 @@ end
     return dst
 end
 
+# Solve for mass rate ndot: zero boundary DOFs and solve interior DOFs via M_V_int when
+# wall_bc = :dirichlet pins boundary density DOFs; otherwise solve on full V0_free.
+@inline function _vel_solve_ndot!(
+        dst::Matrix{R},
+        model::MetriplecticMHDVelocity{T},
+        rhs::Matrix{R},
+        w::_VelMHDWorkspace{R}
+) where {T, R}
+    if _vel_pin_wall_n(model)
+        fill!(dst, zero(R))
+        nR_f, nZ_f = size(rhs)
+        tmp_in = w.tmp_d
+        tmp_out = w.tmp_d2
+        @inbounds for j in 2:(nZ_f - 1), i in 2:(nR_f - 1)
+
+            tmp_in[i - 1, j - 1] = rhs[i, j]
+        end
+        SimpleSplines.mass_solve!(tmp_out, model.M_V_int, tmp_in, w.work_dir)
+        @inbounds for j in 2:(nZ_f - 1), i in 2:(nR_f - 1)
+
+            dst[i, j] = tmp_out[i - 1, j - 1]
+        end
+    else
+        SimpleSplines.mass_solve!(dst, model.M_V_free, rhs, w.work_free)
+    end
+    return dst
+end
+
 # Apply A_n * phi = dr.G' * M_{n R^3} * dr.G * phi = S_{n R^2} * phi on shared quadrature.
 function _vel_apply_An_precomputed!(
         out::Matrix{T},
@@ -789,31 +824,147 @@ end
 
 function _vel_eval_congruent_scaling!(
         pw::_VelPCGWorkspace{T},
-        model::MetriplecticMHDVelocity{T},
         n_mat::AbstractMatrix,
+        n_scale::T,
         fn::String
 ) where {T}
     LinearAlgebra.mul!(pw.tmp_nodes, pw.E_R, n_mat)
     LinearAlgebra.mul!(pw.n_nodes, pw.tmp_nodes, pw.E_Z_T)
-    inv_sqrt_nR3 = _mt_inv_sqrt_nR3(model.n_bg, model.R0)
-    neg_exp = -convert(T, 0.15)
-    n_bg = model.n_bg
+    neg_exp = -inv(convert(T, 2))
+    log_ns = log(n_scale)
     n_nodes = pw.n_nodes
     D_out = pw.D
+    d_min = T(Inf)
+    d_max = zero(T)
     @inbounds for idx in eachindex(n_nodes, D_out)
         nv = convert(T, n_nodes[idx])
         if !(isfinite(nv) && nv > zero(T))
             throw(ArgumentError(
                 "$fn: density n must be finite and strictly positive at interior Greville nodes, got $nv"))
         end
-        d_val = ((nv / n_bg)^neg_exp) * inv_sqrt_nR3
+        d_val = exp(neg_exp * (log(nv) - log_ns))
         if !(isfinite(d_val) && d_val > zero(T))
             throw(ArgumentError(
                 "$fn: congruent density scaling overflowed or underflowed in $T for n = $nv"))
         end
         D_out[idx] = d_val
+        if d_val < d_min
+            d_min = d_val
+        end
+        if d_val > d_max
+            d_max = d_val
+        end
+    end
+    # Center D symmetrically around 1 via an exact power-of-2 shift so D^2 stays well-scaled
+    # even under extreme density contrasts.
+    shift = (exponent(d_min) + exponent(d_max)) ÷ 2
+    if shift != 0
+        inv_s = ldexp(one(T), -shift)
+        @inbounds for idx in eachindex(D_out)
+            D_out[idx] *= inv_s
+        end
     end
     return D_out
+end
+
+function _vel_pcg_pass!(
+        x_out::Matrix{T},
+        b::Matrix{T},
+        model::MetriplecticMHDVelocity{T},
+        pw::_VelPCGWorkspace{T},
+        fn::String
+) where {T}
+    b_max = zero(T)
+    @inbounds for idx in eachindex(b)
+        ab = abs(b[idx])
+        isfinite(ab) || throw(ArgumentError("$fn: Leray right-hand side is non-finite"))
+        if ab > b_max
+            b_max = ab
+        end
+    end
+    if iszero(b_max)
+        fill!(x_out, zero(T))
+        return true
+    end
+
+    b_scale = ldexp(one(T), exponent(b_max))
+    r = pw.r
+    z = pw.z
+    p = pw.p
+    Ap = pw.Ap
+    D = pw.D
+    tmp_ps = pw.tmp_ps
+
+    fill!(x_out, zero(T))
+    s_sq = zero(T)
+    @inbounds for idx in eachindex(r, b)
+        rv = b[idx] / b_scale
+        r[idx] = rv
+        s_sq += rv * rv
+    end
+    b_scaled_norm = sqrt(s_sq)
+    tol_strict = eps(T) * b_scaled_norm
+    tol_soft = convert(T, 8) * eps(T) * b_scaled_norm
+
+    _mt_apply_congruent_poisson!(z, D, tmp_ps, pw.poisson_solver, r)
+    rz = convert(T, LinearAlgebra.dot(r, z))
+    if !(isfinite(rz) && rz > zero(T))
+        throw(ArgumentError("$fn: Leray preconditioner failed SPD check"))
+    end
+    copyto!(p, z)
+
+    maxiter = max(200, 4 * length(b))
+    prev_norm = b_scaled_norm
+    converged = false
+    for k in 1:maxiter
+        _vel_apply_An_precomputed!(Ap, model, p, pw)
+        pAp = convert(T, LinearAlgebra.dot(p, Ap))
+        if !(isfinite(pAp) && pAp > zero(T))
+            throw(ArgumentError("$fn: Leray elliptic operator is not symmetric positive definite"))
+        end
+        alpha = rz / pAp
+        if !isfinite(alpha)
+            throw(ArgumentError("$fn: Leray PCG encountered non-finite step size"))
+        end
+        @inbounds for idx in eachindex(x_out, p, r, Ap)
+            x_out[idx] += alpha * p[idx]
+            r[idx] -= alpha * Ap[idx]
+        end
+        r_norm = convert(T, LinearAlgebra.norm(r))
+        if !isfinite(r_norm)
+            throw(ArgumentError("$fn: Leray PCG residual became non-finite"))
+        end
+        if r_norm <= tol_strict || (r_norm <= tol_soft && r_norm >= prev_norm)
+            converged = true
+            break
+        end
+        if k == maxiter
+            break
+        end
+        prev_norm = r_norm
+        _mt_apply_congruent_poisson!(z, D, tmp_ps, pw.poisson_solver, r)
+        rz_new = convert(T, LinearAlgebra.dot(r, z))
+        if !isfinite(rz_new)
+            throw(ArgumentError("$fn: Leray PCG preconditioner dot product became non-finite"))
+        end
+        if rz_new <= zero(T)
+            if r_norm <= tol_soft
+                converged = true
+                break
+            end
+            throw(ArgumentError("$fn: Leray preconditioner failed SPD check"))
+        end
+        beta = rz_new / rz
+        @inbounds for idx in eachindex(p, z)
+            p[idx] = z[idx] + beta * p[idx]
+        end
+        rz = rz_new
+    end
+
+    @inbounds for idx in eachindex(x_out)
+        x_out[idx] *= b_scale
+    end
+    return converged
 end
 
 function _vel_pcg_solve!(
@@ -837,71 +988,33 @@ function _vel_pcg_solve!(
         return phi
     end
 
-    x = pw.phi_sol
-    r = pw.r
-    z = pw.z
-    p = pw.p
-    Ap = pw.Ap
-    D = pw.D
-    tmp_ps = pw.tmp_ps
+    rhs_norm = convert(T, LinearAlgebra.norm(b))
+    _vel_pcg_pass!(phi, b, model, pw, fn)
 
-    fill!(x, zero(T))
-    s_sq = zero(T)
-    @inbounds for idx in eachindex(r, b)
-        rv = b[idx] / b_max
-        r[idx] = rv
-        s_sq += rv * rv
+    # One residual-correction (iterative refinement) pass eliminates recursive PCG drift
+    # on high-degree (p = 4) and high-contrast density fields.
+    _vel_apply_An_precomputed!(pw.Ap, model, phi, pw)
+    @inbounds for idx in eachindex(b, pw.Ap)
+        b[idx] -= pw.Ap[idx]
     end
-    b_scaled_norm = sqrt(s_sq)
-    tol_strict = convert(T, 2) * eps(T) * b_scaled_norm
-    tol_soft = convert(T, 16) * eps(T) * b_scaled_norm
-
-    _mt_apply_congruent_poisson!(z, D, tmp_ps, pw.poisson_solver, r)
-    rz = convert(T, LinearAlgebra.dot(r, z))
-    if !(isfinite(rz) && rz > zero(T))
-        throw(ArgumentError("$fn: Leray preconditioner failed SPD check"))
+    r_true_norm = convert(T, LinearAlgebra.norm(b))
+    if !isfinite(r_true_norm)
+        throw(ArgumentError("$fn: Leray PCG residual became non-finite"))
     end
-    copyto!(p, z)
-
-    maxiter = max(200, 4 * length(b))
-    prev_norm = b_scaled_norm
-    for k in 1:maxiter
-        _vel_apply_An_precomputed!(Ap, model, p, pw)
-        pAp = convert(T, LinearAlgebra.dot(p, Ap))
-        if !(isfinite(pAp) && pAp > zero(T))
-            throw(ArgumentError("$fn: Leray elliptic operator is not symmetric positive definite"))
+    if r_true_norm > zero(T)
+        _vel_pcg_pass!(pw.phi_sol, b, model, pw, fn)
+        @inbounds for idx in eachindex(phi, pw.phi_sol)
+            phi[idx] += pw.phi_sol[idx]
         end
-        alpha = rz / pAp
-        if !isfinite(alpha)
-            throw(ArgumentError("$fn: Leray PCG encountered non-finite step size"))
+        _vel_apply_An_precomputed!(pw.Ap, model, pw.phi_sol, pw)
+        @inbounds for idx in eachindex(b, pw.Ap)
+            b[idx] -= pw.Ap[idx]
         end
-        @inbounds for idx in eachindex(x, p, r, Ap)
-            x[idx] += alpha * p[idx]
-            r[idx] -= alpha * Ap[idx]
-        end
-        r_norm = convert(T, LinearAlgebra.norm(r))
-        if !isfinite(r_norm)
-            throw(ArgumentError("$fn: Leray PCG residual became non-finite"))
-        end
-        if r_norm <= tol_strict || (r_norm <= tol_soft && r_norm >= prev_norm) ||
-           k == maxiter
-            break
-        end
-        prev_norm = r_norm
-        _mt_apply_congruent_poisson!(z, D, tmp_ps, pw.poisson_solver, r)
-        rz_new = convert(T, LinearAlgebra.dot(r, z))
-        if !(isfinite(rz_new) && rz_new > zero(T))
-            break
-        end
-        beta = rz_new / rz
-        @inbounds for idx in eachindex(p, z)
-            p[idx] = z[idx] + beta * p[idx]
-        end
-        rz = rz_new
+        r_true_norm = convert(T, LinearAlgebra.norm(b))
     end
-
-    @inbounds for idx in eachindex(phi, x)
-        phi[idx] = x[idx] * b_max
+    if !(isfinite(r_true_norm) && r_true_norm <= sqrt(eps(T)) * rhs_norm)
+        throw(ArgumentError(
+            "$fn: Leray PCG did not converge (relative residual = $(r_true_norm / rhs_norm))"))
     end
     return phi
 end
@@ -924,35 +1037,84 @@ function _leray_project_matrices!(
         isfinite(n_mat[idx]) || throw(ArgumentError(
             "$fn: density n must be finite and strictly positive, got $(n_mat[idx])"))
     end
+    w_max = zero(T)
     @inbounds for idx in eachindex(wR_in)
-        isfinite(wR_in[idx]) || throw(ArgumentError(
+        v = wR_in[idx]
+        isfinite(v) || throw(ArgumentError(
             "$fn: w_in contains non-finite entries"))
+        av = abs(v)
+        if av > w_max
+            w_max = av
+        end
     end
     @inbounds for idx in eachindex(wZ_in)
-        isfinite(wZ_in[idx]) || throw(ArgumentError(
+        v = wZ_in[idx]
+        isfinite(v) || throw(ArgumentError(
             "$fn: w_in contains non-finite entries"))
+        av = abs(v)
+        if av > w_max
+            w_max = av
+        end
     end
 
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, n_mat)
     LinearAlgebra.mul!(w.n1_q, w.tmp_qR_f, fs_n.Y0)
     n1_q = w.n1_q
-    R3W_u = model.R3W_u
-    coeff_q = pw.coeff_q
-    @inbounds for idx in eachindex(n1_q, R3W_u, coeff_q)
+    n_max = zero(T)
+    @inbounds for idx in eachindex(n1_q)
         nv = n1_q[idx]
         if !(isfinite(nv) && nv > zero(T))
             throw(ArgumentError(
                 "$fn: density n must be finite and strictly positive on the domain, got $nv"))
         end
-        coeff_q[idx] = nv * R3W_u[idx]
+        if nv > n_max
+            n_max = nv
+        end
     end
 
-    _vel_eval_congruent_scaling!(pw, model, n_mat, fn)
+    # Power-of-2 normalization of n and coeff_q = (n / n_scale) * R3W_u keeps A_n * phi = rhs
+    # exactly invariant while preventing overflow/underflow at extreme density or R scales.
+    n_scale = ldexp(one(T), exponent(n_max))
+    R3W_u = model.R3W_u
+    coeff_q = pw.coeff_q
+    c_max = zero(T)
+    @inbounds for idx in eachindex(n1_q, R3W_u, coeff_q)
+        cv = (n1_q[idx] / n_scale) * R3W_u[idx]
+        coeff_q[idx] = cv
+        if cv > c_max
+            c_max = cv
+        end
+    end
+    if !(isfinite(c_max) && c_max > zero(T))
+        throw(ArgumentError(
+            "$fn: Leray density weight overflowed or underflowed in $T"))
+    end
+    c_scale = ldexp(one(T), exponent(c_max))
+    @inbounds for idx in eachindex(coeff_q)
+        coeff_q[idx] /= c_scale
+    end
 
-    # rhs = dr.G' * M_{n R^3} * w_in = MwR * Dy - Dx' * MwZ
-    LinearAlgebra.mul!(w.tmp_qR_1R, model.X0T_1R, wR_in)
+    _vel_eval_congruent_scaling!(pw, n_mat, n_scale, fn)
+
+    if iszero(w_max)
+        fill!(wR_out, zero(T))
+        fill!(wZ_out, zero(T))
+        return nothing
+    end
+
+    # Scale w_in by exact power of 2 before forming coeff_q * w products (prevents overflow near floatmax).
+    w_scale = ldexp(one(T), exponent(w_max))
+    @inbounds for idx in eachindex(w.wR_mid, wR_in)
+        w.wR_mid[idx] = wR_in[idx] / w_scale
+    end
+    @inbounds for idx in eachindex(w.wZ_mid, wZ_in)
+        w.wZ_mid[idx] = wZ_in[idx] / w_scale
+    end
+
+    # rhs = dr.G' * M_{n R^3} * w_in_scaled = MwR * Dy - Dx' * MwZ
+    LinearAlgebra.mul!(w.tmp_qR_1R, model.X0T_1R, w.wR_mid)
     LinearAlgebra.mul!(w.wR1_q, w.tmp_qR_1R, model.Y0_1R)
-    LinearAlgebra.mul!(w.tmp_qR_1Z, model.X0T_1Z, wZ_in)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, model.X0T_1Z, w.wZ_mid)
     LinearAlgebra.mul!(w.wZ1_q, w.tmp_qR_1Z, model.Y0_1Z)
 
     @inbounds for idx in eachindex(w.q_buf1, coeff_q, w.wR1_q)
@@ -973,9 +1135,15 @@ function _leray_project_matrices!(
     # Solve A_n * phi = rhs via preconditioned CG into w.tmp_d
     _vel_pcg_solve!(w.tmp_d, model, fn)
 
-    # w_out = dr.G * phi = (phi * Dy', -Dx * phi)
+    # w_out = w_scale * dr.G * phi = w_scale * (phi * Dy', -Dx * phi)
     LinearAlgebra.mul!(wR_out, w.tmp_d, model.DyT)
     LinearAlgebra.mul!(wZ_out, model.Dx, w.tmp_d, -one(T), zero(T))
+    @inbounds for idx in eachindex(wR_out)
+        wR_out[idx] *= w_scale
+    end
+    @inbounds for idx in eachindex(wZ_out)
+        wZ_out[idx] *= w_scale
+    end
     return nothing
 end
 
@@ -1042,7 +1210,12 @@ function leray_project!(
     eltype(n) === T || throw(ArgumentError(
         "$fn: n element type $(eltype(n)) must match model element type $T"))
 
-    n_mat = n isa AbstractMatrix ? n : reshape(n, sz_f)
+    n_mat = if n isa AbstractMatrix
+        n
+    else
+        copyto!(model.work.tmp_f, n)
+        model.work.tmp_f
+    end
     wR_in = reshape(view(w_in, 1:n1R), sz_1R)
     wZ_in = reshape(view(w_in, (n1R + 1):nw), sz_1Z)
     wR_out = reshape(view(w_out, 1:n1R), sz_1R)
@@ -1449,6 +1622,27 @@ function _vel_compute_dg_functional_derivs_and_jvp!(
     return nothing
 end
 
+@inline function _vel_finish_varpi!(
+        vp_hat::Matrix{R},
+        vp_q::Matrix{R},
+        model::MetriplecticMHDVelocity{T},
+        w::_VelMHDWorkspace{R}
+) where {T, R}
+    LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, model.Y0T_1R)
+    LinearAlgebra.mul!(w.tmp_1R, model.X0_1R, w.tmp_qR_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, model.Y0T_1Z)
+    LinearAlgebra.mul!(w.tmp_1Z, model.X0_1Z, w.tmp_qR_1Z)
+
+    LinearAlgebra.mul!(w.tmp_d, w.tmp_1R, model.Dy)
+    LinearAlgebra.mul!(w.tmp_d, model.DxT, w.tmp_1Z, -one(R), one(R))
+    SimpleSplines.mass_solve!(vp_hat, model.M_dir_mu, w.tmp_d, w.work_dir)
+
+    fs_d = model.fs_dir
+    LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X0T, vp_hat)
+    LinearAlgebra.mul!(vp_q, w.tmp_qR_d, fs_d.Y0)
+    return vp_q
+end
+
 # Assemble weak canonical vorticity varpi_hat = M_dir_mu^{-1} * dr.G' * M_{n R^3} * w
 # and evaluate varpi_q on the quadrature grid.
 function _vel_compute_varpi!(
@@ -1461,26 +1655,12 @@ function _vel_compute_varpi!(
         w::_VelMHDWorkspace{R}
 ) where {T, R}
     R3W_u = model.R3W_u
-    @inbounds for idx in eachindex(w.q_buf1, n_q, R3W_u, wR_q)
-        w.q_buf1[idx] = (n_q[idx] * convert(R, R3W_u[idx])) * wR_q[idx]
+    @inbounds for idx in eachindex(w.q_buf1, w.q_buf2, n_q, R3W_u, wR_q, wZ_q)
+        c = n_q[idx] * convert(R, R3W_u[idx])
+        w.q_buf1[idx] = c * wR_q[idx]
+        w.q_buf2[idx] = c * wZ_q[idx]
     end
-    LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, model.Y0T_1R)
-    LinearAlgebra.mul!(w.tmp_1R, model.X0_1R, w.tmp_qR_1R)
-
-    @inbounds for idx in eachindex(w.q_buf2, n_q, R3W_u, wZ_q)
-        w.q_buf2[idx] = (n_q[idx] * convert(R, R3W_u[idx])) * wZ_q[idx]
-    end
-    LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, model.Y0T_1Z)
-    LinearAlgebra.mul!(w.tmp_1Z, model.X0_1Z, w.tmp_qR_1Z)
-
-    LinearAlgebra.mul!(w.tmp_d, w.tmp_1R, model.Dy)
-    LinearAlgebra.mul!(w.tmp_d, model.DxT, w.tmp_1Z, -one(R), one(R))
-    SimpleSplines.mass_solve!(vp_hat, model.M_dir_mu, w.tmp_d, w.work_dir)
-
-    fs_d = model.fs_dir
-    LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X0T, vp_hat)
-    LinearAlgebra.mul!(vp_q, w.tmp_qR_d, fs_d.Y0)
-    return vp_q
+    return _vel_finish_varpi!(vp_hat, vp_q, model, w)
 end
 
 # Compute midpoint canonical vorticity 0.5 * (varpi(n1, w1) + varpi(n2, w2)).
@@ -1494,28 +1674,13 @@ function _vel_compute_varpi_mid!(
 ) where {T, R}
     R3W_u = model.R3W_u
     half = inv(convert(R, 2))
-    @inbounds for idx in eachindex(w.q_buf1, n1_q, wR1_q, n2_q, wR2_q, R3W_u)
-        w.q_buf1[idx] = (half * convert(R, R3W_u[idx])) *
-                        (n1_q[idx] * wR1_q[idx] + n2_q[idx] * wR2_q[idx])
+    @inbounds for idx in eachindex(
+        w.q_buf1, w.q_buf2, n1_q, wR1_q, wZ1_q, n2_q, wR2_q, wZ2_q, R3W_u)
+        c = half * convert(R, R3W_u[idx])
+        w.q_buf1[idx] = c * (n1_q[idx] * wR1_q[idx] + n2_q[idx] * wR2_q[idx])
+        w.q_buf2[idx] = c * (n1_q[idx] * wZ1_q[idx] + n2_q[idx] * wZ2_q[idx])
     end
-    LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, model.Y0T_1R)
-    LinearAlgebra.mul!(w.tmp_1R, model.X0_1R, w.tmp_qR_1R)
-
-    @inbounds for idx in eachindex(w.q_buf2, n1_q, wZ1_q, n2_q, wZ2_q, R3W_u)
-        w.q_buf2[idx] = (half * convert(R, R3W_u[idx])) *
-                        (n1_q[idx] * wZ1_q[idx] + n2_q[idx] * wZ2_q[idx])
-    end
-    LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, model.Y0T_1Z)
-    LinearAlgebra.mul!(w.tmp_1Z, model.X0_1Z, w.tmp_qR_1Z)
-
-    LinearAlgebra.mul!(w.tmp_d, w.tmp_1R, model.Dy)
-    LinearAlgebra.mul!(w.tmp_d, model.DxT, w.tmp_1Z, -one(R), one(R))
-    SimpleSplines.mass_solve!(vp_hat, model.M_dir_mu, w.tmp_d, w.work_dir)
-
-    fs_d = model.fs_dir
-    LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X0T, vp_hat)
-    LinearAlgebra.mul!(vp_q, w.tmp_qR_d, fs_d.Y0)
-    return vp_q
+    return _vel_finish_varpi!(vp_hat, vp_q, model, w)
 end
 
 # Compute directional derivative of varpi: scale * M_dir_mu^{-1} * dr.G' * (M_{dn R^3} w + M_{n R^3} dw).
@@ -1529,28 +1694,13 @@ function _vel_compute_dvarpi!(
         w::_VelMHDWorkspace{R}
 ) where {T, R}
     R3W_u = model.R3W_u
-    @inbounds for idx in eachindex(w.q_buf1, n_q, wR_q, dn_q, dwR_q, R3W_u)
-        w.q_buf1[idx] = (scale * convert(R, R3W_u[idx])) *
-                        (dn_q[idx] * wR_q[idx] + n_q[idx] * dwR_q[idx])
+    @inbounds for idx in eachindex(
+        w.q_buf1, w.q_buf2, n_q, wR_q, wZ_q, dn_q, dwR_q, dwZ_q, R3W_u)
+        c = scale * convert(R, R3W_u[idx])
+        w.q_buf1[idx] = c * (dn_q[idx] * wR_q[idx] + n_q[idx] * dwR_q[idx])
+        w.q_buf2[idx] = c * (dn_q[idx] * wZ_q[idx] + n_q[idx] * dwZ_q[idx])
     end
-    LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, model.Y0T_1R)
-    LinearAlgebra.mul!(w.tmp_1R, model.X0_1R, w.tmp_qR_1R)
-
-    @inbounds for idx in eachindex(w.q_buf2, n_q, wZ_q, dn_q, dwZ_q, R3W_u)
-        w.q_buf2[idx] = (scale * convert(R, R3W_u[idx])) *
-                        (dn_q[idx] * wZ_q[idx] + n_q[idx] * dwZ_q[idx])
-    end
-    LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, model.Y0T_1Z)
-    LinearAlgebra.mul!(w.tmp_1Z, model.X0_1Z, w.tmp_qR_1Z)
-
-    LinearAlgebra.mul!(w.tmp_d, w.tmp_1R, model.Dy)
-    LinearAlgebra.mul!(w.tmp_d, model.DxT, w.tmp_1Z, -one(R), one(R))
-    SimpleSplines.mass_solve!(dvp_hat, model.M_dir_mu, w.tmp_d, w.work_dir)
-
-    fs_d = model.fs_dir
-    LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X0T, dvp_hat)
-    LinearAlgebra.mul!(dvp_q, w.tmp_qR_d, fs_d.Y0)
-    return dvp_q
+    return _vel_finish_varpi!(dvp_hat, dvp_q, model, w)
 end
 
 # ---------------------------------------------------------------------------
@@ -1804,7 +1954,7 @@ function _add_vel_diss_residual!(
 
     # Type A velocity-momentum coupling: +v * div(J_m) = -v * ndot_diff -> -M_{ndot_diff R^3} * w
     if is_type_a
-        SimpleSplines.mass_solve!(w.ndot, model.M_V_free, w.rn_diff, w.work_free)
+        _vel_solve_ndot!(w.ndot, model, w.rn_diff, w)
         LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, w.ndot)
         LinearAlgebra.mul!(w.ndot_q, w.tmp_qR_f, fs_n.Y0)
         R3W_u = model.R3W_u
@@ -2092,8 +2242,8 @@ function _add_vel_diss_jvp!(
     # -scale * (M_{d(ndot_diff) R^3} * w + w_scale * M_{ndot_diff R^3} * dw)
     if is_type_a
         _onsager_assemble_free!(w.rn_diff, qm_R, qm_Z, qm_0, w.tmp_qR_f, fs_n)
-        SimpleSplines.mass_solve!(w.ndot, model.M_V_free, w.rn_diff, w.work_free)
-        SimpleSplines.mass_solve!(w.dndot, model.M_V_free, w.drn_diff, w.work_free)
+        _vel_solve_ndot!(w.ndot, model, w.rn_diff, w)
+        _vel_solve_ndot!(w.dndot, model, w.drn_diff, w)
         LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, w.ndot)
         LinearAlgebra.mul!(w.ndot_q, w.tmp_qR_f, fs_n.Y0)
         LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, w.dndot)
@@ -2271,8 +2421,8 @@ function residual!(
     LinearAlgebra.mul!(w.rS_buf, fs_n.X0, w.tmp_qR_f, one(R), one(R))
     copyto!(rS, w.rS_buf)
 
-    # Ideal mass-rate projection ndot_ideal = M_V_free^{-1} * rn_ideal
-    SimpleSplines.mass_solve!(w.ndot, model.M_V_free, w.rn_ideal, w.work_free)
+    # Ideal mass-rate projection ndot_ideal (interior-pinned when wall_bc = :dirichlet pins n)
+    _vel_solve_ndot!(w.ndot, model, w.rn_ideal, w)
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, w.ndot)
     LinearAlgebra.mul!(w.ndot_q, w.tmp_qR_f, fs_n.Y0)
 
@@ -2425,8 +2575,8 @@ function jvp!(
     LinearAlgebra.mul!(w.rS_buf, fs_n.X0, w.tmp_qR_f, one(R), one(R))
     copyto!(JvS, w.rS_buf)
 
-    SimpleSplines.mass_solve!(w.ndot, model.M_V_free, w.rn_ideal, w.work_free)
-    SimpleSplines.mass_solve!(w.dndot, model.M_V_free, w.drn_ideal, w.work_free)
+    _vel_solve_ndot!(w.ndot, model, w.rn_ideal, w)
+    _vel_solve_ndot!(w.dndot, model, w.drn_ideal, w)
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, w.ndot)
     LinearAlgebra.mul!(w.ndot_q, w.tmp_qR_f, fs_n.Y0)
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, w.dndot)
@@ -2598,7 +2748,7 @@ function dg_residual!(
         FS[idx] -= dt_R * w.rS_buf[idx]
     end
 
-    SimpleSplines.mass_solve!(w.ndot, model.M_V_free, w.rn_ideal, w.work_free)
+    _vel_solve_ndot!(w.ndot, model, w.rn_ideal, w)
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, w.ndot)
     LinearAlgebra.mul!(w.ndot_q, w.tmp_qR_f, fs_n.Y0)
 
@@ -2786,8 +2936,8 @@ function dg_jvp!(
         JvS[idx] -= dt_R * w.rS_buf[idx]
     end
 
-    SimpleSplines.mass_solve!(w.ndot, model.M_V_free, w.rn_ideal, w.work_free)
-    SimpleSplines.mass_solve!(w.dndot, model.M_V_free, w.drn_ideal, w.work_free)
+    _vel_solve_ndot!(w.ndot, model, w.rn_ideal, w)
+    _vel_solve_ndot!(w.dndot, model, w.drn_ideal, w)
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, w.ndot)
     LinearAlgebra.mul!(w.ndot_q, w.tmp_qR_f, fs_n.Y0)
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, w.dndot)
@@ -3494,8 +3644,9 @@ function _project_vel_blobs!(
         LinearAlgebra.mul!(w.n1_q, w.tmp_qR_f, fs_n.Y0)
         if minimum(n_c) <= zero(T) || minimum(w.n1_q) <= zero(T)
             iota = model.iota_V_free
-            @inbounds for idx in eachindex(n_c, n_rhs, iota)
+            @inbounds for idx in eachindex(n_c, S_c, n_rhs, S_rhs, iota)
                 n_c[idx] = n_rhs[idx] / iota[idx]
+                S_c[idx] = S_rhs[idx] / iota[idx]
             end
         end
     end

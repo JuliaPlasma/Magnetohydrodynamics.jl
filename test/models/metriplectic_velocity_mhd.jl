@@ -252,7 +252,7 @@ end
 
     @testset "Leray projector leray_project! idempotency, L2_n self-adjointness, and S_m identity" begin
         for T in (Float64, Float32)
-            for graded in (false, true), p in (1, 2, 3)
+            for graded in (false, true), p in 1:4
 
                 mR, mZ = _vel_build_meshes(T, 5, 4; graded = graded)
                 model = MetriplecticMHDVelocity(mR, mZ, p)
@@ -282,14 +282,19 @@ end
                 @test norm(model.complex.C * Pw1) <= 32 * eps(T) * max(norm(Pw1), one(T))
                 @test norm(model.complex.C * Pw2) <= 32 * eps(T) * max(norm(Pw2), one(T))
 
-                # Idempotency: P_n^2 = P_n to 32 * eps(T)
-                @test norm(P2w1 .- Pw1) <= 32 * eps(T) * max(norm(Pw1), one(T))
+                # Idempotency in physical L^2_n norm: ||P_n^2 w - P_n w||_{L^2_n} <= 32 * eps(T) ||P_n w||_{L^2_n}
+                dP = P2w1 .- Pw1
+                nrm_dP = sqrt(max(_vel_l2n_inner(model, n_mat, dP, dP), zero(T)))
+                nrm_Pw1 = sqrt(max(_vel_l2n_inner(model, n_mat, Pw1, Pw1), zero(T)))
+                @test nrm_dP <= 32 * eps(T) * max(nrm_Pw1, one(T))
 
-                # L^2_n self-adjointness: <w1, P_n w2>_{L^2_n} == <P_n w1, w2>_{L^2_n} to 32 * eps(T)
+                # L^2_n self-adjointness normalized by ||w1||_{L^2_n} * ||w2||_{L^2_n}
                 ip1 = _vel_l2n_inner(model, n_mat, w1, Pw2)
                 ip2 = _vel_l2n_inner(model, n_mat, Pw1, w2)
                 ip3 = _vel_l2n_inner(model, n_mat, Pw1, Pw2)
-                scale_ip = max(abs(ip1), abs(ip2), abs(ip3), one(T))
+                nrm_w1 = sqrt(max(_vel_l2n_inner(model, n_mat, w1, w1), zero(T)))
+                nrm_w2 = sqrt(max(_vel_l2n_inner(model, n_mat, w2, w2), zero(T)))
+                scale_ip = max(nrm_w1 * nrm_w2, one(T))
                 @test abs(ip1 - ip2) <= 32 * eps(T) * scale_ip
                 @test abs(ip1 - ip3) <= 32 * eps(T) * scale_ip
 
@@ -300,7 +305,32 @@ end
                 # In-place aliasing w_out === w_in and flat vector n supported
                 w_inplace = copy(w1)
                 leray_project!(w_inplace, model, vec(n_mat), w_inplace)
-                @test norm(w_inplace .- Pw1) <= 8 * eps(T) * max(norm(Pw1), one(T))
+                d_inp = w_inplace .- Pw1
+                @test sqrt(max(_vel_l2n_inner(model, n_mat, d_inp, d_inp), zero(T))) <=
+                      8 * eps(T) * max(nrm_Pw1, one(T))
+
+                # Zero input returns exact zero while still validating n
+                if p == 2 && !graded
+                    w_zero = similar(w1)
+                    leray_project!(w_zero, model, n_mat, zeros(T, nw))
+                    @test iszero(norm(w_zero))
+                end
+
+                # Nearly L^2_n-orthogonal pair stays well within 32 * eps(T) * ||w_a|| ||w_b||
+                if p == 2 && graded
+                    wb_orth = w2 .-
+                              (_vel_l2n_inner(model, n_mat, w2, Pw1) /
+                               _vel_l2n_inner(model, n_mat, Pw1, Pw1)) .* Pw1
+                    Pwb_orth = similar(wb_orth)
+                    leray_project!(Pwb_orth, model, n_mat, wb_orth)
+                    ip_a = _vel_l2n_inner(model, n_mat, w1, Pwb_orth)
+                    ip_b = _vel_l2n_inner(model, n_mat, Pw1, wb_orth)
+                    scale_orth = max(
+                        nrm_w1 *
+                        sqrt(max(_vel_l2n_inner(model, n_mat, wb_orth, wb_orth), zero(T))),
+                        one(T))
+                    @test abs(ip_a - ip_b) <= 32 * eps(T) * scale_orth
+                end
 
                 # Exact identity dr.G' * M_{n R^3} * dr.G == S_m on R-independent n for p >= 2
                 if p >= 2 && !graded
@@ -350,8 +380,87 @@ end
                         w_guard, model, n_mat, zeros(T, nw + 1))
                     @test_throws r"^ArgumentError: leray_project!: w_out must use 1-based indexing" leray_project!(
                         _VelOffsetVec(zeros(T, nw)), model, n_mat, w1)
+
+                    # Extreme-scale invariance: huge w_in (~ floatmax/2), extreme (n_bg, n) ratios,
+                    # and 10^3-10^4 single-DOF density spikes stay finite and idempotent
+                    w_big = fill(floatmax(T) / convert(T, 2), nw)
+                    w_big_out = similar(w_big)
+                    leray_project!(w_big_out, model, n_mat, w_big)
+                    @test all(isfinite, w_big_out)
+
+                    n_hi_val = T === Float64 ? 1e80 : 1.0f15
+                    n_lo_val = T === Float64 ? 1e-80 : 1.0f-15
+                    nbg_lo = T === Float64 ? 1e-120 : 1.0f-30
+                    nbg_hi = T === Float64 ? 1e120 : 1.0f30
+                    m_hi = MetriplecticMHDVelocity(mR, mZ, 2; n_bg = nbg_lo)
+                    m_lo = MetriplecticMHDVelocity(mR, mZ, 2; n_bg = nbg_hi)
+                    w_ext = similar(w1)
+                    leray_project!(w_ext, m_hi, fill(n_hi_val, size(n_mat)), ones(T, nw))
+                    @test all(isfinite, w_ext)
+                    leray_project!(w_ext, m_lo, fill(n_lo_val, size(n_mat)), ones(T, nw))
+                    @test all(isfinite, w_ext)
+                    leray_project!(
+                        w_ext, model, fill(floatmax(T) / convert(T, 4), size(n_mat)),
+                        ones(T, nw))
+                    @test all(isfinite, w_ext)
+                    if T === Float32
+                        m_cs = MetriplecticMHDVelocity(
+                            UniformMesh(4, 1.0f-9 .. 2.0f-9),
+                            UniformMesh(3, -1.0f5 .. 1.0f5), 2)
+                        nw_cs = prod(size(m_cs.complex.V1[1])) +
+                                prod(size(m_cs.complex.V1[2]))
+                        w_cs = Vector{Float32}(undef, nw_cs)
+                        leray_project!(
+                            w_cs, m_cs, fill(1.0f0, size(m_cs.space.dynamical.n)),
+                            ones(Float32, nw_cs))
+                        @test all(isfinite, w_cs)
+                    end
+
+                    m_sp = MetriplecticMHDVelocity(
+                        UniformMesh(4, convert(T, 9.5) .. convert(T, 10.5)),
+                        UniformMesh(3, convert(T, -0.5) .. convert(T, 0.5)), 2)
+                    u_sp0 = blob_metriplectic_mhd(
+                        m_sp;
+                        blobs = ((convert(T, 9.95), zero(T), convert(T, 0.2),
+                            convert(T, 0.4), convert(T, 3.0)),),
+                        phi0 = convert(T, 0.03))
+                    n_sp0 = copy(Matrix(_vel_fv(u_sp0, layout(m_sp), :n)))
+                    nw_sp = prod(size(m_sp.complex.V1[1])) + prod(size(m_sp.complex.V1[2]))
+                    for spike in (convert(T, 1e3), convert(T, 1e4))
+                        n_sp = copy(n_sp0)
+                        n_sp[1, 1] = spike * n_sp[end, end]
+                        ws1 = Vector{T}(undef, nw_sp)
+                        ws2 = Vector{T}(undef, nw_sp)
+                        leray_project!(ws1, m_sp, n_sp, ones(T, nw_sp))
+                        leray_project!(ws2, m_sp, n_sp, ws1)
+                        d_sp = ws2 .- ws1
+                        @test sqrt(max(_vel_l2n_inner(m_sp, n_sp, d_sp, d_sp), zero(T))) <=
+                              32 * eps(T) *
+                              sqrt(max(_vel_l2n_inner(m_sp, n_sp, ws1, ws1), zero(T)))
+                        @test norm(d_sp) <= 32 * eps(T) * max(norm(ws1), one(T))
+                    end
                 end
             end
+
+            # Tight-aspect p = 4 mesh stays within 32 * eps(T) in physical L^2_n norm
+            mR_t = UniformMesh(5, convert(T, 0.4) .. convert(T, 1.9))
+            mZ_t = UniformMesh(4, convert(T, -0.5) .. convert(T, 0.5))
+            m_t = MetriplecticMHDVelocity(mR_t, mZ_t, 4)
+            u_t = blob_metriplectic_mhd(
+                m_t;
+                blobs = ((convert(T, 1.0), convert(T, 0.05), convert(T, 0.22),
+                    convert(T, 0.7), convert(T, 3.0)),),
+                phi0 = convert(T, 0.04))
+            n_t = _vel_fv(u_t, layout(m_t), :n)
+            nw_t = prod(size(m_t.complex.V1[1])) + prod(size(m_t.complex.V1[2]))
+            wt = _vel_rand_vec(T, nw_t, 205)
+            Pwt = similar(wt)
+            P2wt = similar(wt)
+            leray_project!(Pwt, m_t, n_t, wt)
+            leray_project!(P2wt, m_t, n_t, Pwt)
+            d_t = P2wt .- Pwt
+            @test sqrt(max(_vel_l2n_inner(m_t, n_t, d_t, d_t), zero(T))) <=
+                  32 * eps(T) * sqrt(max(_vel_l2n_inner(m_t, n_t, Pwt, Pwt), zero(T)))
         end
     end
 
@@ -545,7 +654,15 @@ end
             @test isnan(inv_neg.internal_energy) && isnan(inv_neg.min_temperature)
             @test inv_neg.min_density < zero(T)
 
-            # Non-clamping in dissipative model too (T <= 0 via negative n)
+            # Non-clamping in dissipative models: test BOTH n <= 0 AND T <= 0 with n > 0
+            # (exercises Tv > 0 independently in NewtonianViscosity and OnsagerDiffusion)
+            m_nv_nc = MetriplecticMHDVelocity(
+                mR, mZ, 2;
+                dissipation = NewtonianViscosity(convert(T, 0.01), convert(T, 0.005)))
+            m_oa_nc = MetriplecticMHDVelocity(
+                mR, mZ, 2;
+                dissipation = OnsagerDiffusion(convert(T, 0.02), convert(T, 0.01);
+                    coupling = :type_a))
             m_diss = MetriplecticMHDVelocity(
                 mR, mZ, 2;
                 dissipation = CompositeDissipation(
@@ -555,6 +672,83 @@ end
             r_neg_d = Vector{T}(undef, state_length(m_diss))
             residual!(r_neg_d, m_diss, u_neg)
             @test any(isnan, r_neg_d)
+
+            # T <= 0 with strictly positive n > 0 (S = -1e4 underflows T = n^(gamma-1) exp((gamma-1) S/n) to 0)
+            u_tzero = copy(u0_ref)
+            _vel_fv(u_tzero, layout(m_diss), :S) .= -convert(T, 1e4)
+            inv_tzero = invariants(m_diss, u_tzero)
+            @test inv_tzero.min_density > zero(T)
+            @test inv_tzero.min_temperature == zero(T)
+            r_nv_t0 = Vector{T}(undef, state_length(m_nv_nc))
+            residual!(r_nv_t0, m_nv_nc, u_tzero)
+            @test any(isnan, r_nv_t0)
+            r_oa_t0 = Vector{T}(undef, state_length(m_oa_nc))
+            residual!(r_oa_t0, m_oa_nc, u_tzero)
+            @test any(isnan, r_oa_t0)
+
+            # DiscreteGradient step! propagates NONFINITE cleanly for both n <= 0 and T <= 0
+            linsolve_nc = T === Float64 ? UMFPACKFactorization() : LUFactorization()
+            for u_bad_dg in (u_neg, u_tzero)
+                c_bad = init_integrator(
+                    m_diss, DiscreteGradient(), u_bad_dg, dt;
+                    linsolve = linsolve_nc, f_abstol = f_tol, f_reltol = f_tol)
+                u_bad_step = copy(u_bad_dg)
+                @test step!(u_bad_step, c_bad).code == GeometricSolvers.NONFINITE
+            end
+
+            # p = 4 conservation and verify_structure (ideal + composite dissipation)
+            mR_p4, mZ_p4 = _vel_build_meshes(T, 3, 3)
+            for diss_p4 in (
+                nothing,
+                CompositeDissipation(
+                NewtonianViscosity(convert(T, 0.01), convert(T, 0.005)),
+                OnsagerDiffusion(convert(T, 0.02), convert(T, 0.01); coupling = :type_a))
+            )
+                m_p4 = MetriplecticMHDVelocity(mR_p4, mZ_p4, 4; dissipation = diss_p4)
+                u_p4 = blob_metriplectic_mhd(
+                    m_p4;
+                    blobs = ((convert(T, 9.95), convert(T, 0.05), convert(T, 0.22),
+                        convert(T, 0.5), convert(T, 4.0)),),
+                    phi0 = convert(T, 0.03)
+                )
+                @test verify_structure(m_p4, u_p4).passed
+                inv_p4_0 = invariants(m_p4, u_p4)
+                c_p4 = init_integrator(
+                    m_p4, DiscreteGradient(), u_p4, dt;
+                    linsolve = linsolve_nc, f_abstol = f_tol, f_reltol = f_tol)
+                u_p4_s = copy(u_p4)
+                @test step!(u_p4_s, c_p4).code == GeometricSolvers.SUCCESS
+                inv_p4_1 = invariants(m_p4, u_p4_s)
+                @test abs(inv_p4_1.energy - inv_p4_0.energy) <=
+                      law_tol * abs(inv_p4_0.energy)
+                @test abs(inv_p4_1.mass - inv_p4_0.mass) <= law_tol * abs(inv_p4_0.mass)
+                if diss_p4 === nothing
+                    @test abs(inv_p4_1.entropy - inv_p4_0.entropy) <=
+                          law_tol * max(abs(inv_p4_0.entropy), one(T))
+                else
+                    @test inv_p4_1.entropy >=
+                          inv_p4_0.entropy - law_tol * max(abs(inv_p4_0.entropy), one(T))
+                end
+            end
+
+            # Coarse p = 3 lumped-fallback blob lumps S_c consistently with n_c
+            mR_c3 = UniformMesh(5, convert(T, 2.0) .. convert(T, 5.5))
+            mZ_c3 = UniformMesh(4, convert(T, -1.2) .. convert(T, 0.8))
+            m_c3 = MetriplecticMHDVelocity(
+                mR_c3, mZ_c3, 3;
+                dissipation = OnsagerDiffusion(convert(T, 0.02), convert(T, 0.01);
+                    coupling = :type_a))
+            u_c3 = blob_metriplectic_mhd(
+                m_c3;
+                blobs = ((convert(T, 3.6), convert(T, -0.25), convert(T, 0.45),
+                    convert(T, 0.5), convert(T, 3.0)),),
+                phi0 = convert(T, 0.04))
+            @test verify_structure(m_c3, u_c3).passed
+            c_c3 = init_integrator(
+                m_c3, DiscreteGradient(), u_c3, dt;
+                linsolve = linsolve_nc, f_abstol = f_tol, f_reltol = f_tol)
+            u_c3_s = copy(u_c3)
+            @test step!(u_c3_s, c_c3).code == GeometricSolvers.SUCCESS
 
             # verify_structure passes on ideal and dissipative states
             vs_id = verify_structure(m_ideal, u0_ref)
@@ -684,6 +878,39 @@ end
                              sum(wRp_q .^ 2 .+ wZp_q .^ 2))
                 @test w_rel < convert(T, 1e-3)
             end
+
+            # 3. wall_bc = :dirichlet isomorphism with OnsagerDiffusion(:type_a)
+            #    Interior-pinned ndot matches MetriplecticMHDPotential dK and dS closely
+            diss_da = OnsagerDiffusion(convert(T, 0.02), convert(T, 0.01);
+                coupling = :type_a)
+            mp_da = MetriplecticMHDPotential(
+                mR, mZ, p; dissipation = diss_da, wall_bc = :dirichlet)
+            mv_da = MetriplecticMHDVelocity(
+                mR, mZ, p; dissipation = diss_da, wall_bc = :dirichlet)
+            up_da0 = blob_metriplectic_mhd(mp_da; blobs = blobs, phi0 = phi0)
+            uv_da0 = blob_metriplectic_mhd(mv_da; blobs = blobs, phi0 = phi0)
+            cp_da = init_integrator(
+                mp_da, DiscreteGradient(), up_da0, dt;
+                linsolve = linsolve, f_abstol = f_tol, f_reltol = f_tol)
+            cv_da = init_integrator(
+                mv_da, DiscreteGradient(), uv_da0, dt;
+                linsolve = linsolve, f_abstol = f_tol, f_reltol = f_tol)
+            up_da = copy(up_da0)
+            uv_da = copy(uv_da0)
+            for _ in 1:4
+                @test step!(up_da, cp_da).code == GeometricSolvers.SUCCESS
+                @test step!(uv_da, cv_da).code == GeometricSolvers.SUCCESS
+            end
+            ip_da0 = invariants(mp_da, up_da0)
+            ip_da1 = invariants(mp_da, up_da)
+            iv_da0 = invariants(mv_da, uv_da0)
+            iv_da1 = invariants(mv_da, uv_da)
+            dK_p = ip_da1.kinetic_energy - ip_da0.kinetic_energy
+            dK_v = iv_da1.kinetic_energy - iv_da0.kinetic_energy
+            dS_p = ip_da1.entropy - ip_da0.entropy
+            dS_v = iv_da1.entropy - iv_da0.entropy
+            @test abs(dK_v - dK_p) / max(abs(dK_p), convert(T, 1e-6)) < convert(T, 0.02)
+            @test abs(dS_v - dS_p) / dS_p < convert(T, 0.02)
         end
     end
 
@@ -819,7 +1046,13 @@ end
                             NewtonianViscosity(convert(T, 0.015), convert(T, 0.008)),
                             OnsagerDiffusion(convert(T, 0.02), convert(T, 0.01);
                                 coupling = :type_a)),
-                        wall_bc = :dirichlet)
+                        wall_bc = :dirichlet),
+                    MetriplecticMHDVelocity(
+                        _vel_build_meshes(T, 3, 3)..., 4;
+                        dissipation = CompositeDissipation(
+                            NewtonianViscosity(convert(T, 0.015), convert(T, 0.008)),
+                            OnsagerDiffusion(convert(T, 0.02), convert(T, 0.01);
+                                coupling = :type_a)))
                 ]
 
                 for m in models
@@ -870,6 +1103,56 @@ end
                     @test norm(dgjv .- dgjv_ad) <= 8 * eps(T) * scale_dg
                 end
             end
+
+            # Zero-flow (phi0 = 0) ForwardDiff check and NewtonianViscosity deRZ finite/overflow tangent guards
+            mR_zf, mZ_zf = _vel_build_meshes(T, 4, 3)
+            dt_zf = convert(T, 0.02)
+            m_zf = MetriplecticMHDVelocity(
+                mR_zf, mZ_zf, 2;
+                dissipation = NewtonianViscosity(convert(T, 0.02), convert(T, 0.01)))
+            u_zf = blob_metriplectic_mhd(
+                m_zf;
+                blobs = ((convert(T, 9.9), convert(T, 0.05), convert(T, 0.2),
+                    convert(T, 0.5), convert(T, 3.0)),),
+                phi0 = zero(T))
+            n_zf = state_length(m_zf)
+            v_zf = _vel_rand_vec(T, n_zf, 599)
+            jv_zf = Vector{T}(undef, n_zf)
+            jvp!(jv_zf, m_zf, u_zf, v_zf)
+            f_res_zf(x) = (o = Vector{eltype(x)}(undef, n_zf); residual!(o, m_zf, x); o)
+            jv_zf_ad = ForwardDiff.derivative(t -> f_res_zf(u_zf .+ t .* v_zf), zero(T))
+            @test norm(jv_zf .- jv_zf_ad) <=
+                  8 * eps(T) * max(norm(jv_zf_ad), norm(jv_zf), one(T))
+            dgjv_zf = Vector{T}(undef, n_zf)
+            Magnetohydrodynamics.dg_jvp!(dgjv_zf, m_zf, u_zf, u_zf, v_zf, dt_zf)
+            f_dg_zf(x) = (o = Vector{eltype(x)}(undef, n_zf);
+                Magnetohydrodynamics.dg_residual!(o, m_zf, u_zf, x, dt_zf); o)
+            dgjv_zf_ad = ForwardDiff.derivative(t -> f_dg_zf(u_zf .+ t .* v_zf), zero(T))
+            @test norm(dgjv_zf .- dgjv_zf_ad) <=
+                  8 * eps(T) * max(norm(dgjv_zf_ad), norm(dgjv_zf), one(T))
+
+            # Single-component deRZ tangent at zero flow: huge finite adds zero viscous heating,
+            # while overflowing deRZ alone (deRR = deZZ = dephi = dTv = 0) propagates NaN
+            m_zf_id = MetriplecticMHDVelocity(mR_zf, mZ_zf, 2)
+            lay_zf = layout(m_zf)
+            u_zf_unif = blob_metriplectic_mhd(m_zf; blobs = (), phi0 = zero(T))
+            sz_wZ = size(_vel_fv(u_zf_unif, lay_zf, :wZ))
+            pattern_R = T[convert(T, (-1)^i) for i in 1:sz_wZ[1]] * ones(T, 1, sz_wZ[2])
+
+            v_fin = zeros(T, n_zf)
+            _vel_fv(v_fin, lay_zf, :wZ) .= (floatmax(T) / convert(T, 1e5)) .* pattern_R
+            jv_fin = zeros(T, n_zf)
+            jv_fin_id = zeros(T, n_zf)
+            jvp!(jv_fin, m_zf, u_zf_unif, v_fin)
+            jvp!(jv_fin_id, m_zf_id, u_zf_unif, v_fin)
+            @test all(isfinite, _vel_fv(jv_fin, lay_zf, :S))
+            @test _vel_fv(jv_fin, lay_zf, :S) == _vel_fv(jv_fin_id, lay_zf, :S)
+
+            v_ovf = zeros(T, n_zf)
+            _vel_fv(v_ovf, lay_zf, :wZ) .= (floatmax(T) / convert(T, 500)) .* pattern_R
+            jv_ovf = zeros(T, n_zf)
+            jvp!(jv_ovf, m_zf, u_zf_unif, v_ovf)
+            @test any(isnan, _vel_fv(jv_ovf, lay_zf, :S))
         end
     end
 
@@ -885,7 +1168,9 @@ end
                     OnsagerDiffusion(convert(T, 0.02), convert(T, 0.01); coupling = :type_a))
                 for m in (
                     MetriplecticMHDVelocity(mR, mZ, 2),
-                    MetriplecticMHDVelocity(mR, mZ, 2; dissipation = diss)
+                    MetriplecticMHDVelocity(mR, mZ, 2; dissipation = diss),
+                    MetriplecticMHDVelocity(
+                    mR, mZ, 2; dissipation = diss, wall_bc = :dirichlet)
                 )
                     u1 = blob_metriplectic_mhd(
                         m;
@@ -899,6 +1184,7 @@ end
                     dt = convert(T, 0.01)
 
                     n_mat = _vel_fv(u1, layout(m), :n)
+                    n_vec = collect(T, vec(n_mat))
                     w_in = collect(T, _vel_w_slice(u1, m))
                     w_out = similar(w_in)
 
@@ -913,6 +1199,7 @@ end
                             Magnetohydrodynamics.dg_jvp!, out, m, u1, u2, v, dt) == 0
                         @test _vel_alloc(time_reversal!, out, m, u1) == 0
                         @test _vel_alloc(leray_project!, w_out, m, n_mat, w_in) == 0
+                        @test _vel_alloc(leray_project!, w_out, m, n_vec, w_in) == 0
                         @test _vel_alloc(project_constraints!, u2, m) == 0
 
                         # Warm DiscreteGradient GMRES step allocates 0 bytes
