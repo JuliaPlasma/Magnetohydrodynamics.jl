@@ -1,6 +1,5 @@
 # Decoupled Crank-Nicolson JOREK viscous substep with 2x2 Rayleigh-Ritz Galerkin projection
-# (Proposition 6.2) and symmetric MetriplecticStrangSplitting integrator (Remark 7.2) for
-# MetriplecticMHDPotential.
+# and symmetric MetriplecticStrangSplitting integrator for MetriplecticMHDPotential.
 
 # ---------------------------------------------------------------------------
 # Zero-allocation tuple dispatch for JorekViscosity terms inside dissipation
@@ -396,7 +395,7 @@ function _viscous_solve_heating!(model::MetriplecticMHDPotential{T}) where {T}
     res_trial = w.dT_hat
 
     rn = _viscous_eval_heat_res!(res, d_load, dp_load, dx, model)
-    tol = convert(T, 32) * eps(T) * max(q_norm, one(T))
+    tol = convert(T, 32) * eps(T) * q_norm
     isfinite(rn) || return false, 0
     rn <= tol && return true, 0
 
@@ -439,7 +438,7 @@ end
                      cg_maxiter = nothing, rayleigh_ritz = true)
 
 Advance `u_prev` by time step `dt` under the decoupled Crank–Nicolson JOREK viscous
-substep (Proposition 6.2):
+substep:
 
 ```math
 \Bigl(\mathbb{S}_m + \frac{\Delta t}{2}\mathbb{B}_\eta\Bigr)\hat{\Phi}^{n+1}
@@ -577,56 +576,61 @@ function viscous_substep!(
     p = pw.p
     Ap = pw.Ap
 
-    copyto!(x, phi0)
-    _viscous_apply_lhs!(Ap, model, x, dt_T)
-    @inbounds for idx in eachindex(r, b_rhs, Ap)
-        r[idx] = b_rhs[idx] - Ap[idx]
-    end
-    copyto!(p, r)
-    rs_old = convert(T, LinearAlgebra.dot(r, r))
-    cg_tol = convert(T, 16) * eps(T) * max(b_norm, one(T))
-    k_limit = cg_maxiter === nothing ? max(200, 4 * length(b_rhs)) : Int(cg_maxiter)
-
     cg_iters = 0
-    if sqrt(rs_old) > cg_tol
-        for k in 1:k_limit
-            _viscous_apply_lhs!(Ap, model, p, dt_T)
-            pAp = convert(T, LinearAlgebra.dot(p, Ap))
-            if !(isfinite(pAp) && pAp > zero(T))
-                break
-            end
-            alpha = rs_old / pAp
-            if !isfinite(alpha)
-                break
-            end
-            @inbounds for idx in eachindex(x, p, r, Ap)
-                x[idx] += alpha * p[idx]
-                r[idx] -= alpha * Ap[idx]
-            end
-            cg_iters = k
-            rs_new = convert(T, LinearAlgebra.dot(r, r))
-            if !isfinite(rs_new)
-                return (;
-                    converged = false,
-                    status = GeometricSolvers.NONFINITE,
-                    cg_iterations = cg_iters,
-                    heat_iterations = 0,
-                    cg_residual_norm = convert(T, NaN),
-                    rayleigh_ritz_dim = 0
-                )
-            end
-            if sqrt(rs_new) <= cg_tol
+    if iszero(b_norm)
+        fill!(x, zero(T))
+        rs_old = zero(T)
+    else
+        copyto!(x, phi0)
+        _viscous_apply_lhs!(Ap, model, x, dt_T)
+        @inbounds for idx in eachindex(r, b_rhs, Ap)
+            r[idx] = b_rhs[idx] - Ap[idx]
+        end
+        copyto!(p, r)
+        rs_old = convert(T, LinearAlgebra.dot(r, r))
+        cg_tol = convert(T, 16) * eps(T) * b_norm
+        k_limit = cg_maxiter === nothing ? max(200, 4 * length(b_rhs)) : Int(cg_maxiter)
+
+        if sqrt(rs_old) > cg_tol
+            for k in 1:k_limit
+                _viscous_apply_lhs!(Ap, model, p, dt_T)
+                pAp = convert(T, LinearAlgebra.dot(p, Ap))
+                if !(isfinite(pAp) && pAp > zero(T))
+                    break
+                end
+                alpha = rs_old / pAp
+                if !isfinite(alpha)
+                    break
+                end
+                @inbounds for idx in eachindex(x, p, r, Ap)
+                    x[idx] += alpha * p[idx]
+                    r[idx] -= alpha * Ap[idx]
+                end
+                cg_iters = k
+                rs_new = convert(T, LinearAlgebra.dot(r, r))
+                if !isfinite(rs_new)
+                    return (;
+                        converged = false,
+                        status = GeometricSolvers.NONFINITE,
+                        cg_iterations = cg_iters,
+                        heat_iterations = 0,
+                        cg_residual_norm = convert(T, NaN),
+                        rayleigh_ritz_dim = 0
+                    )
+                end
+                if sqrt(rs_new) <= cg_tol
+                    rs_old = rs_new
+                    break
+                end
+                beta = rs_new / rs_old
+                @inbounds for idx in eachindex(p, r)
+                    p[idx] = r[idx] + beta * p[idx]
+                end
                 rs_old = rs_new
-                break
             end
-            beta = rs_new / rs_old
-            @inbounds for idx in eachindex(p, r)
-                p[idx] = r[idx] + beta * p[idx]
-            end
-            rs_old = rs_new
         end
     end
-    cg_res_rel = iszero(b_norm) ? sqrt(rs_old) : sqrt(rs_old) / b_norm
+    cg_res_rel = iszero(b_norm) ? zero(T) : sqrt(rs_old) / b_norm
 
     # Optional 2x2 Rayleigh-Ritz Galerkin projection onto span{phi0, phi_tilde}
     rr_dim = 0
@@ -795,6 +799,13 @@ function _mt_rev_dg_residual!(
         F_p[idx] = -c * (F_p[idx] - w.tmp_d[idx])
     end
 
+    if _metriplectic_pin_wall_m(model)
+        _mt_set_boundary_dg_residual!(F_m, m_next, model.space.dynamical.m.lift, c)
+    end
+    if _metriplectic_pin_wall_stilde(model)
+        _mt_set_boundary_dg_residual!(F_st, st_next, model.space.dynamical.stilde.lift, c)
+    end
+
     return F
 end
 
@@ -893,6 +904,9 @@ function _mt_rev_dg_jvp!(
     @inbounds for idx in eachindex(Jv_p, w.tmp_d)
         Jv_p[idx] = -c * (Jv_p[idx] - w.tmp_d[idx])
     end
+
+    _metriplectic_pin_wall_m(model) && _mt_set_boundary_dg_jvp!(Jv_m, dm, c)
+    _metriplectic_pin_wall_stilde(model) && _mt_set_boundary_dg_jvp!(Jv_st, dst, c)
 
     return Jv
 end
@@ -1054,7 +1068,7 @@ end
                                   cg_maxiter = nothing,
                                   rayleigh_ritz = true)
 
-Symmetric second-order metriplectic Strang splitting integrator (Remark 7.2) for
+Symmetric second-order metriplectic Strang splitting integrator for
 [`MetriplecticMHDPotential`](@ref):
 
 ```math
@@ -1112,7 +1126,7 @@ mutable struct _StrangSubstepParams{T, M <: MetriplecticMHDPotential{T}, MODE}
 end
 
 # Combined parameter container stored in IntegratorCache.params
-struct _StrangParams{T, M <: MetriplecticMHDPotential{T}, SD}
+mutable struct _StrangParams{T, M <: MetriplecticMHDPotential{T}, SD}
     rev_params::_StrangSubstepParams{T, M, :reversible}
     diss_params::_StrangSubstepParams{T, M, :dissipative}
     diss_solver::SD
@@ -1123,6 +1137,7 @@ struct _StrangParams{T, M <: MetriplecticMHDPotential{T}, SD}
     use_viscous_substep::Bool
     cg_maxiter::Int
     rayleigh_ritz::Bool
+    last_jvp_calls::Int
 end
 
 @inline function _check_params_no_alias(
@@ -1375,7 +1390,8 @@ function _build_solver(
         has_diss,
         use_vs,
         method.cg_maxiter,
-        method.rayleigh_ritz
+        method.rayleigh_ritz,
+        0
     )
     return params, rev_solver, n
 end
@@ -1471,6 +1487,9 @@ function step!(
     _check_state_vec("step!", "u", u, cache.n, T)
     _check_cache_no_alias("step!", u, cache)
 
+    sp = cache.params
+    sp.last_jvp_calls = 0
+
     if !all(isfinite, u)
         st = GeometricSolvers.SolverStatus{T}(
             GeometricSolvers.NONFINITE, Int32(0), T(NaN), zero(T), Int32(0), false)
@@ -1486,9 +1505,14 @@ function step!(
         _throw_int_dt("step!", dt, T)
     end
 
-    sp = cache.params
+    is_mf = GeometricSolvers.matrix_free(cache.solver.method.linsolve)
+    diss_solver = sp.diss_solver
+
     # 1. First dissipative half-step: u -> stage_buf
     st1 = _strang_diss_halfstep!(sp.stage_buf, cache, u, dt_half)
+    if is_mf && diss_solver !== nothing
+        sp.last_jvp_calls += Int(GeometricSolvers.jvp_calls(diss_solver))
+    end
     if st1.code != GeometricSolvers.SUCCESS
         if throw_on_failure
             throw(ErrorException(
@@ -1499,6 +1523,9 @@ function step!(
 
     # 2. Reversible full step: stage_buf -> mid_buf
     st2 = _strang_rev_step!(sp.mid_buf, cache, sp.stage_buf, dt_T)
+    if is_mf
+        sp.last_jvp_calls += Int(GeometricSolvers.jvp_calls(cache.solver))
+    end
     if st2.code != GeometricSolvers.SUCCESS
         if throw_on_failure
             throw(ErrorException(
@@ -1509,6 +1536,9 @@ function step!(
 
     # 3. Second dissipative half-step: mid_buf -> next_buf
     st3 = _strang_diss_halfstep!(cache.next_buf, cache, sp.mid_buf, dt_half)
+    if is_mf && diss_solver !== nothing
+        sp.last_jvp_calls += Int(GeometricSolvers.jvp_calls(diss_solver))
+    end
     if st3.code != GeometricSolvers.SUCCESS
         if throw_on_failure
             throw(ErrorException(
@@ -1564,6 +1594,7 @@ function reset!(
     fill!(sp.stage_buf, zero(T))
     fill!(sp.mid_buf, zero(T))
     fill!(sp.diss_trial, zero(T))
+    sp.last_jvp_calls = 0
     _reset_history!(cache.history)
     cache.steps = 0
     return cache
@@ -1597,8 +1628,6 @@ function integrate!(
         )
     end
 
-    is_mf = GeometricSolvers.matrix_free(cache.solver.method.linsolve)
-    diss_solver = cache.params.diss_solver
     steps = 0
     total_iterations = 0
     total_jvp_calls = 0
@@ -1606,12 +1635,7 @@ function integrate!(
     for _ in 1:n_int
         status = step!(u, cache; dt = dt_T, throw_on_failure = throw_on_failure)
         total_iterations += Int(status.iterations)
-        if is_mf
-            total_jvp_calls += Int(GeometricSolvers.jvp_calls(cache.solver))
-            if diss_solver !== nothing
-                total_jvp_calls += Int(GeometricSolvers.jvp_calls(diss_solver))
-            end
-        end
+        total_jvp_calls += cache.params.last_jvp_calls
         if status.code == GeometricSolvers.SUCCESS
             steps += 1
         else

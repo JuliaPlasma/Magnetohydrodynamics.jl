@@ -314,7 +314,7 @@ end
         @test rr_dim_z == 0
         @test all(iszero, phi_zero_out)
 
-        # Hostile scales: tiny phi0 = 1e-8 and large dt = 1e2
+        # Hostile scales: tiny phi0 and both large and small dt (scale-invariant CG and heating tolerances)
         u0_tiny = _mt4_blob_state(mod; phi0 = convert(T, 1e-8))
         u1_tiny = similar(u0_tiny)
         res_tiny = viscous_substep!(
@@ -325,6 +325,23 @@ end
         inv1_t = invariants(mod, u1_tiny)
         @test abs(inv1_t.energy - inv0_t.energy) / abs(inv0_t.energy) <
               (T === Float64 ? 1e-13 : 2.0f-5)
+
+        phi0_small = T === Float64 ? 1e-8 : 1.0f-10
+        u0_sm = _mt4_blob_state(mod; phi0 = phi0_small)
+        u1_sm = similar(u0_sm)
+        res_sm = viscous_substep!(
+            u1_sm, mod, u0_sm, convert(T, 0.01); cg_maxiter = nothing, rayleigh_ritz = false)
+        @test res_sm.converged
+        @test res_sm.cg_iterations > 0
+        @test res_sm.cg_residual_norm <= convert(T, 64) * eps(T)
+        @test norm(field_view(u1_sm, layout(mod), :phi) .-
+                   field_view(u0_sm, layout(mod), :phi)) > zero(T)
+        u1_sm_rr = similar(u0_sm)
+        res_sm_rr = viscous_substep!(
+            u1_sm_rr, mod, u0_sm, convert(T, 0.01); cg_maxiter = 4, rayleigh_ritz = true)
+        @test res_sm_rr.converged
+        @test res_sm_rr.cg_iterations > 0
+        @test res_sm_rr.rayleigh_ritz_dim == 2
 
         # Guards: invalid dt, cg_maxiter, non-finite / non-positive state, sizes, offset arrays
         u_guard = copy(u0_nz)
@@ -938,7 +955,49 @@ end
         end
         @test log2(errs_vj[1] / errs_vj[2]) > 1.85
 
-        # 4e. reset! bit-for-bit reproducibility, LUFactorization, UMFPACKFactorization & failure leaves u unmutated
+        # 4d-dir. wall_bc = :dirichlet JVP and 2nd-order convergence vs DiscreteGradient()
+        mod_dir = MetriplecticMHDPotential(
+            mR, mZ, 2; dissipation = diss_conv, wall_bc = :dirichlet)
+        u0_dir = _mt4_blob_state(mod_dir; phi0 = convert(T, 0.05), vp_amp = convert(T, 0.03))
+        u_dir_n = copy(u0_dir)
+        u_dir_n .+= convert(T, 0.005) .* T[convert(T, randn(rng)) for _ in 1:n]
+        for (res_fn!, jvp_fn!) in (
+            (Magnetohydrodynamics._mt_rev_dg_residual!,
+            Magnetohydrodynamics._mt_rev_dg_jvp!),
+            (Magnetohydrodynamics._mt_diss_dg_residual!,
+            Magnetohydrodynamics._mt_diss_dg_jvp!)
+        )
+            Jv_d = zeros(T, n)
+            jvp_fn!(Jv_d, mod_dir, u0_dir, u_dir_n, v_dir, dt_j)
+            u_dual_d = [ForwardDiff.Dual{_MT4DualTag}(u_dir_n[i], v_dir[i]) for i in 1:n]
+            F_dual_d = similar(u_dual_d)
+            res_fn!(F_dual_d, mod_dir, u0_dir, u_dual_d, dt_j)
+            Jv_ad_d = T[ForwardDiff.partials(F_dual_d[i], 1) for i in 1:n]
+            @test norm(Jv_d .- Jv_ad_d) <= 16 * eps(T) * max(norm(Jv_ad_d), one(T))
+        end
+        pc_dir = MetriplecticMHDPreconditioner(mod_dir)
+        ls_dir = GMRES(; maxiter = 100, restart = 50, flexible = true,
+            preconditioner = pc_dir, forcing = EisenstatWalkerChoice2())
+        c_dir_ref = init_integrator(
+            mod_dir, DiscreteGradient(), u0_dir, T_end / convert(T, 16);
+            linsolve = ls_dir, f_abstol = tol_conv)
+        u_dir_ref = copy(u0_dir)
+        @test integrate!(u_dir_ref, c_dir_ref, 16; dt = T_end / convert(T, 16)).converged
+        errs_dir = Float64[]
+        for ns in (1, 2, 4)
+            dt_s = T_end / convert(T, ns)
+            c_ds = init_integrator(
+                mod_dir, MetriplecticStrangSplitting(), u0_dir, dt_s;
+                linsolve = ls_dir, f_abstol = tol_conv)
+            u_ds = copy(u0_dir)
+            r_ds = integrate!(u_ds, c_ds, ns; dt = dt_s)
+            @test r_ds.converged
+            push!(errs_dir, Float64(norm(u_ds .- u_dir_ref) / norm(u_dir_ref)))
+        end
+        @test log2(errs_dir[1] / errs_dir[2]) > 1.85
+        @test log2(errs_dir[2] / errs_dir[3]) > 1.85
+
+        # 4e. reset! bit-for-bit reproducibility, JVP accounting, LUFactorization, UMFPACKFactorization & failure leaves u unmutated
         c_rep = init_integrator(
             mod_conv, MetriplecticStrangSplitting(), u0_c, convert(T, 0.04);
             linsolve = ls_conv, f_abstol = tol_conv)
@@ -950,6 +1009,31 @@ end
         u_b = copy(u0_c)
         r_b = integrate!(u_b, c_rep, 2)
         @test r_b.converged && u_a == u_b
+
+        # Verify total_jvp_calls sums both dissipative half-steps and the reversible step
+        reset!(c_rep, u0_c)
+        sp_rep = c_rep.params
+        @test Magnetohydrodynamics._strang_diss_halfstep!(
+            sp_rep.stage_buf, c_rep, u0_c, convert(T, 0.02)).code ==
+              GeometricSolvers.SUCCESS
+        jvp1 = Int(GeometricSolvers.jvp_calls(sp_rep.diss_solver))
+        @test Magnetohydrodynamics._strang_rev_step!(
+            sp_rep.mid_buf, c_rep, sp_rep.stage_buf, convert(T, 0.04)).code ==
+              GeometricSolvers.SUCCESS
+        jvp2 = Int(GeometricSolvers.jvp_calls(c_rep.solver))
+        @test Magnetohydrodynamics._strang_diss_halfstep!(
+            c_rep.next_buf, c_rep, sp_rep.mid_buf, convert(T, 0.02)).code ==
+              GeometricSolvers.SUCCESS
+        jvp3 = Int(GeometricSolvers.jvp_calls(sp_rep.diss_solver))
+        reset!(c_rep, u0_c)
+        u_jvp = copy(u0_c)
+        r_jvp = integrate!(u_jvp, c_rep, 1)
+        @test r_jvp.converged && r_jvp.total_jvp_calls == jvp1 + jvp2 + jvp3
+        # Immediate NONFINITE input must report 0 JVP calls (not stale counts from previous step)
+        u_nan_jvp = copy(u0_c)
+        u_nan_jvp[1] = convert(T, NaN)
+        r_nan_jvp = integrate!(u_nan_jvp, c_rep, 1)
+        @test !r_nan_jvp.converged && r_nan_jvp.total_jvp_calls == 0
 
         # Direct solver agreement (LUFactorization in Float64 & Float32, UMFPACKFactorization in Float64)
         c_lu = init_integrator(

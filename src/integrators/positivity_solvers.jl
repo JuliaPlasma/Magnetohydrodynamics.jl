@@ -1,9 +1,9 @@
 # Positivity-preserving thermodynamic substeps for metriplectic reduced MHD:
-#   - logmean_heat_step! (Theorem 7.3): logarithmic-mean discrete-gradient heat conduction
-#     in log-temperature variables xi = ln(T) with exact analytic Jacobian and backtracking.
-#   - dual_mass_heat_step! (Proposition 7.4 item 3): coupled 2x2 PSD Onsager mass-heat
-#     diffusion in unconstrained dual entropy variables (xi_m, ln(T)) with logarithmic-mean
-#     density mobility, exact analytic Jacobian, and backtracking.
+#   - logmean_heat_step!: logarithmic-mean discrete-gradient heat conduction in
+#     log-temperature variables xi = ln(T) with exact analytic Jacobian and backtracking.
+#   - dual_mass_heat_step!: coupled 2x2 PSD Onsager mass-heat diffusion in unconstrained
+#     dual entropy variables (xi_m, ln(T)) with logarithmic-mean density mobility, exact
+#     analytic Jacobian, and backtracking.
 
 # ---------------------------------------------------------------------------
 # Dense linear solve helper (0-byte in-place partial-pivoting Gaussian elimination)
@@ -179,7 +179,7 @@ function _pos_validate_laplacian(
 end
 
 # ---------------------------------------------------------------------------
-# 1. LogMeanHeatWorkspace and logmean_heat_step! (Theorem 7.3)
+# 1. LogMeanHeatWorkspace and logmean_heat_step!
 # ---------------------------------------------------------------------------
 
 """
@@ -288,7 +288,7 @@ end
                        abstol = ..., reltol = 0, maxiter = 200,
                        backtrack = true, workspace = nothing)
 
-Solve the logarithmic-mean discrete-gradient heat-conduction step (Theorem 7.3) in
+Solve the logarithmic-mean discrete-gradient heat-conduction step in
 unconstrained log-temperature variables ``\xi_I = \ln T_I^{n+1}``:
 
 ```math
@@ -508,7 +508,7 @@ function logmean_heat_step!(
 end
 
 # ---------------------------------------------------------------------------
-# 2. DualMassHeatWorkspace and dual_mass_heat_step! (Proposition 7.4 item 3)
+# 2. DualMassHeatWorkspace and dual_mass_heat_step!
 # ---------------------------------------------------------------------------
 
 """
@@ -1026,7 +1026,7 @@ Solve the coupled ``2 \times 2`` positive-semidefinite Onsager mass–heat four-
 discrete-gradient step directly in unconstrained dual entropy variables
 ``(\xi_{m,I}, \ln T_I)`` with logarithmic-mean face density mobility
 ``\bar{n}_{IJ} = \Lambda(\bar{n}_I, \bar{n}_J)`` and geometric-mean face temperature
-``\bar{T}_{IJ} = \sqrt{\bar{T}_I \bar{T}_J}`` (Proposition 7.4 item 3).
+``\bar{T}_{IJ} = \sqrt{\bar{T}_I \bar{T}_J}``.
 
 Because the inverse Legendre map
 ``T_I = e^{\theta_I}``,
