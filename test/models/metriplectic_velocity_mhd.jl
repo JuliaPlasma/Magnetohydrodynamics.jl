@@ -510,6 +510,26 @@ end
             @test n_dir[1, :] == m_dir.space.dynamical.n.lift[1, :]
             @test S_dir[1, :] == m_dir.space.dynamical.S.lift[1, :]
 
+            # project_constraints! under wall_bc = :dirichlet uses the pinned boundary density
+            # for the L^2_n-orthogonal Leray projection and leaves u unmutated on non-finite n
+            u_dir_pert = copy(u_dir)
+            _vel_fv(u_dir_pert, layout(m_dir), :n)[1, :] .= convert(T, 5.0)
+            w_dir_pert = _vel_rand_vec(T, length(_vel_w_slice(u_dir_pert, m_dir)), 777)
+            _vel_w_slice(u_dir_pert, m_dir) .= w_dir_pert
+            project_constraints!(u_dir_pert, m_dir)
+            n_dir_after = _vel_fv(u_dir_pert, layout(m_dir), :n)
+            @test n_dir_after[1, :] == m_dir.space.dynamical.n.lift[1, :]
+            w_dir_expected = similar(w_dir_pert)
+            leray_project!(w_dir_expected, m_dir, n_dir_after, w_dir_pert)
+            @test norm(_vel_w_slice(u_dir_pert, m_dir) .- w_dir_expected) <=
+                  32 * eps(T) * max(norm(w_dir_expected), one(T))
+            u_dir_nan = copy(u_dir)
+            _vel_fv(u_dir_nan, layout(m_dir), :n)[1, 1] = T(NaN)
+            u_dir_nan_orig = copy(u_dir_nan)
+            @test_throws r"^ArgumentError: project_constraints!: density n must be finite" project_constraints!(
+                u_dir_nan, m_dir)
+            @test isequal(u_dir_nan, u_dir_nan_orig)
+
             # Non-clamping edge: n <= 0 propagates NaN cleanly (never clamped, never DomainError)
             # Testing both S != 0 and S == 0 distinguishes true non-clamping from eps-clamping
             u_neg = copy(u0_ref)

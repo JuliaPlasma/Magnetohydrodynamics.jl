@@ -2950,7 +2950,21 @@ function project_constraints!(
             "project_constraints!: lambda contains non-finite entries"))
     end
 
-    _leray_project_matrices!(wR_c, wZ_c, model, n_c, wR_c, wZ_c, "project_constraints!")
+    pin_n = _vel_pin_wall_n(model)
+    if pin_n
+        @inbounds for idx in eachindex(n_c)
+            isfinite(n_c[idx]) || throw(ArgumentError(
+                "project_constraints!: density n must be finite and strictly positive, got $(n_c[idx])"))
+        end
+        w = model.work
+        copyto!(w.tmp_f, n_c)
+        _mt_pin_boundary!(w.tmp_f, model.space.dynamical.n.lift)
+        _leray_project_matrices!(
+            wR_c, wZ_c, model, w.tmp_f, wR_c, wZ_c, "project_constraints!")
+    else
+        _leray_project_matrices!(
+            wR_c, wZ_c, model, n_c, wR_c, wZ_c, "project_constraints!")
+    end
 
     # Enforce mean-zero lambda and zero gauge multiplier
     mean_lam = convert(T, LinearAlgebra.dot(model.iota2, lam_c)) / model.area2
@@ -2960,7 +2974,7 @@ function project_constraints!(
     end
     @inbounds u[n_tot] = zero(T)
 
-    if _vel_pin_wall_n(model)
+    if pin_n
         _mt_pin_boundary!(n_c, model.space.dynamical.n.lift)
     end
     if _vel_pin_wall_S(model)
