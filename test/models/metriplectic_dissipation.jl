@@ -1337,7 +1337,7 @@ end
                 @test res_np.code == GeometricSolvers.NONFINITE
             end
 
-            # Extreme normal temperature and large-scale velocity/subnormal-T stability (D10)
+            # Extreme normal temperature and large-scale velocity/subnormal-T stability
             T_extremes = T === Float64 ? (1.0e-160, 1.0e160) : (1.0f-20, 1.0f20)
             for T_bg_ext in T_extremes
                 m_od_ext = MetriplecticMHDPotential(

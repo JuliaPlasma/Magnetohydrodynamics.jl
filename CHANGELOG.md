@@ -47,9 +47,9 @@ so that a compat-only bump can be told apart from an interface change.
   including the dense-blob regime $\kappa < Dn/(\gamma - 1)^2$) in both momentum-conserving
   Type A (`:type_a`) and velocity-conserving Type B (`:type_b`) variants. All operators compose
   via `CompositeDissipation`, satisfy exact First Law ($\Delta H_h = 0$), mass conservation
-  ($\Delta M_h = 0$), Second Law ($\Delta S_h \ge 0$) under `DiscreteGradient()`, and
-  $\mathcal{T}$-even parity, provide exact analytic `jvp!`/`dg_jvp!` matching `ForwardDiff`
-  to `8 * eps(T)`, propagate non-positive density or temperature without clamping, and
+  ($\Delta M_h = 0$), and Second Law ($\Delta S_h \ge 0$) under `DiscreteGradient()` with
+  `wall_bc = :isolated`, preserve $\mathcal{T}$-even parity, provide exact analytic
+  `jvp!`/`dg_jvp!`, propagate non-positive density or temperature without clamping, and
   short-circuit bit-for-bit to ideal `MetriplecticMHDPotential` at zero parameters. Extended
   `MetriplecticMHDPreconditioner` to active `JorekViscosity` via 1D $R^3$-weighted generalized
   eigenpairs for $(\mathbb{S}_m + c\,\mathbb{B}_\eta)$ with zero-allocation
