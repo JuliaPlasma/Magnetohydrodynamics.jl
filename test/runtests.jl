@@ -39,6 +39,7 @@ end
 if "metriplectic" in GROUPS
     @safetestset "MetriplecticMHDPotential" include("models/metriplectic_mhd.jl")
     @safetestset "Metriplectic Dissipation" include("models/metriplectic_dissipation.jl")
+    @safetestset "Metriplectic Splitting and Positivity Solvers" include("integrators/metriplectic_splitting.jl")
 end
 
 if "doctests" in GROUPS

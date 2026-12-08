@@ -1,0 +1,1635 @@
+# Decoupled Crank-Nicolson JOREK viscous substep with 2x2 Rayleigh-Ritz Galerkin projection
+# (Proposition 6.2) and symmetric MetriplecticStrangSplitting integrator (Remark 7.2) for
+# MetriplecticMHDPotential.
+
+# ---------------------------------------------------------------------------
+# Zero-allocation tuple dispatch for JorekViscosity terms inside dissipation
+# ---------------------------------------------------------------------------
+
+@inline _has_any_jorek(::Nothing) = false
+@inline _has_any_jorek(d::JorekViscosity) = !iszero(d.eta)
+@inline _has_any_jorek(::AbstractMetriplecticDissipation) = false
+@inline _has_any_jorek(c::CompositeDissipation) = any(_has_any_jorek, c.operators)
+
+@inline _is_pure_jorek_or_nothing(::Nothing) = true
+@inline _is_pure_jorek_or_nothing(::JorekViscosity) = true
+@inline _is_pure_jorek_or_nothing(::AbstractMetriplecticDissipation) = false
+@inline function _is_pure_jorek_or_nothing(c::CompositeDissipation)
+    return all(_is_pure_jorek_or_nothing, c.operators)
+end
+
+@inline function _add_jorek_B_op!(
+        out::AbstractMatrix{T},
+        model::MetriplecticMHDPotential{T},
+        ::Nothing, ::Nothing,
+        phi::AbstractMatrix{T}
+) where {T}
+    return out
+end
+
+@inline function _add_jorek_B_op!(
+        out::AbstractMatrix{T},
+        model::MetriplecticMHDPotential{T},
+        ::AbstractMetriplecticDissipation, diss_work,
+        phi::AbstractMatrix{T}
+) where {T}
+    return out
+end
+
+function _add_jorek_B_op!(
+        out::AbstractMatrix{T},
+        model::MetriplecticMHDPotential{T},
+        diss::JorekViscosity{T},
+        dw::_JorekViscosityWorkspace{T},
+        phi::AbstractMatrix{T}
+) where {T}
+    iszero(diss.eta) && return out
+    ds = dw.scratch
+    k = diss.order
+    _mt_apply_A1_power!(ds.u_cur, phi, k, dw, model.M_Z_dir_T, ds)
+    _apply_mass!(ds.u_next, ds.tmp_d1, model.M_R_dir_mu, model.M_Z_dir_T, ds.u_cur)
+    _mt_apply_A1T_power!(
+        ds.tmp_d2, ds.u_next, k, dw.M_R_r3, dw.K_R_r3, model.M_Z_dir_T, dw.K_Z_dir_T,
+        dw.M_V_dir, ds.tmp_d1, ds.du_cur, ds.work_V)
+    eta = diss.eta
+    @inbounds for idx in eachindex(out, ds.tmp_d2)
+        out[idx] += eta * ds.tmp_d2[idx]
+    end
+    return out
+end
+
+@inline function _apply_composite_jorek_B!(
+        ::Tuple{}, ::Tuple{}, out::AbstractMatrix{T},
+        model::MetriplecticMHDPotential{T}, phi::AbstractMatrix{T}
+) where {T}
+    return out
+end
+
+@inline function _apply_composite_jorek_B!(
+        ops::Tuple, works::Tuple, out::AbstractMatrix{T},
+        model::MetriplecticMHDPotential{T}, phi::AbstractMatrix{T}
+) where {T}
+    _add_jorek_B_op!(out, model, first(ops), first(works), phi)
+    return _apply_composite_jorek_B!(Base.tail(ops), Base.tail(works), out, model, phi)
+end
+
+@inline function _add_jorek_B_op!(
+        out::AbstractMatrix{T},
+        model::MetriplecticMHDPotential{T},
+        diss::CompositeDissipation,
+        diss_work::Tuple,
+        phi::AbstractMatrix{T}
+) where {T}
+    return _apply_composite_jorek_B!(diss.operators, diss_work, out, model, phi)
+end
+
+@inline function _add_jorek_heat_quad!(
+        Q_q::Matrix{T},
+        model::MetriplecticMHDPotential{T},
+        ::Nothing, ::Nothing,
+        phibar::AbstractMatrix{T},
+        dt::T
+) where {T}
+    return Q_q
+end
+
+@inline function _add_jorek_heat_quad!(
+        Q_q::Matrix{T},
+        model::MetriplecticMHDPotential{T},
+        ::AbstractMetriplecticDissipation, diss_work,
+        phibar::AbstractMatrix{T},
+        dt::T
+) where {T}
+    return Q_q
+end
+
+function _add_jorek_heat_quad!(
+        Q_q::Matrix{T},
+        model::MetriplecticMHDPotential{T},
+        diss::JorekViscosity{T},
+        dw::_JorekViscosityWorkspace{T},
+        phibar::AbstractMatrix{T},
+        dt::T
+) where {T}
+    iszero(diss.eta) && return Q_q
+    fs_d = model.space.algebraic.phi
+    ds = dw.scratch
+    _mt_apply_A1_power!(ds.u_cur, phibar, diss.order, dw, model.M_Z_dir_T, ds)
+    LinearAlgebra.mul!(ds.tmp_qR_d, fs_d.X0T, ds.u_cur)
+    LinearAlgebra.mul!(ds.u_q, ds.tmp_qR_d, fs_d.Y0)
+    dt_eta = dt * diss.eta
+    u_q = ds.u_q
+    @inbounds for idx in eachindex(Q_q, u_q)
+        uv = u_q[idx]
+        Q_q[idx] += dt_eta * (uv * uv)
+    end
+    return Q_q
+end
+
+@inline function _apply_composite_jorek_heat!(
+        ::Tuple{}, ::Tuple{}, Q_q::Matrix{T},
+        model::MetriplecticMHDPotential{T}, phibar::AbstractMatrix{T}, dt::T
+) where {T}
+    return Q_q
+end
+
+@inline function _apply_composite_jorek_heat!(
+        ops::Tuple, works::Tuple, Q_q::Matrix{T},
+        model::MetriplecticMHDPotential{T}, phibar::AbstractMatrix{T}, dt::T
+) where {T}
+    _add_jorek_heat_quad!(Q_q, model, first(ops), first(works), phibar, dt)
+    return _apply_composite_jorek_heat!(
+        Base.tail(ops), Base.tail(works), Q_q, model, phibar, dt)
+end
+
+@inline function _add_jorek_heat_quad!(
+        Q_q::Matrix{T},
+        model::MetriplecticMHDPotential{T},
+        diss::CompositeDissipation,
+        diss_work::Tuple,
+        phibar::AbstractMatrix{T},
+        dt::T
+) where {T}
+    return _apply_composite_jorek_heat!(diss.operators, diss_work, Q_q, model, phibar, dt)
+end
+
+# Apply A_LHS * v = (S_m + (dt / 2) * B_eta) * v into out (requires w.coeff_q precomputed).
+function _viscous_apply_lhs!(
+        out::AbstractMatrix{T},
+        model::MetriplecticMHDPotential{T},
+        v::AbstractMatrix{T},
+        dt::T
+) where {T}
+    w = model.work
+    _mt_apply_S_m_precomputed!(out, model, v, w; add = false)
+    fill!(w.tmp_d, zero(T))
+    _add_jorek_B_op!(w.tmp_d, model, model.dissipation, model.diss_work, v)
+    half_dt = inv(convert(T, 2)) * dt
+    tmp_d = w.tmp_d
+    @inbounds for idx in eachindex(out, tmp_d)
+        out[idx] += half_dt * tmp_d[idx]
+    end
+    return out
+end
+
+# Apply b_RHS = (S_m - (dt / 2) * B_eta) * phi0 into out (requires w.coeff_q precomputed).
+function _viscous_apply_rhs!(
+        out::AbstractMatrix{T},
+        model::MetriplecticMHDPotential{T},
+        phi0::AbstractMatrix{T},
+        dt::T
+) where {T}
+    w = model.work
+    _mt_apply_S_m_precomputed!(out, model, phi0, w; add = false)
+    fill!(w.tmp_d, zero(T))
+    _add_jorek_B_op!(w.tmp_d, model, model.dissipation, model.diss_work, phi0)
+    half_dt = inv(convert(T, 2)) * dt
+    tmp_d = w.tmp_d
+    @inbounds for idx in eachindex(out, tmp_d)
+        out[idx] -= half_dt * tmp_d[idx]
+    end
+    return out
+end
+
+# Orthonormalized 2x2 Rayleigh-Ritz Galerkin projection onto span{phi0, phi_tilde}.
+# Uses pw.r (q1), pw.z (q2), pw.p (w1), pw.Ap (w2). Returns effective subspace dim (0, 1, or 2).
+function _viscous_rayleigh_ritz_project!(
+        phi_out::AbstractMatrix{T},
+        model::MetriplecticMHDPotential{T},
+        phi0::AbstractMatrix{T},
+        phi_tilde::AbstractMatrix{T},
+        b_rhs::AbstractMatrix{T},
+        dt::T
+) where {T}
+    n1 = convert(T, LinearAlgebra.norm(phi0))
+    if !isfinite(n1) || iszero(n1)
+        fill!(phi_out, zero(T))
+        return 0
+    end
+
+    pw = model.pcg_work
+    q1 = pw.r
+    q2 = pw.z
+    w1 = pw.p
+    w2 = pw.Ap
+
+    inv_n1 = inv(n1)
+    @inbounds for idx in eachindex(q1, phi0)
+        q1[idx] = phi0[idx] * inv_n1
+    end
+    _viscous_apply_lhs!(w1, model, q1, dt)
+    a11 = convert(T, LinearAlgebra.dot(q1, w1))
+    b1 = convert(T, LinearAlgebra.dot(q1, b_rhs))
+    if !(isfinite(a11) && a11 > zero(T) && isfinite(b1))
+        fill!(phi_out, zero(T))
+        return 0
+    end
+
+    # Modified Gram-Schmidt with one re-orthogonalization pass against q1
+    n_tilde = convert(T, LinearAlgebra.norm(phi_tilde))
+    proj1 = convert(T, LinearAlgebra.dot(q1, phi_tilde))
+    @inbounds for idx in eachindex(q2, phi_tilde, q1)
+        q2[idx] = phi_tilde[idx] - proj1 * q1[idx]
+    end
+    proj2 = convert(T, LinearAlgebra.dot(q1, q2))
+    @inbounds for idx in eachindex(q2, q1)
+        q2[idx] -= proj2 * q1[idx]
+    end
+    n_perp = convert(T, LinearAlgebra.norm(q2))
+
+    deg_tol = convert(T, 16) * eps(T)
+    if !(isfinite(n_perp) && n_perp > deg_tol * max(n_tilde, zero(T)) && !iszero(n_perp))
+        # Degenerate 1D subspace: phi_tilde || phi0 or phi_tilde == 0
+        c1 = b1 / a11
+        @inbounds for idx in eachindex(phi_out, q1)
+            phi_out[idx] = c1 * q1[idx]
+        end
+        return 1
+    end
+
+    inv_np = inv(n_perp)
+    @inbounds for idx in eachindex(q2)
+        q2[idx] *= inv_np
+    end
+    _viscous_apply_lhs!(w2, model, q2, dt)
+    half = inv(convert(T, 2))
+    a12 = half * (convert(T, LinearAlgebra.dot(q1, w2)) +
+           convert(T, LinearAlgebra.dot(q2, w1)))
+    a22 = convert(T, LinearAlgebra.dot(q2, w2))
+    b2 = convert(T, LinearAlgebra.dot(q2, b_rhs))
+
+    L11 = sqrt(a11)
+    L21 = a12 / L11
+    d2 = a22 - L21 * L21
+    if !(isfinite(d2) && d2 > deg_tol * a22 && a22 > zero(T))
+        # Numerically rank-1 A_LHS Gram matrix: fall back cleanly to 1D projection
+        c1 = b1 / a11
+        @inbounds for idx in eachindex(phi_out, q1)
+            phi_out[idx] = c1 * q1[idx]
+        end
+        return 1
+    end
+
+    L22 = sqrt(d2)
+    y1 = b1 / L11
+    y2 = (b2 - L21 * y1) / L22
+    c2 = y2 / L22
+    c1 = (y1 - L21 * c2) / L11
+    @inbounds for idx in eachindex(phi_out, q1, q2)
+        phi_out[idx] = c1 * q1[idx] + c2 * q2[idx]
+    end
+    return 2
+end
+
+# Evaluate lumped positive discrete-gradient heating residual:
+#   res_I(dx) = dx_I * (load_mu(T_bar_q(dx)))_I - q_load_I,  dx >= 0.
+# Reads w.m_q, w.st2_q (T0_q), w.load_hm (q_load). Writes d_out, dp_out, res_out.
+function _viscous_eval_heat_res!(
+        res_out::Matrix{T},
+        d_out::Matrix{T},
+        dp_out::Matrix{T},
+        dx::Matrix{T},
+        model::MetriplecticMHDPotential{T}
+) where {T}
+    fs_f = model.space.dynamical.m
+    w = model.work
+    LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, dx)
+    LinearAlgebra.mul!(w.dst_q, w.tmp_qR_f, fs_f.Y0)
+
+    gm1 = model.gamma - one(T)
+    half = inv(convert(T, 2))
+    max_half_th = log(floatmax(T)) * convert(T, 0.4)
+    m_q = w.m_q
+    T0_q = w.st2_q
+    dst_q = w.dst_q
+    W_w = fs_f.W_weighted
+    q_Tbar = w.q_buf3
+    q_dTbar = w.q_buf4
+
+    @inbounds for idx in eachindex(q_Tbar, q_dTbar, m_q, T0_q, dst_q, W_w)
+        alpha = gm1 / m_q[idx]
+        half_th = half * alpha * dst_q[idx]
+        if !(isfinite(half_th) && half_th <= max_half_th && half_th >= -max_half_th)
+            return convert(T, Inf)
+        end
+        sc, dsc = _sinhc_and_deriv(half_th)
+        ef = exp(half_th)
+        wT = T0_q[idx] * ef * W_w[idx]
+        tb_w = wT * sc
+        dtb_w = wT * (half * alpha) * (sc + dsc)
+        if !(isfinite(tb_w) && isfinite(dtb_w))
+            return convert(T, Inf)
+        end
+        q_Tbar[idx] = tb_w
+        q_dTbar[idx] = dtb_w
+    end
+
+    LinearAlgebra.mul!(w.tmp_qR_f, q_Tbar, fs_f.Y0T)
+    LinearAlgebra.mul!(d_out, fs_f.X0, w.tmp_qR_f)
+    LinearAlgebra.mul!(w.tmp_qR_f, q_dTbar, fs_f.Y0T)
+    LinearAlgebra.mul!(dp_out, fs_f.X0, w.tmp_qR_f)
+
+    q_load = w.load_hm
+    sum_sq = zero(T)
+    @inbounds for idx in eachindex(res_out, dx, d_out, q_load)
+        ri = dx[idx] * d_out[idx] - q_load[idx]
+        isfinite(ri) || return convert(T, Inf)
+        res_out[idx] = ri
+        sum_sq += ri * ri
+    end
+    return sqrt(sum_sq)
+end
+
+# Solve dx_I * d_I(dx) = q_load_I for dx >= 0 into w.H_m_hat with 0 allocations.
+function _viscous_solve_heating!(model::MetriplecticMHDPotential{T}) where {T}
+    fs_f = model.space.dynamical.m
+    w = model.work
+    q_load = w.load_hm
+    q_norm = convert(T, LinearAlgebra.norm(q_load))
+    dx = w.H_m_hat
+    if iszero(q_norm)
+        fill!(dx, zero(T))
+        return true, 0
+    end
+
+    # Initial guess via exact 1D log inversion at each DOF
+    gm1 = model.gamma - one(T)
+    m_q = w.m_q
+    T0_q = w.st2_q
+    W_w = fs_f.W_weighted
+    q_T0 = w.q_buf3
+    q_a0 = w.q_buf4
+    @inbounds for idx in eachindex(q_T0, q_a0, m_q, T0_q, W_w)
+        tw = T0_q[idx] * W_w[idx]
+        q_T0[idx] = tw
+        q_a0[idx] = tw * (gm1 / m_q[idx])
+    end
+    d0 = w.load_T
+    a0 = w.tmp_f2
+    LinearAlgebra.mul!(w.tmp_qR_f, q_T0, fs_f.Y0T)
+    LinearAlgebra.mul!(d0, fs_f.X0, w.tmp_qR_f)
+    LinearAlgebra.mul!(w.tmp_qR_f, q_a0, fs_f.Y0T)
+    LinearAlgebra.mul!(a0, fs_f.X0, w.tmp_qR_f)
+
+    @inbounds for idx in eachindex(dx, q_load, d0, a0)
+        qi = q_load[idx]
+        if qi <= zero(T)
+            dx[idx] = zero(T)
+        else
+            di = d0[idx]
+            ai = a0[idx]
+            arg = (ai * qi) / (di * di)
+            if isfinite(arg) && arg >= zero(T) && ai > zero(T)
+                dx[idx] = log1p(arg) * (di / ai)
+            else
+                dx[idx] = qi / di
+            end
+        end
+    end
+
+    d_load = w.load_T
+    dp_load = w.load_dhm
+    d_trial = w.load_dT
+    dp_trial = w.tmp_f
+    dx_trial = w.T_hat
+    res = w.dH_m_hat
+    res_trial = w.dT_hat
+
+    rn = _viscous_eval_heat_res!(res, d_load, dp_load, dx, model)
+    tol = convert(T, 32) * eps(T) * max(q_norm, one(T))
+    isfinite(rn) || return false, 0
+    rn <= tol && return true, 0
+
+    half = inv(convert(T, 2))
+    lam_min = ldexp(one(T), -24)
+    for it in 1:200
+        lam = one(T)
+        accepted = false
+        rn_t = convert(T, Inf)
+        while lam >= lam_min
+            @inbounds for idx in eachindex(dx_trial, dx, res, d_load, dp_load)
+                denom = d_load[idx] + dx[idx] * dp_load[idx]
+                if !(isfinite(denom) && denom > zero(T))
+                    dx_trial[idx] = convert(T, NaN)
+                else
+                    val = dx[idx] - lam * (res[idx] / denom)
+                    dx_trial[idx] = val > zero(T) ? val : zero(T)
+                end
+            end
+            rn_t = _viscous_eval_heat_res!(res_trial, d_trial, dp_trial, dx_trial, model)
+            if isfinite(rn_t) && (rn_t < rn || rn_t <= tol)
+                accepted = true
+                break
+            end
+            lam *= half
+        end
+        accepted || return false, it
+        copyto!(dx, dx_trial)
+        copyto!(res, res_trial)
+        copyto!(d_load, d_trial)
+        copyto!(dp_load, dp_trial)
+        rn = rn_t
+        rn <= tol && return true, it
+    end
+    return rn <= tol, 200
+end
+
+@doc raw"""
+    viscous_substep!(u_next, model::MetriplecticMHDPotential, u_prev, dt;
+                     cg_maxiter = nothing, rayleigh_ritz = true)
+
+Advance `u_prev` by time step `dt` under the decoupled Crank–Nicolson JOREK viscous
+substep (Proposition 6.2):
+
+```math
+\Bigl(\mathbb{S}_m + \frac{\Delta t}{2}\mathbb{B}_\eta\Bigr)\hat{\Phi}^{n+1}
+= \Bigl(\mathbb{S}_m - \frac{\Delta t}{2}\mathbb{B}_\eta\Bigr)\hat{\Phi}^n,
+```
+
+followed by the positive discrete-gradient viscous heating update into ``\tilde{s}`` and
+exact elliptic vorticity refresh ``\hat{\varpi}^{n+1} = \mathbb{M}_{\mu,\mathrm{dir}}^{-1}\mathbb{S}_m\hat{\Phi}^{n+1}``.
+
+When `rayleigh_ritz = true` (default), applies the orthonormalized ``2 \times 2``
+Rayleigh–Ritz Galerkin projection onto ``\mathrm{span}\{\hat{\Phi}^n, \tilde{\Phi}_k\}``
+(with clean fallback to 1D projection when ``\tilde{\Phi}_k \parallel \hat{\Phi}^n`` and
+zero when ``\hat{\Phi}^n \equiv 0``), preserving exact machine-precision First Law
+(``\Delta H_h = 0``), kinetic energy decay (``\Delta K_h \le 0``), entropy production
+(``\Delta S_h \ge 0``), and pointwise temperature monotonicity (``T^{n+1} \ge T^n > 0``)
+even under truncated conjugate gradients (`cg_maxiter = 4`).
+
+Returns `(; converged, status, cg_iterations, heat_iterations, cg_residual_norm, rayleigh_ritz_dim)`.
+Throws `ArgumentError` for invalid `dt`, `cg_maxiter`, non-finite state, or non-positive
+density/temperature without mutating `u_prev` or `u_next`. Warm calls allocate 0 bytes.
+"""
+function viscous_substep!(
+        u_next::AbstractVector,
+        model::MetriplecticMHDPotential{T},
+        u_prev::AbstractVector,
+        dt::Real;
+        cg_maxiter::Union{Nothing, Integer} = nothing,
+        rayleigh_ritz::Bool = true
+) where {T}
+    fn = "viscous_substep!"
+    n = state_length(model)
+    _check_state_vec(fn, "u_next", u_next, n, T)
+    _check_state_vec(fn, "u_prev", u_prev, n, T)
+    dt_T = _validate_dt(fn, dt, T)
+    if cg_maxiter !== nothing &&
+       (cg_maxiter isa Bool || cg_maxiter < 1 || cg_maxiter > typemax(Int))
+        throw(ArgumentError(
+            "$fn: cg_maxiter must be nothing or a positive Integer (not Bool), got $(repr(cg_maxiter))"))
+    end
+    @inbounds for idx in eachindex(u_prev)
+        isfinite(u_prev[idx]) || throw(ArgumentError(
+            "$fn: u_prev contains non-finite entry at index $idx"))
+    end
+
+    lay = model.layout
+    w = model.work
+    pw = model.pcg_work
+    fs_f = model.space.dynamical.m
+
+    m_prev = field_view(u_prev, lay, :m)
+    st_prev = field_view(u_prev, lay, :stilde)
+    phi0 = field_view(u_prev, lay, :phi)
+
+    # Evaluate m and stilde on shared quadrature and validate strict positivity BEFORE writes
+    LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m_prev)
+    LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
+    LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, st_prev)
+    LinearAlgebra.mul!(w.st_q, w.tmp_qR_f, fs_f.Y0)
+
+    m_q = w.m_q
+    st_q = w.st_q
+    T0_q = w.st2_q
+    coeff_q = w.coeff_q
+    RW_u = model.RW_u
+    V_q = model.V_q
+    gm1 = model.gamma - one(T)
+    Q_R, Q_Z = size(m_q)
+
+    @inbounds for j in 1:Q_Z, i in 1:Q_R
+
+        mv = m_q[i, j]
+        if !(isfinite(mv) && mv > zero(T))
+            throw(ArgumentError(
+                "$fn: density m must be finite and strictly positive on the domain, got $mv"))
+        end
+        coeff_q[i, j] = mv * RW_u[i, j]
+        Tv = gm1 * V_q[i] * (mv^gm1) * exp(gm1 * (st_q[i, j] / mv))
+        if !(isfinite(Tv) && Tv > zero(T))
+            throw(ArgumentError(
+                "$fn: temperature T must be finite and strictly positive on the domain, got $Tv"))
+        end
+        T0_q[i, j] = Tv
+    end
+
+    # Short-circuit cleanly when no JorekViscosity term is active
+    if !_has_any_jorek(model.dissipation)
+        _mt_apply_S_m_precomputed!(pw.rhs, model, phi0, w; add = false)
+        SimpleSplines.mass_solve!(pw.tmp_ps, model.M_dir_mu, pw.rhs, w.work_dir)
+        copyto!(u_next, u_prev)
+        copyto!(field_view(u_next, lay, :varpi), pw.tmp_ps)
+        return (;
+            converged = true,
+            status = GeometricSolvers.SUCCESS,
+            cg_iterations = 0,
+            heat_iterations = 0,
+            cg_residual_norm = zero(T),
+            rayleigh_ritz_dim = 0
+        )
+    end
+
+    # Degenerate zero-flow case: Phi^n == 0 -> exact solution is Phi^{n+1} = 0, zero heating
+    phi0_norm = convert(T, LinearAlgebra.norm(phi0))
+    if iszero(phi0_norm)
+        copyto!(u_next, u_prev)
+        fill!(field_view(u_next, lay, :phi), zero(T))
+        fill!(field_view(u_next, lay, :varpi), zero(T))
+        return (;
+            converged = true,
+            status = GeometricSolvers.SUCCESS,
+            cg_iterations = 0,
+            heat_iterations = 0,
+            cg_residual_norm = zero(T),
+            rayleigh_ritz_dim = 0
+        )
+    end
+
+    # Build b_RHS = (S_m - (dt / 2) * B_eta) * phi0
+    b_rhs = pw.rhs
+    _viscous_apply_rhs!(b_rhs, model, phi0, dt_T)
+    b_norm = convert(T, LinearAlgebra.norm(b_rhs))
+    if !isfinite(b_norm)
+        return (;
+            converged = false,
+            status = GeometricSolvers.NONFINITE,
+            cg_iterations = 0,
+            heat_iterations = 0,
+            cg_residual_norm = convert(T, NaN),
+            rayleigh_ritz_dim = 0
+        )
+    end
+
+    # Plain CG solve for (S_m + (dt / 2) * B_eta) * x = b_rhs starting from x0 = phi0
+    x = pw.phi_sol
+    r = pw.r
+    p = pw.p
+    Ap = pw.Ap
+
+    copyto!(x, phi0)
+    _viscous_apply_lhs!(Ap, model, x, dt_T)
+    @inbounds for idx in eachindex(r, b_rhs, Ap)
+        r[idx] = b_rhs[idx] - Ap[idx]
+    end
+    copyto!(p, r)
+    rs_old = convert(T, LinearAlgebra.dot(r, r))
+    cg_tol = convert(T, 16) * eps(T) * max(b_norm, one(T))
+    k_limit = cg_maxiter === nothing ? max(200, 4 * length(b_rhs)) : Int(cg_maxiter)
+
+    cg_iters = 0
+    if sqrt(rs_old) > cg_tol
+        for k in 1:k_limit
+            _viscous_apply_lhs!(Ap, model, p, dt_T)
+            pAp = convert(T, LinearAlgebra.dot(p, Ap))
+            if !(isfinite(pAp) && pAp > zero(T))
+                break
+            end
+            alpha = rs_old / pAp
+            if !isfinite(alpha)
+                break
+            end
+            @inbounds for idx in eachindex(x, p, r, Ap)
+                x[idx] += alpha * p[idx]
+                r[idx] -= alpha * Ap[idx]
+            end
+            cg_iters = k
+            rs_new = convert(T, LinearAlgebra.dot(r, r))
+            if !isfinite(rs_new)
+                return (;
+                    converged = false,
+                    status = GeometricSolvers.NONFINITE,
+                    cg_iterations = cg_iters,
+                    heat_iterations = 0,
+                    cg_residual_norm = convert(T, NaN),
+                    rayleigh_ritz_dim = 0
+                )
+            end
+            if sqrt(rs_new) <= cg_tol
+                rs_old = rs_new
+                break
+            end
+            beta = rs_new / rs_old
+            @inbounds for idx in eachindex(p, r)
+                p[idx] = r[idx] + beta * p[idx]
+            end
+            rs_old = rs_new
+        end
+    end
+    cg_res_rel = iszero(b_norm) ? sqrt(rs_old) : sqrt(rs_old) / b_norm
+
+    # Optional 2x2 Rayleigh-Ritz Galerkin projection onto span{phi0, phi_tilde}
+    rr_dim = 0
+    if rayleigh_ritz
+        copyto!(pw.tmp_ps, x) # save phi_tilde into tmp_ps before overwriting x
+        rr_dim = _viscous_rayleigh_ritz_project!(x, model, phi0, pw.tmp_ps, b_rhs, dt_T)
+    end
+
+    # Midpoint streamfunction phibar = 0.5 * (phi0 + phi_next) in pw.r
+    half = inv(convert(T, 2))
+    phibar = pw.r
+    @inbounds for idx in eachindex(phibar, phi0, x)
+        phibar[idx] = half * phi0[idx] + half * x[idx]
+    end
+
+    # Quadrature viscous heating Q_q = dt * sum_j eta_j * (A_{1,h}^{k_j} phibar)^2
+    Q_q = w.q_buf2
+    fill!(Q_q, zero(T))
+    _add_jorek_heat_quad!(Q_q, model, model.dissipation, model.diss_work, phibar, dt_T)
+    W_w = fs_f.W_weighted
+    @inbounds for idx in eachindex(Q_q, W_w)
+        Q_q[idx] *= W_w[idx]
+    end
+    LinearAlgebra.mul!(w.tmp_qR_f, Q_q, fs_f.Y0T)
+    LinearAlgebra.mul!(w.load_hm, fs_f.X0, w.tmp_qR_f)
+
+    # Positive lumped discrete-gradient heating solve into w.H_m_hat (dx >= 0)
+    heat_ok, heat_iters = _viscous_solve_heating!(model)
+    if !heat_ok
+        return (;
+            converged = false,
+            status = GeometricSolvers.MAXITERS,
+            cg_iterations = cg_iters,
+            heat_iterations = heat_iters,
+            cg_residual_norm = cg_res_rel,
+            rayleigh_ritz_dim = rr_dim
+        )
+    end
+
+    # Refresh elliptic vorticity varpi_next = M_dir_mu^{-1} * S_m * phi_next into pw.tmp_ps
+    _mt_apply_S_m_precomputed!(pw.Ap, model, x, w; add = false)
+    SimpleSplines.mass_solve!(pw.tmp_ps, model.M_dir_mu, pw.Ap, w.work_dir)
+
+    if !(all(isfinite, x) && all(isfinite, pw.tmp_ps) && all(isfinite, w.H_m_hat))
+        return (;
+            converged = false,
+            status = GeometricSolvers.NONFINITE,
+            cg_iterations = cg_iters,
+            heat_iterations = heat_iters,
+            cg_residual_norm = cg_res_rel,
+            rayleigh_ritz_dim = rr_dim
+        )
+    end
+
+    # Commit all updated fields to u_next atomically (safe even when u_next === u_prev)
+    m_next = field_view(u_next, lay, :m)
+    st_next = field_view(u_next, lay, :stilde)
+    vp_next = field_view(u_next, lay, :varpi)
+    phi_next = field_view(u_next, lay, :phi)
+    dx = w.H_m_hat
+
+    if u_next !== u_prev
+        copyto!(m_next, m_prev)
+    end
+    @inbounds for idx in eachindex(st_next, st_prev, dx)
+        st_next[idx] = st_prev[idx] + dx[idx]
+    end
+    copyto!(vp_next, pw.tmp_ps)
+    copyto!(phi_next, x)
+
+    return (;
+        converged = true,
+        status = GeometricSolvers.SUCCESS,
+        cg_iterations = cg_iters,
+        heat_iterations = heat_iters,
+        cg_residual_norm = cg_res_rel,
+        rayleigh_ritz_dim = rr_dim
+    )
+end
+
+# ---------------------------------------------------------------------------
+# Split discrete-gradient reversible and dissipative residual / JVP kernels
+# ---------------------------------------------------------------------------
+
+# Reversible-only discrete-gradient residual on MetriplecticMHDPotential (ideal Lie-Poisson + elliptic)
+function _mt_rev_dg_residual!(
+        F::AbstractVector,
+        model::MetriplecticMHDPotential{T},
+        u_prev::AbstractVector,
+        u_next::AbstractVector,
+        dt::Real
+) where {T}
+    R = _mt_work_eltype(T, eltype(F))
+    w = _get_mt_scratch(model, R)
+    up_w = _promote_mt_vec(u_prev, R)
+    un_w = _promote_mt_vec(u_next, R)
+    lay = model.layout
+    br = model.bracket
+    half = inv(convert(R, 2))
+    dt_R = convert(R, dt)
+    c = half * dt_R
+
+    m_prev = field_view(up_w, lay, :m)
+    st_prev = field_view(up_w, lay, :stilde)
+    vp_prev = field_view(up_w, lay, :varpi)
+    p_prev = field_view(up_w, lay, :phi)
+
+    m_next = field_view(un_w, lay, :m)
+    st_next = field_view(un_w, lay, :stilde)
+    vp_next = field_view(un_w, lay, :varpi)
+    p_next = field_view(un_w, lay, :phi)
+
+    F_m = field_view(F, lay, :m)
+    F_st = field_view(F, lay, :stilde)
+    F_vp = field_view(F, lay, :varpi)
+    F_p = field_view(F, lay, :phi)
+
+    @inbounds for idx in eachindex(w.m_mid, m_prev, m_next)
+        w.m_mid[idx] = half * m_prev[idx] + half * m_next[idx]
+        w.tmp_f[idx] = m_next[idx] - m_prev[idx]
+    end
+    _mt_pad_dirichlet_mid!(w.phi_pad, p_prev, p_next)
+    _mt_pad_dirichlet_mid!(w.varpi_pad, vp_prev, vp_next)
+
+    _apply_mass!(F_m, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
+    bracket!(w.br_out, br, w.m_mid, w.phi_pad)
+    @inbounds for idx in eachindex(F_m, w.br_out)
+        F_m[idx] += dt_R * w.br_out[idx]
+    end
+
+    @inbounds for idx in eachindex(w.st_mid, st_prev, st_next)
+        w.st_mid[idx] = half * st_prev[idx] + half * st_next[idx]
+        w.tmp_f[idx] = st_next[idx] - st_prev[idx]
+    end
+    _apply_mass!(F_st, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
+    bracket!(w.br_out, br, w.st_mid, w.phi_pad)
+    @inbounds for idx in eachindex(F_st, w.br_out)
+        F_st[idx] += dt_R * w.br_out[idx]
+    end
+
+    _mt_compute_dg_functional_derivs!(
+        model, m_prev, st_prev, p_prev, m_next, st_next, p_next, w)
+    bracket!(w.br_acc, br, w.varpi_pad, w.phi_pad)
+    bracket!(w.br_out, br, w.m_mid, w.H_m_hat)
+    @inbounds for idx in eachindex(w.br_acc, w.br_out)
+        w.br_acc[idx] += w.br_out[idx]
+    end
+    bracket!(w.br_out, br, w.st_mid, w.T_hat)
+    @inbounds for idx in eachindex(w.br_acc, w.br_out)
+        w.br_acc[idx] += w.br_out[idx]
+    end
+
+    @inbounds for idx in eachindex(w.tmp_d, vp_prev, vp_next)
+        w.tmp_d[idx] = vp_next[idx] - vp_prev[idx]
+    end
+    _apply_mass!(F_vp, w.tmp_d2, model.M_R_dir_mu, model.M_Z_dir_T, w.tmp_d)
+    nR_d, nZ_d = size(F_vp)
+    @inbounds for j in 1:nZ_d, i in 1:nR_d
+
+        F_vp[i, j] += dt_R * w.br_acc[i + 1, j + 1]
+    end
+
+    _mt_apply_S_m!(F_p, model, m_next, p_next, w; add = false)
+    _apply_mass!(w.tmp_d, w.tmp_d2, model.M_R_dir_mu, model.M_Z_dir_T, vp_next)
+    @inbounds for idx in eachindex(F_p, w.tmp_d)
+        F_p[idx] = -c * (F_p[idx] - w.tmp_d[idx])
+    end
+
+    return F
+end
+
+# Analytic JVP of _mt_rev_dg_residual! wrt u_next along v
+function _mt_rev_dg_jvp!(
+        Jv::AbstractVector,
+        model::MetriplecticMHDPotential{T},
+        u_prev::AbstractVector,
+        u_next::AbstractVector,
+        v::AbstractVector,
+        dt::Real
+) where {T}
+    R = _mt_work_eltype(T, eltype(Jv))
+    w = _get_mt_scratch(model, R)
+    up_w = _promote_mt_vec(u_prev, R)
+    un_w = _promote_mt_vec(u_next, R)
+    v_w = _promote_mt_vec(v, R)
+    lay = model.layout
+    br = model.bracket
+    half = inv(convert(R, 2))
+    two = convert(R, 2)
+    dt_R = convert(R, dt)
+    c = half * dt_R
+
+    m_prev = field_view(up_w, lay, :m)
+    st_prev = field_view(up_w, lay, :stilde)
+    vp_prev = field_view(up_w, lay, :varpi)
+    p_prev = field_view(up_w, lay, :phi)
+
+    m_next = field_view(un_w, lay, :m)
+    st_next = field_view(un_w, lay, :stilde)
+    vp_next = field_view(un_w, lay, :varpi)
+    p_next = field_view(un_w, lay, :phi)
+
+    dm = field_view(v_w, lay, :m)
+    dst = field_view(v_w, lay, :stilde)
+    dvp = field_view(v_w, lay, :varpi)
+    dp = field_view(v_w, lay, :phi)
+
+    Jv_m = field_view(Jv, lay, :m)
+    Jv_st = field_view(Jv, lay, :stilde)
+    Jv_vp = field_view(Jv, lay, :varpi)
+    Jv_p = field_view(Jv, lay, :phi)
+
+    @inbounds for idx in eachindex(w.m_mid, m_prev, m_next)
+        w.m_mid[idx] = half * m_prev[idx] + half * m_next[idx]
+    end
+    @inbounds for idx in eachindex(w.st_mid, st_prev, st_next)
+        w.st_mid[idx] = half * st_prev[idx] + half * st_next[idx]
+    end
+    _mt_pad_dirichlet_mid!(w.phi_pad, p_prev, p_next)
+    _mt_pad_dirichlet_mid!(w.varpi_pad, vp_prev, vp_next)
+    _mt_pad_dirichlet!(w.dphi_pad, dp)
+    _mt_pad_dirichlet!(w.dvarpi_pad, dvp)
+
+    _apply_mass!(Jv_m, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, dm)
+    bracket_jvp!(w.br_out, br, w.m_mid, w.phi_pad, dm, w.dphi_pad)
+    @inbounds for idx in eachindex(Jv_m, w.br_out)
+        Jv_m[idx] += c * w.br_out[idx]
+    end
+
+    _apply_mass!(Jv_st, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, dst)
+    bracket_jvp!(w.br_out, br, w.st_mid, w.phi_pad, dst, w.dphi_pad)
+    @inbounds for idx in eachindex(Jv_st, w.br_out)
+        Jv_st[idx] += c * w.br_out[idx]
+    end
+
+    _mt_compute_dg_functional_derivs_and_jvp!(
+        model, m_prev, st_prev, p_prev, m_next, st_next, p_next, dm, dst, dp, w)
+    @inbounds for idx in eachindex(w.load_dhm, w.dH_m_hat)
+        w.load_dhm[idx] = two * w.dH_m_hat[idx]
+    end
+    @inbounds for idx in eachindex(w.load_dT, w.dT_hat)
+        w.load_dT[idx] = two * w.dT_hat[idx]
+    end
+    bracket_jvp!(w.br_acc, br, w.varpi_pad, w.phi_pad, w.dvarpi_pad, w.dphi_pad)
+    bracket_jvp!(w.br_out, br, w.m_mid, w.H_m_hat, dm, w.load_dhm)
+    @inbounds for idx in eachindex(w.br_acc, w.br_out)
+        w.br_acc[idx] += w.br_out[idx]
+    end
+    bracket_jvp!(w.br_out, br, w.st_mid, w.T_hat, dst, w.load_dT)
+    @inbounds for idx in eachindex(w.br_acc, w.br_out)
+        w.br_acc[idx] += w.br_out[idx]
+    end
+
+    _apply_mass!(Jv_vp, w.tmp_d, model.M_R_dir_mu, model.M_Z_dir_T, dvp)
+    nR_d, nZ_d = size(Jv_vp)
+    @inbounds for j in 1:nZ_d, i in 1:nR_d
+
+        Jv_vp[i, j] += c * w.br_acc[i + 1, j + 1]
+    end
+
+    _mt_apply_S_m!(Jv_p, model, dm, p_next, w; add = false)
+    _mt_apply_S_m!(Jv_p, model, m_next, dp, w; add = true)
+    _apply_mass!(w.tmp_d, w.tmp_d2, model.M_R_dir_mu, model.M_Z_dir_T, dvp)
+    @inbounds for idx in eachindex(Jv_p, w.tmp_d)
+        Jv_p[idx] = -c * (Jv_p[idx] - w.tmp_d[idx])
+    end
+
+    return Jv
+end
+
+# Dissipative-only discrete-gradient residual on MetriplecticMHDPotential
+function _mt_diss_dg_residual!(
+        F::AbstractVector,
+        model::MetriplecticMHDPotential{T},
+        u_prev::AbstractVector,
+        u_next::AbstractVector,
+        dt::Real
+) where {T}
+    R = _mt_work_eltype(T, eltype(F))
+    w = _get_mt_scratch(model, R)
+    up_w = _promote_mt_vec(u_prev, R)
+    un_w = _promote_mt_vec(u_next, R)
+    lay = model.layout
+    half = inv(convert(R, 2))
+    dt_R = convert(R, dt)
+    c = half * dt_R
+
+    m_prev = field_view(up_w, lay, :m)
+    st_prev = field_view(up_w, lay, :stilde)
+    vp_prev = field_view(up_w, lay, :varpi)
+    p_prev = field_view(up_w, lay, :phi)
+
+    m_next = field_view(un_w, lay, :m)
+    st_next = field_view(un_w, lay, :stilde)
+    vp_next = field_view(un_w, lay, :varpi)
+    p_next = field_view(un_w, lay, :phi)
+
+    F_m = field_view(F, lay, :m)
+    F_st = field_view(F, lay, :stilde)
+    F_vp = field_view(F, lay, :varpi)
+    F_p = field_view(F, lay, :phi)
+
+    @inbounds for idx in eachindex(w.m_mid, w.tmp_f, m_prev, m_next)
+        w.m_mid[idx] = half * m_prev[idx] + half * m_next[idx]
+        w.tmp_f[idx] = m_next[idx] - m_prev[idx]
+    end
+    _apply_mass!(F_m, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
+
+    @inbounds for idx in eachindex(w.st_mid, w.tmp_f, st_prev, st_next)
+        w.st_mid[idx] = half * st_prev[idx] + half * st_next[idx]
+        w.tmp_f[idx] = st_next[idx] - st_prev[idx]
+    end
+    _apply_mass!(F_st, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
+
+    @inbounds for idx in eachindex(w.tmp_d, vp_prev, vp_next)
+        w.tmp_d[idx] = vp_next[idx] - vp_prev[idx]
+    end
+    _apply_mass!(F_vp, w.tmp_d2, model.M_R_dir_mu, model.M_Z_dir_T, w.tmp_d)
+
+    _mt_pad_dirichlet_mid!(w.phi_pad, p_prev, p_next)
+    _mt_pad_dirichlet_mid!(w.varpi_pad, vp_prev, vp_next)
+    _mt_compute_dg_functional_derivs!(
+        model, m_prev, st_prev, p_prev, m_next, st_next, p_next, w)
+
+    _mt_apply_S_m!(F_p, model, m_next, p_next, w; add = false)
+    _apply_mass!(w.tmp_d, w.tmp_d2, model.M_R_dir_mu, model.M_Z_dir_T, vp_next)
+    @inbounds for idx in eachindex(F_p, w.tmp_d)
+        F_p[idx] = -c * (F_p[idx] - w.tmp_d[idx])
+    end
+
+    _add_metriplectic_dg_residual!(
+        F_m, F_st, F_vp, model, model.dissipation, model.diss_work,
+        m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
+        w.phi_pad, w.H_m_hat, w.T_hat, dt_R, w, R)
+
+    if _metriplectic_pin_wall_m(model)
+        _mt_set_boundary_dg_residual!(F_m, m_next, model.space.dynamical.m.lift, c)
+    end
+    if _metriplectic_pin_wall_stilde(model)
+        _mt_set_boundary_dg_residual!(F_st, st_next, model.space.dynamical.stilde.lift, c)
+    end
+
+    return F
+end
+
+# Analytic JVP of _mt_diss_dg_residual! wrt u_next along v
+function _mt_diss_dg_jvp!(
+        Jv::AbstractVector,
+        model::MetriplecticMHDPotential{T},
+        u_prev::AbstractVector,
+        u_next::AbstractVector,
+        v::AbstractVector,
+        dt::Real
+) where {T}
+    R = _mt_work_eltype(T, eltype(Jv))
+    w = _get_mt_scratch(model, R)
+    up_w = _promote_mt_vec(u_prev, R)
+    un_w = _promote_mt_vec(u_next, R)
+    v_w = _promote_mt_vec(v, R)
+    lay = model.layout
+    half = inv(convert(R, 2))
+    dt_R = convert(R, dt)
+    c = half * dt_R
+
+    m_prev = field_view(up_w, lay, :m)
+    st_prev = field_view(up_w, lay, :stilde)
+    vp_prev = field_view(up_w, lay, :varpi)
+    p_prev = field_view(up_w, lay, :phi)
+
+    m_next = field_view(un_w, lay, :m)
+    st_next = field_view(un_w, lay, :stilde)
+    vp_next = field_view(un_w, lay, :varpi)
+    p_next = field_view(un_w, lay, :phi)
+
+    dm = field_view(v_w, lay, :m)
+    dst = field_view(v_w, lay, :stilde)
+    dvp = field_view(v_w, lay, :varpi)
+    dp = field_view(v_w, lay, :phi)
+
+    Jv_m = field_view(Jv, lay, :m)
+    Jv_st = field_view(Jv, lay, :stilde)
+    Jv_vp = field_view(Jv, lay, :varpi)
+    Jv_p = field_view(Jv, lay, :phi)
+
+    @inbounds for idx in eachindex(w.m_mid, m_prev, m_next)
+        w.m_mid[idx] = half * m_prev[idx] + half * m_next[idx]
+    end
+    @inbounds for idx in eachindex(w.st_mid, st_prev, st_next)
+        w.st_mid[idx] = half * st_prev[idx] + half * st_next[idx]
+    end
+    _apply_mass!(Jv_m, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, dm)
+    _apply_mass!(Jv_st, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, dst)
+    _apply_mass!(Jv_vp, w.tmp_d, model.M_R_dir_mu, model.M_Z_dir_T, dvp)
+
+    _mt_pad_dirichlet_mid!(w.phi_pad, p_prev, p_next)
+    _mt_pad_dirichlet_mid!(w.varpi_pad, vp_prev, vp_next)
+    _mt_compute_dg_functional_derivs_and_jvp!(
+        model, m_prev, st_prev, p_prev, m_next, st_next, p_next, dm, dst, dp, w)
+
+    _mt_apply_S_m!(Jv_p, model, dm, p_next, w; add = false)
+    _mt_apply_S_m!(Jv_p, model, m_next, dp, w; add = true)
+    _apply_mass!(w.tmp_d, w.tmp_d2, model.M_R_dir_mu, model.M_Z_dir_T, dvp)
+    @inbounds for idx in eachindex(Jv_p, w.tmp_d)
+        Jv_p[idx] = -c * (Jv_p[idx] - w.tmp_d[idx])
+    end
+
+    _add_metriplectic_dg_jvp!(
+        Jv_m, Jv_st, Jv_vp, model, model.dissipation, model.diss_work,
+        m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
+        w.phi_pad, w.H_m_hat, w.T_hat,
+        dm, dst, dvp, dp, w.dH_m_hat, w.dT_hat, dt_R, w, R)
+
+    _metriplectic_pin_wall_m(model) && _mt_set_boundary_dg_jvp!(Jv_m, dm, c)
+    _metriplectic_pin_wall_stilde(model) && _mt_set_boundary_dg_jvp!(Jv_st, dst, c)
+
+    return Jv
+end
+
+# ---------------------------------------------------------------------------
+# MetriplecticStrangSplitting <: AbstractTimeIntegrator
+# ---------------------------------------------------------------------------
+
+@doc raw"""
+    MetriplecticStrangSplitting(; viscous_substep = false,
+                                  cg_maxiter = nothing,
+                                  rayleigh_ritz = true)
+
+Symmetric second-order metriplectic Strang splitting integrator (Remark 7.2) for
+[`MetriplecticMHDPotential`](@ref):
+
+```math
+\Psi_{\Delta t}
+= \Phi_{\Delta t/2}^{\mathrm{diss}}
+  \circ \Phi_{\Delta t}^{\mathrm{rev}}
+  \circ \Phi_{\Delta t/2}^{\mathrm{diss}},
+```
+
+where ``\Phi_{\Delta t}^{\mathrm{rev}}`` is the ideal reversible discrete-gradient step and
+``\Phi_{\Delta t/2}^{\mathrm{diss}}`` is the dissipative discrete-gradient half-step (or,
+when `viscous_substep = true` on a pure [`JorekViscosity`](@ref) model, the decoupled
+Crank–Nicolson [`viscous_substep!`](@ref) with optional `cg_maxiter` and
+``2 \times 2`` Rayleigh–Ritz projection `rayleigh_ritz`).
+
+Preserves exact discrete First Law (``\Delta H_h = 0``), exact mass conservation
+(``\Delta M_h = 0``), Second Law (``\Delta S_h \ge 0``), exact ideal time-reversibility
+(``\mathcal{T} \circ \Phi_{\Delta t}^{\mathrm{rev}} \circ \mathcal{T} = (\Phi_{\Delta t}^{\mathrm{rev}})^{-1}``),
+and ``\mathcal{T}``-equivariance of the dissipative half-steps
+(``\mathcal{T} \circ \Phi_{\Delta t/2}^{\mathrm{diss}} \circ \mathcal{T} = \Phi_{\Delta t/2}^{\mathrm{diss}}``).
+Works with [`init_integrator`](@ref), [`step!`](@ref), [`integrate!`](@ref), and
+[`reset!`](@ref) with 0-byte warm stepping.
+"""
+struct MetriplecticStrangSplitting <: AbstractTimeIntegrator
+    viscous_substep::Bool
+    cg_maxiter::Int
+    rayleigh_ritz::Bool
+    function MetriplecticStrangSplitting(;
+            viscous_substep::Bool = false,
+            cg_maxiter::Union{Nothing, Integer} = nothing,
+            rayleigh_ritz::Bool = true
+    )
+        k_int = if cg_maxiter === nothing
+            0
+        else
+            if cg_maxiter isa Bool || cg_maxiter < 1 || cg_maxiter > typemax(Int)
+                throw(ArgumentError(
+                    "MetriplecticStrangSplitting: cg_maxiter must be nothing or a positive Integer (not Bool), got $(repr(cg_maxiter))"))
+            end
+            Int(cg_maxiter)
+        end
+        return new(viscous_substep, k_int, rayleigh_ritz)
+    end
+end
+
+stages(::MetriplecticStrangSplitting) = 3
+
+# Substep parameter container matching GeometricSolvers preconditioner refresh! interface (model, u_prev, dt)
+mutable struct _StrangSubstepParams{T, M <: MetriplecticMHDPotential{T}, MODE}
+    model::M
+    u_prev::Vector{T}
+    dt::T
+    e_k::Vector{T}
+    col_buf::Vector{T}
+end
+
+# Combined parameter container stored in IntegratorCache.params
+struct _StrangParams{T, M <: MetriplecticMHDPotential{T}, SD}
+    rev_params::_StrangSubstepParams{T, M, :reversible}
+    diss_params::_StrangSubstepParams{T, M, :dissipative}
+    diss_solver::SD
+    stage_buf::Vector{T}
+    mid_buf::Vector{T}
+    diss_trial::Vector{T}
+    has_dissipation::Bool
+    use_viscous_substep::Bool
+    cg_maxiter::Int
+    rayleigh_ritz::Bool
+end
+
+@inline function _check_params_no_alias(
+        fn::String, u::AbstractVector, p::_StrangParams
+)
+    _arrays_alias(u, p.rev_params.u_prev) &&
+        _throw_int_alias(fn, "params.rev_params.u_prev")
+    _arrays_alias(u, p.rev_params.e_k) && _throw_int_alias(fn, "params.rev_params.e_k")
+    _arrays_alias(u, p.rev_params.col_buf) &&
+        _throw_int_alias(fn, "params.rev_params.col_buf")
+    _arrays_alias(u, p.diss_params.u_prev) &&
+        _throw_int_alias(fn, "params.diss_params.u_prev")
+    _arrays_alias(u, p.diss_params.e_k) && _throw_int_alias(fn, "params.diss_params.e_k")
+    _arrays_alias(u, p.diss_params.col_buf) &&
+        _throw_int_alias(fn, "params.diss_params.col_buf")
+    _arrays_alias(u, p.stage_buf) && _throw_int_alias(fn, "params.stage_buf")
+    _arrays_alias(u, p.mid_buf) && _throw_int_alias(fn, "params.mid_buf")
+    _arrays_alias(u, p.diss_trial) && _throw_int_alias(fn, "params.diss_trial")
+    return nothing
+end
+
+# Callbacks for GeometricSolvers.NonlinearProblem (dispatched by MODE type parameter)
+function _strang_sub_residual!(
+        F::AbstractVector{T},
+        x::AbstractVector{T},
+        p::_StrangSubstepParams{T, M, :reversible}
+) where {T, M}
+    return _mt_rev_dg_residual!(F, p.model, p.u_prev, x, p.dt)
+end
+
+function _strang_sub_residual!(
+        F::AbstractVector{T},
+        x::AbstractVector{T},
+        p::_StrangSubstepParams{T, M, :dissipative}
+) where {T, M}
+    return _mt_diss_dg_residual!(F, p.model, p.u_prev, x, p.dt)
+end
+
+function _strang_sub_jvp!(
+        Jv::AbstractVector{T},
+        x::AbstractVector{T},
+        v::AbstractVector{T},
+        p::_StrangSubstepParams{T, M, :reversible}
+) where {T, M}
+    return _mt_rev_dg_jvp!(Jv, p.model, p.u_prev, x, v, p.dt)
+end
+
+function _strang_sub_jvp!(
+        Jv::AbstractVector{T},
+        x::AbstractVector{T},
+        v::AbstractVector{T},
+        p::_StrangSubstepParams{T, M, :dissipative}
+) where {T, M}
+    return _mt_diss_dg_jvp!(Jv, p.model, p.u_prev, x, v, p.dt)
+end
+
+function _strang_sub_sparse_jac!(
+        J::SparseArrays.SparseMatrixCSC{T, Int},
+        x::AbstractVector{T},
+        p::_StrangSubstepParams{T}
+) where {T}
+    n = length(p.u_prev)
+    e_k = p.e_k
+    col_buf = p.col_buf
+    colptr = J.colptr
+    rowval = J.rowval
+    nzval = J.nzval
+    fill!(e_k, zero(T))
+    for k in 1:n
+        @inbounds e_k[k] = one(T)
+        _strang_sub_jvp!(col_buf, x, e_k, p)
+        @inbounds e_k[k] = zero(T)
+        @inbounds for idx in colptr[k]:(colptr[k + 1] - 1)
+            nzval[idx] = col_buf[rowval[idx]]
+        end
+    end
+    return J
+end
+
+function _strang_sub_dense_jac!(
+        J::AbstractMatrix{T},
+        x::AbstractVector{T},
+        p::_StrangSubstepParams{T}
+) where {T}
+    n = length(p.u_prev)
+    e_k = p.e_k
+    col_buf = p.col_buf
+    fill!(e_k, zero(T))
+    for k in 1:n
+        @inbounds e_k[k] = one(T)
+        _strang_sub_jvp!(col_buf, x, e_k, p)
+        @inbounds e_k[k] = zero(T)
+        @inbounds for i in 1:n
+            J[i, k] = col_buf[i]
+        end
+    end
+    return J
+end
+
+function _build_strang_sparse_prototype(
+        model::MetriplecticMHDPotential{T}, jvp_fn!::F
+) where {T, F}
+    n = state_length(model)
+    u_p1 = _fill_positive_mt_probe!(Vector{T}(undef, n), model, UInt64(0x737472616e673031))
+    u_p2 = _fill_positive_mt_probe!(Vector{T}(undef, n), model, UInt64(0x737472616e673032))
+    u_p3 = _fill_positive_mt_probe!(Vector{T}(undef, n), model, UInt64(0x737472616e673033))
+    u_p4 = _fill_positive_mt_probe!(Vector{T}(undef, n), model, UInt64(0x737472616e673034))
+
+    e_k = zeros(T, n)
+    col1 = Vector{T}(undef, n)
+    col2 = Vector{T}(undef, n)
+    dt_probe = one(T)
+
+    colptr = Vector{Int}(undef, n + 1)
+    rowval = Int[]
+    colptr[1] = 1
+    for k in 1:n
+        e_k[k] = one(T)
+        jvp_fn!(col1, model, u_p1, u_p2, e_k, dt_probe)
+        jvp_fn!(col2, model, u_p3, u_p4, e_k, dt_probe)
+        e_k[k] = zero(T)
+        @inbounds for i in 1:n
+            if !iszero(col1[i]) || !iszero(col2[i])
+                push!(rowval, i)
+            end
+        end
+        colptr[k + 1] = length(rowval) + 1
+    end
+    nzval = ones(T, length(rowval))
+    return SparseArrays.SparseMatrixCSC{T, Int}(n, n, colptr, rowval, nzval)
+end
+
+function _init_strang_sub_solver(
+        model::MetriplecticMHDPotential{T},
+        params::_StrangSubstepParams{T, M, MODE},
+        x_init::Vector{T},
+        linsolve,
+        f_abstol_T::T,
+        f_reltol_T::T,
+        x_abstol_T::T,
+        x_reltol_T::T,
+        rate_test::Bool,
+        max_iterations::Int
+) where {T, M, MODE}
+    if GeometricSolvers.matrix_free(linsolve)
+        prob = GeometricSolvers.NonlinearProblem(_strang_sub_residual!)
+        nl_method = GeometricSolvers.Newton(;
+            linsolve = linsolve,
+            jacobian = GeometricSolvers.JVPFunction(_strang_sub_jvp!)
+        )
+    elseif linsolve isa GeometricSolvers.UMFPACKFactorization
+        if !(T === Float64 || T === ComplexF64)
+            throw(ArgumentError(
+                "init_integrator: UMFPACKFactorization requires Float64 model precision, got $T"))
+        end
+        jvp_fn! = MODE === :reversible ? _mt_rev_dg_jvp! : _mt_diss_dg_jvp!
+        J_proto = _build_strang_sparse_prototype(model, jvp_fn!)
+        prob = GeometricSolvers.NonlinearProblem(
+            _strang_sub_residual!, _strang_sub_sparse_jac!; jacobian_prototype = J_proto)
+        nl_method = GeometricSolvers.Newton(; linsolve = linsolve)
+    else
+        prob = GeometricSolvers.NonlinearProblem(
+            _strang_sub_residual!, _strang_sub_dense_jac!)
+        nl_method = GeometricSolvers.Newton(; linsolve = linsolve)
+    end
+    return GeometricSolvers.init(
+        prob,
+        x_init,
+        nl_method,
+        params;
+        f_abstol = f_abstol_T,
+        f_reltol = f_reltol_T,
+        x_abstol = x_abstol_T,
+        x_reltol = x_reltol_T,
+        rate_test = rate_test,
+        max_iterations = max_iterations
+    )
+end
+
+function _build_solver(
+        model::AbstractFieldModel,
+        ::MetriplecticStrangSplitting,
+        dt_T, linsolve, f_abstol_T, f_reltol_T, x_abstol_T, x_reltol_T,
+        rate_test, max_iterations
+)
+    throw(ArgumentError(
+        "MetriplecticStrangSplitting: requires a MetriplecticMHDPotential model, got $(typeof(model))"))
+end
+
+function _build_solver(
+        model::MetriplecticMHDPotential{T},
+        method::MetriplecticStrangSplitting,
+        dt_T::T,
+        linsolve,
+        f_abstol_T::T,
+        f_reltol_T::T,
+        x_abstol_T::T,
+        x_reltol_T::T,
+        rate_test::Bool,
+        max_iterations::Int
+) where {T}
+    if method.viscous_substep && !_is_pure_jorek_or_nothing(model.dissipation)
+        throw(ArgumentError(
+            "MetriplecticStrangSplitting: viscous_substep = true requires JorekViscosity-only or no dissipation, " *
+            "got $(typeof(model.dissipation))"))
+    end
+
+    n = state_length(model)
+    is_mf = GeometricSolvers.matrix_free(linsolve)
+    has_diss = _has_active_metriplectic_dissipation(model.dissipation)
+    use_vs = method.viscous_substep && has_diss
+
+    rev_params = _StrangSubstepParams{T, typeof(model), :reversible}(
+        model,
+        zeros(T, n),
+        dt_T,
+        is_mf ? Vector{T}() : zeros(T, n),
+        is_mf ? Vector{T}() : Vector{T}(undef, n)
+    )
+    diss_params = _StrangSubstepParams{T, typeof(model), :dissipative}(
+        model,
+        zeros(T, n),
+        dt_T * inv(convert(T, 2)),
+        is_mf ? Vector{T}() : zeros(T, n),
+        is_mf ? Vector{T}() : Vector{T}(undef, n)
+    )
+
+    x_init = zeros(T, n)
+    rev_solver = _init_strang_sub_solver(
+        model, rev_params, x_init, linsolve,
+        f_abstol_T, f_reltol_T, x_abstol_T, x_reltol_T,
+        rate_test, max_iterations)
+
+    diss_solver = if has_diss && !use_vs
+        _init_strang_sub_solver(
+            model, diss_params, zeros(T, n), linsolve,
+            f_abstol_T, f_reltol_T, x_abstol_T, x_reltol_T,
+            rate_test, max_iterations)
+    else
+        nothing
+    end
+
+    params = _StrangParams{T, typeof(model), typeof(diss_solver)}(
+        rev_params,
+        diss_params,
+        diss_solver,
+        zeros(T, n),
+        zeros(T, n),
+        zeros(T, n),
+        has_diss,
+        use_vs,
+        method.cg_maxiter,
+        method.rayleigh_ritz
+    )
+    return params, rev_solver, n
+end
+
+# Execute one reversible discrete-gradient step Phi_rev(dt): u_in -> u_out
+function _strang_rev_step!(
+        u_out::AbstractVector{T},
+        cache::IntegratorCache{T, MetriplecticStrangSplitting},
+        u_in::AbstractVector{T},
+        dt_T::T
+) where {T}
+    p_rev = cache.params.rev_params
+    copyto!(p_rev.u_prev, u_in)
+    p_rev.dt = dt_T
+    copyto!(cache.trial, u_in)
+
+    _, status = GeometricSolvers.solve!(cache.solver, cache.trial, p_rev)
+    if status.code == GeometricSolvers.SUCCESS
+        copyto!(u_out, cache.trial)
+        project_constraints!(u_out, cache.model)
+        if !all(isfinite, u_out)
+            return GeometricSolvers.SolverStatus{T}(
+                GeometricSolvers.NONFINITE,
+                status.iterations,
+                T(NaN),
+                status.stepnorm,
+                status.step_failures,
+                status.promoted
+            )
+        end
+    end
+    return status
+end
+
+# Execute one dissipative half-step Phi_diss(dt_half): u_in -> u_out
+function _strang_diss_halfstep!(
+        u_out::AbstractVector{T},
+        cache::IntegratorCache{T, MetriplecticStrangSplitting},
+        u_in::AbstractVector{T},
+        dt_half::T
+) where {T}
+    sp = cache.params
+    if !sp.has_dissipation
+        copyto!(u_out, u_in)
+        return GeometricSolvers.SolverStatus{T}(
+            GeometricSolvers.SUCCESS, Int32(0), zero(T), zero(T), Int32(0), false)
+    end
+    if sp.use_viscous_substep
+        k_opt = sp.cg_maxiter == 0 ? nothing : sp.cg_maxiter
+        res = viscous_substep!(
+            u_out, cache.model, u_in, dt_half;
+            cg_maxiter = k_opt, rayleigh_ritz = sp.rayleigh_ritz)
+        return GeometricSolvers.SolverStatus{T}(
+            res.status,
+            Int32(res.cg_iterations + res.heat_iterations),
+            res.cg_residual_norm,
+            zero(T),
+            Int32(0),
+            false
+        )
+    end
+
+    p_diss = sp.diss_params
+    copyto!(p_diss.u_prev, u_in)
+    p_diss.dt = dt_half
+    copyto!(sp.diss_trial, u_in)
+
+    _, status = GeometricSolvers.solve!(sp.diss_solver, sp.diss_trial, p_diss)
+    if status.code == GeometricSolvers.SUCCESS
+        copyto!(u_out, sp.diss_trial)
+        project_constraints!(u_out, cache.model)
+        if !all(isfinite, u_out)
+            return GeometricSolvers.SolverStatus{T}(
+                GeometricSolvers.NONFINITE,
+                status.iterations,
+                T(NaN),
+                status.stepnorm,
+                status.step_failures,
+                status.promoted
+            )
+        end
+    end
+    return status
+end
+
+function step!(
+        u::AbstractVector,
+        cache::IntegratorCache{T, MetriplecticStrangSplitting};
+        dt = cache.dt,
+        throw_on_failure::Bool = false
+) where {T}
+    dt_T = _validate_dt("step!", dt, T)
+    _check_state_vec("step!", "u", u, cache.n, T)
+    _check_cache_no_alias("step!", u, cache)
+
+    if !all(isfinite, u)
+        st = GeometricSolvers.SolverStatus{T}(
+            GeometricSolvers.NONFINITE, Int32(0), T(NaN), zero(T), Int32(0), false)
+        if throw_on_failure
+            throw(ErrorException(
+                "step!: input state u contains non-finite entries (status = NONFINITE)"))
+        end
+        return st
+    end
+
+    dt_half = dt_T * inv(convert(T, 2))
+    if !(isfinite(dt_half) && dt_half > zero(T))
+        _throw_int_dt("step!", dt, T)
+    end
+
+    sp = cache.params
+    # 1. First dissipative half-step: u -> stage_buf
+    st1 = _strang_diss_halfstep!(sp.stage_buf, cache, u, dt_half)
+    if st1.code != GeometricSolvers.SUCCESS
+        if throw_on_failure
+            throw(ErrorException(
+                "step!: first dissipative half-step failed (code = $(st1.code), iterations = $(st1.iterations))"))
+        end
+        return st1
+    end
+
+    # 2. Reversible full step: stage_buf -> mid_buf
+    st2 = _strang_rev_step!(sp.mid_buf, cache, sp.stage_buf, dt_T)
+    if st2.code != GeometricSolvers.SUCCESS
+        if throw_on_failure
+            throw(ErrorException(
+                "step!: reversible substep failed (code = $(st2.code), iterations = $(st2.iterations))"))
+        end
+        return st2
+    end
+
+    # 3. Second dissipative half-step: mid_buf -> next_buf
+    st3 = _strang_diss_halfstep!(cache.next_buf, cache, sp.mid_buf, dt_half)
+    if st3.code != GeometricSolvers.SUCCESS
+        if throw_on_failure
+            throw(ErrorException(
+                "step!: second dissipative half-step failed (code = $(st3.code), iterations = $(st3.iterations))"))
+        end
+        return st3
+    end
+
+    if !all(isfinite, cache.next_buf)
+        st_nf = GeometricSolvers.SolverStatus{T}(
+            GeometricSolvers.NONFINITE,
+            st1.iterations + st2.iterations + st3.iterations,
+            T(NaN),
+            max(st1.stepnorm, st2.stepnorm, st3.stepnorm),
+            st1.step_failures + st2.step_failures + st3.step_failures,
+            st1.promoted || st2.promoted || st3.promoted
+        )
+        if throw_on_failure
+            throw(ErrorException(
+                "step!: reconstructed state contains non-finite entries (status = NONFINITE)"))
+        end
+        return st_nf
+    end
+
+    copyto!(sp.stage_buf, u)
+    copyto!(u, cache.next_buf)
+    _push_history!(cache.history, sp.stage_buf, dt_T)
+    cache.steps += 1
+
+    return GeometricSolvers.SolverStatus{T}(
+        GeometricSolvers.SUCCESS,
+        st1.iterations + st2.iterations + st3.iterations,
+        max(st1.fnorm, st2.fnorm, st3.fnorm),
+        max(st1.stepnorm, st2.stepnorm, st3.stepnorm),
+        st1.step_failures + st2.step_failures + st3.step_failures,
+        st1.promoted || st2.promoted || st3.promoted
+    )
+end
+
+function reset!(
+        cache::IntegratorCache{T, MetriplecticStrangSplitting},
+        u0::AbstractVector
+) where {T}
+    _check_state_vec("reset!", "u0", u0, cache.n, T)
+    copyto!(cache.u, u0)
+    fill!(cache.trial, zero(T))
+    fill!(cache.next_buf, zero(T))
+    sp = cache.params
+    fill!(sp.rev_params.u_prev, zero(T))
+    sp.rev_params.dt = cache.dt
+    fill!(sp.diss_params.u_prev, zero(T))
+    sp.diss_params.dt = cache.dt * inv(convert(T, 2))
+    fill!(sp.stage_buf, zero(T))
+    fill!(sp.mid_buf, zero(T))
+    fill!(sp.diss_trial, zero(T))
+    _reset_history!(cache.history)
+    cache.steps = 0
+    return cache
+end
+
+function integrate!(
+        u::AbstractVector,
+        cache::IntegratorCache{T, MetriplecticStrangSplitting},
+        nsteps::Integer;
+        dt = cache.dt,
+        throw_on_failure::Bool = false
+) where {T}
+    if nsteps isa Bool || nsteps < 0 || nsteps > typemax(Int)
+        throw(ArgumentError(
+            "integrate!: nsteps must be an Integer in 0:$(typemax(Int)) (not Bool), got $(repr(nsteps))"))
+    end
+    dt_T = _validate_dt("integrate!", dt, T)
+    _check_state_vec("integrate!", "u", u, cache.n, T)
+    _check_cache_no_alias("integrate!", u, cache)
+
+    n_int = Int(nsteps)
+    status = GeometricSolvers.SolverStatus{T}(
+        GeometricSolvers.SUCCESS, Int32(0), zero(T), zero(T), Int32(0), false)
+    if n_int == 0
+        return (;
+            status = status,
+            steps = 0,
+            total_iterations = 0,
+            total_jvp_calls = 0,
+            converged = true
+        )
+    end
+
+    is_mf = GeometricSolvers.matrix_free(cache.solver.method.linsolve)
+    diss_solver = cache.params.diss_solver
+    steps = 0
+    total_iterations = 0
+    total_jvp_calls = 0
+
+    for _ in 1:n_int
+        status = step!(u, cache; dt = dt_T, throw_on_failure = throw_on_failure)
+        total_iterations += Int(status.iterations)
+        if is_mf
+            total_jvp_calls += Int(GeometricSolvers.jvp_calls(cache.solver))
+            if diss_solver !== nothing
+                total_jvp_calls += Int(GeometricSolvers.jvp_calls(diss_solver))
+            end
+        end
+        if status.code == GeometricSolvers.SUCCESS
+            steps += 1
+        else
+            return (;
+                status = status,
+                steps = steps,
+                total_iterations = total_iterations,
+                total_jvp_calls = total_jvp_calls,
+                converged = false
+            )
+        end
+    end
+
+    return (;
+        status = status,
+        steps = steps,
+        total_iterations = total_iterations,
+        total_jvp_calls = total_jvp_calls,
+        converged = true
+    )
+end
