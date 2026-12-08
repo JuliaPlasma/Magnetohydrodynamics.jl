@@ -52,12 +52,16 @@ Base.:<=(a::_ScalarDual, b::Real) = a.val <= b
 Base.:<=(a::Real, b::_ScalarDual) = a <= b.val
 @inline function Base.min(a::_ScalarDual{R}, b::_ScalarDual{S}) where {R <: Real, S <: Real}
     P = promote_type(R, S)
+    isnan(a.val) && return _ScalarDual{P}(a)
+    isnan(b.val) && return _ScalarDual{P}(b)
     return a.val <= b.val ? _ScalarDual{P}(a) : _ScalarDual{P}(b)
 end
 @inline Base.min(a::_ScalarDual, b::Real) = min(promote(a, b)...)
 @inline Base.min(a::Real, b::_ScalarDual) = min(promote(a, b)...)
 @inline function Base.max(a::_ScalarDual{R}, b::_ScalarDual{S}) where {R <: Real, S <: Real}
     P = promote_type(R, S)
+    isnan(a.val) && return _ScalarDual{P}(a)
+    isnan(b.val) && return _ScalarDual{P}(b)
     return a.val >= b.val ? _ScalarDual{P}(a) : _ScalarDual{P}(b)
 end
 @inline Base.max(a::_ScalarDual, b::Real) = max(promote(a, b)...)
@@ -73,16 +77,21 @@ end
     a.val * b.val, a.deriv * b.val + a.val * b.deriv)
 @inline function Base.:/(a::_ScalarDual{R}, b::_ScalarDual{R}) where {R <: Real}
     q = a.val / b.val
-    return _ScalarDual{R}(q, (a.deriv - q * b.deriv) / b.val)
+    num = iszero(b.deriv) ? a.deriv : a.deriv - q * b.deriv
+    d = iszero(num) ? zero(R) : num / b.val
+    return _ScalarDual{R}(q, d)
 end
-@inline Base.inv(a::_ScalarDual{R}) where {R <: Real} = begin
+@inline function Base.inv(a::_ScalarDual{R}) where {R <: Real}
     iv = inv(a.val)
-    _ScalarDual{R}(iv, -(iv * iv) * a.deriv)
+    d = iszero(a.deriv) ? zero(R) : -(a.deriv / a.val) * iv
+    return _ScalarDual{R}(iv, d)
 end
 @inline Base.abs2(a::_ScalarDual{R}) where {R <: Real} = _ScalarDual{R}(
     a.val * a.val, (a.val + a.val) * a.deriv)
 @inline function Base.abs(a::_ScalarDual{R}) where {R <: Real}
-    if a.val > zero(R)
+    if isnan(a.val)
+        return _ScalarDual{R}(a.val, a.val * a.deriv)
+    elseif a.val > zero(R)
         return a
     elseif a.val < zero(R)
         return -a
@@ -101,10 +110,17 @@ end
     return _ScalarDual{R}(c, d)
 end
 @inline function Base.hypot(a::_ScalarDual{R}, b::_ScalarDual{R}) where {R <: Real}
+    if isnan(a.val) || isnan(b.val)
+        nan = isnan(a.val) ? a.val : b.val
+        return _ScalarDual{R}(nan, nan)
+    end
     h = hypot(a.val, b.val)
     d = iszero(h) ? zero(R) : (a.val / h) * a.deriv + (b.val / h) * b.deriv
     return _ScalarDual{R}(h, d)
 end
+@inline Base.hypot(a::_ScalarDual, b::_ScalarDual) = hypot(promote(a, b)...)
+@inline Base.hypot(a::_ScalarDual, b::Real) = hypot(promote(a, b)...)
+@inline Base.hypot(a::Real, b::_ScalarDual) = hypot(promote(a, b)...)
 @inline function Base.exp(a::_ScalarDual{R}) where {R <: Real}
     e = exp(a.val)
     return _ScalarDual{R}(e, e * a.deriv)
@@ -112,10 +128,13 @@ end
 @inline function Base.expm1(a::_ScalarDual{R}) where {R <: Real}
     return _ScalarDual{R}(expm1(a.val), exp(a.val) * a.deriv)
 end
-@inline Base.log(a::_ScalarDual{R}) where {R <: Real} = _ScalarDual{R}(
-    log(a.val), a.deriv / a.val)
-@inline Base.log1p(a::_ScalarDual{R}) where {R <: Real} = _ScalarDual{R}(
-    log1p(a.val), a.deriv / (one(R) + a.val))
+@inline function Base.log(a::_ScalarDual{R}) where {R <: Real}
+    return _ScalarDual{R}(log(a.val), iszero(a.deriv) ? zero(R) : a.deriv / a.val)
+end
+@inline function Base.log1p(a::_ScalarDual{R}) where {R <: Real}
+    return _ScalarDual{R}(
+        log1p(a.val), iszero(a.deriv) ? zero(R) : a.deriv / (one(R) + a.val))
+end
 @inline function Base.sin(a::_ScalarDual{R}) where {R <: Real}
     s, c = sincos(a.val)
     return _ScalarDual{R}(s, c * a.deriv)
@@ -154,7 +173,10 @@ end
         d = iszero(a.deriv) ? zero(R) : b.val * (a.val^(b.val - one(R))) * a.deriv
         return _ScalarDual{R}(p, d)
     end
-    return _ScalarDual{R}(p, p * (b.deriv * log(a.val) + b.val * a.deriv / a.val))
+    t_a = iszero(a.deriv) ? zero(R) : b.val * (a.val^(b.val - one(R))) * a.deriv
+    t_b = (iszero(p) && iszero(a.val) && b.val > zero(R)) ? zero(R) :
+          p * b.deriv * log(a.val)
+    return _ScalarDual{R}(p, t_a + t_b)
 end
 @inline function Base.muladd(
         a::_ScalarDual{R}, b::_ScalarDual{R}, c::_ScalarDual{R}) where {R <: Real}
@@ -222,6 +244,8 @@ Base.:<=(a::Real, b::_ScalarDual2) = a <= b.val
 @inline function Base.min(
         a::_ScalarDual2{R}, b::_ScalarDual2{S}) where {R <: Real, S <: Real}
     P = promote_type(R, S)
+    isnan(a.val) && return _ScalarDual2{P}(a)
+    isnan(b.val) && return _ScalarDual2{P}(b)
     return a.val <= b.val ? _ScalarDual2{P}(a) : _ScalarDual2{P}(b)
 end
 @inline Base.min(a::_ScalarDual2, b::Real) = min(promote(a, b)...)
@@ -229,18 +253,19 @@ end
 @inline function Base.max(
         a::_ScalarDual2{R}, b::_ScalarDual2{S}) where {R <: Real, S <: Real}
     P = promote_type(R, S)
+    isnan(a.val) && return _ScalarDual2{P}(a)
+    isnan(b.val) && return _ScalarDual2{P}(b)
     return a.val >= b.val ? _ScalarDual2{P}(a) : _ScalarDual2{P}(b)
 end
 @inline Base.max(a::_ScalarDual2, b::Real) = max(promote(a, b)...)
 @inline Base.max(a::Real, b::_ScalarDual2) = max(promote(a, b)...)
 
 @inline function _hd2_chain(a::_ScalarDual2{R}, f::R, df::R, d2f::R) where {R <: Real}
-    return _ScalarDual2{R}(
-        f,
-        df * a.d1,
-        df * a.d2,
-        d2f * a.d1 * a.d2 + df * a.d12
-    )
+    d1 = iszero(a.d1) ? zero(R) : df * a.d1
+    d2 = iszero(a.d2) ? zero(R) : df * a.d2
+    t1 = (iszero(a.d1) || iszero(a.d2)) ? zero(R) : d2f * a.d1 * a.d2
+    t2 = iszero(a.d12) ? zero(R) : df * a.d12
+    return _ScalarDual2{R}(f, d1, d2, t1 + t2)
 end
 
 @inline Base.:+(a::_ScalarDual2) = a
@@ -262,13 +287,43 @@ end
 end
 @inline function Base.inv(a::_ScalarDual2{R}) where {R <: Real}
     iv = inv(a.val)
-    iv2 = iv * iv
-    return _hd2_chain(a, iv, -iv2, convert(R, 2) * iv2 * iv)
+    if iszero(a.d1) && iszero(a.d2) && iszero(a.d12)
+        return _ScalarDual2{R}(iv)
+    end
+    r1 = iszero(a.d1) ? zero(R) : a.d1 / a.val
+    r2 = iszero(a.d2) ? zero(R) : a.d2 / a.val
+    r12 = iszero(a.d12) ? zero(R) : a.d12 / a.val
+    d1 = iszero(r1) ? zero(R) : -r1 * iv
+    d2 = iszero(r2) ? zero(R) : -r2 * iv
+    t12 = (iszero(r1) || iszero(r2)) ? zero(R) : convert(R, 2) * (r1 * r2) * iv
+    d12 = t12 - (iszero(r12) ? zero(R) : r12 * iv)
+    return _ScalarDual2{R}(iv, d1, d2, d12)
 end
-@inline Base.:/(a::_ScalarDual2{R}, b::_ScalarDual2{R}) where {R <: Real} = a * inv(b)
+@inline function Base.:/(a::_ScalarDual2{R}, b::_ScalarDual2{R}) where {R <: Real}
+    q0 = a.val / b.val
+    n1 = iszero(b.d1) ? a.d1 : a.d1 - q0 * b.d1
+    q1 = iszero(n1) ? zero(R) : n1 / b.val
+    n2 = iszero(b.d2) ? a.d2 : a.d2 - q0 * b.d2
+    q2 = iszero(n2) ? zero(R) : n2 / b.val
+    n12 = a.d12
+    if !iszero(b.d2) && !iszero(q1)
+        n12 -= q1 * b.d2
+    end
+    if !iszero(b.d1) && !iszero(q2)
+        n12 -= q2 * b.d1
+    end
+    if !iszero(b.d12) && !iszero(q0)
+        n12 -= q0 * b.d12
+    end
+    q12 = iszero(n12) ? zero(R) : n12 / b.val
+    return _ScalarDual2{R}(q0, q1, q2, q12)
+end
 @inline Base.abs2(a::_ScalarDual2{R}) where {R <: Real} = a * a
 @inline function Base.abs(a::_ScalarDual2{R}) where {R <: Real}
-    if a.val > zero(R)
+    if isnan(a.val)
+        nan = a.val
+        return _ScalarDual2{R}(nan, nan, nan, nan)
+    elseif a.val > zero(R)
         return a
     elseif a.val < zero(R)
         return -a
@@ -295,8 +350,27 @@ end
     return _hd2_chain(a, c, df, d2f)
 end
 @inline function Base.hypot(a::_ScalarDual2{R}, b::_ScalarDual2{R}) where {R <: Real}
-    return sqrt(a * a + b * b)
+    if isnan(a.val) || isnan(b.val)
+        nan = isnan(a.val) ? a.val : b.val
+        return _ScalarDual2{R}(nan, nan, nan, nan)
+    end
+    h = hypot(a.val, b.val)
+    if iszero(h)
+        return zero(_ScalarDual2{R})
+    end
+    ca = a.val / h
+    cb = b.val / h
+    d1 = ca * a.d1 + cb * b.d1
+    d2 = ca * a.d2 + cb * b.d2
+    t1 = cb * a.d1 - ca * b.d1
+    t2 = cb * a.d2 - ca * b.d2
+    q12 = (iszero(t1) || iszero(t2)) ? zero(R) : (t1 / h) * t2
+    d12 = ca * a.d12 + cb * b.d12 + q12
+    return _ScalarDual2{R}(h, d1, d2, d12)
 end
+@inline Base.hypot(a::_ScalarDual2, b::_ScalarDual2) = hypot(promote(a, b)...)
+@inline Base.hypot(a::_ScalarDual2, b::Real) = hypot(promote(a, b)...)
+@inline Base.hypot(a::Real, b::_ScalarDual2) = hypot(promote(a, b)...)
 @inline function Base.exp(a::_ScalarDual2{R}) where {R <: Real}
     e = exp(a.val)
     return _hd2_chain(a, e, e, e)
@@ -306,12 +380,27 @@ end
     return _hd2_chain(a, expm1(a.val), e, e)
 end
 @inline function Base.log(a::_ScalarDual2{R}) where {R <: Real}
-    iv = inv(a.val)
-    return _hd2_chain(a, log(a.val), iv, -(iv * iv))
+    v = log(a.val)
+    if iszero(a.d1) && iszero(a.d2) && iszero(a.d12)
+        return _ScalarDual2{R}(v)
+    end
+    r1 = iszero(a.d1) ? zero(R) : a.d1 / a.val
+    r2 = iszero(a.d2) ? zero(R) : a.d2 / a.val
+    r12 = iszero(a.d12) ? zero(R) : a.d12 / a.val
+    d12 = r12 - ((iszero(r1) || iszero(r2)) ? zero(R) : r1 * r2)
+    return _ScalarDual2{R}(v, r1, r2, d12)
 end
 @inline function Base.log1p(a::_ScalarDual2{R}) where {R <: Real}
-    iv = inv(one(R) + a.val)
-    return _hd2_chain(a, log1p(a.val), iv, -(iv * iv))
+    v = log1p(a.val)
+    if iszero(a.d1) && iszero(a.d2) && iszero(a.d12)
+        return _ScalarDual2{R}(v)
+    end
+    u = one(R) + a.val
+    r1 = iszero(a.d1) ? zero(R) : a.d1 / u
+    r2 = iszero(a.d2) ? zero(R) : a.d2 / u
+    r12 = iszero(a.d12) ? zero(R) : a.d12 / u
+    d12 = r12 - ((iszero(r1) || iszero(r2)) ? zero(R) : r1 * r2)
+    return _ScalarDual2{R}(v, r1, r2, d12)
 end
 @inline function Base.sin(a::_ScalarDual2{R}) where {R <: Real}
     s, c = sincos(a.val)
@@ -366,6 +455,9 @@ end
         d2f = b.val * (b.val - one(R)) * (a.val^(b.val - convert(R, 2)))
         return _hd2_chain(a, p, df, d2f)
     end
+    if iszero(a.val) && b.val > zero(R) && iszero(a.d1) && iszero(a.d2) && iszero(a.d12)
+        return _ScalarDual2{R}(a.val^b.val)
+    end
     return exp(b * log(a))
 end
 @inline function Base.muladd(
@@ -409,6 +501,22 @@ function _is_callable_nonscalar(@nospecialize(f))
         return false
     end
     return !isempty(methods(f))
+end
+
+@inline function _mt_midpoint!(mid, prev, next, half::R) where {R}
+    @inbounds for idx in eachindex(mid, prev, next)
+        mid[idx] = half * prev[idx] + half * next[idx]
+    end
+    return nothing
+end
+
+@inline function _mt_midpoint_pair!(
+        vp_mid, phi_mid, vp_prev, vp_next, p_prev, p_next, half::R) where {R}
+    @inbounds for idx in eachindex(vp_mid, vp_prev, vp_next, p_prev, p_next)
+        vp_mid[idx] = half * vp_prev[idx] + half * vp_next[idx]
+        phi_mid[idx] = half * p_prev[idx] + half * p_next[idx]
+    end
+    return nothing
 end
 
 # ---------------------------------------------------------------------------
@@ -776,10 +884,7 @@ function _add_metriplectic_dg_residual!(
     fs_d = model.space.algebraic.phi
     sc = _get_mdb_scratch(dw, fs_f, fs_d, R)
     half = inv(convert(R, 2))
-    @inbounds for idx in eachindex(sc.vp_mid, vp_prev, vp_next, p_prev, p_next)
-        sc.vp_mid[idx] = half * vp_prev[idx] + half * vp_next[idx]
-        sc.phi_mid[idx] = half * p_prev[idx] + half * p_next[idx]
-    end
+    _mt_midpoint_pair!(sc.vp_mid, sc.phi_mid, vp_prev, vp_next, p_prev, p_next, half)
     return _eval_mdb_tendency!(
         F_stilde, F_varpi, fs_f, fs_d, model.R_q, dw,
         sc.vp_mid, sc.phi_mid, T_bar_hat, -dt_R, sc)
@@ -797,10 +902,7 @@ function _add_metriplectic_dg_jvp!(
     fs_d = model.space.algebraic.phi
     sc = _get_mdb_scratch(dw, fs_f, fs_d, R)
     half = inv(convert(R, 2))
-    @inbounds for idx in eachindex(sc.vp_mid, vp_prev, vp_next, p_prev, p_next)
-        sc.vp_mid[idx] = half * vp_prev[idx] + half * vp_next[idx]
-        sc.phi_mid[idx] = half * p_prev[idx] + half * p_next[idx]
-    end
+    _mt_midpoint_pair!(sc.vp_mid, sc.phi_mid, vp_prev, vp_next, p_prev, p_next, half)
     return _eval_mdb_jvp!(
         Jv_stilde, Jv_varpi, fs_f, fs_d, model.R_q, dw,
         sc.vp_mid, sc.phi_mid, T_bar_hat,
@@ -834,7 +936,7 @@ bit-for-bit to ideal dynamics when ``\gamma_0 = 0``.
 struct GlobalRelaxation{T <: AbstractFloat} <: AbstractMetriplecticDissipation
     gamma0::T
     weight::Symbol
-    function GlobalRelaxation{T}(gamma0; weight::Symbol = :mu) where {T <: AbstractFloat}
+    function GlobalRelaxation{T}(gamma0; weight = :mu) where {T <: AbstractFloat}
         isconcretetype(T) || throw(ArgumentError(
             "GlobalRelaxation: type parameter T must be a concrete AbstractFloat type, got $T"))
         if weight !== :mu && weight !== :V
@@ -846,7 +948,7 @@ struct GlobalRelaxation{T <: AbstractFloat} <: AbstractMetriplecticDissipation
     end
 end
 
-function GlobalRelaxation(gamma0; weight::Symbol = :mu)
+function GlobalRelaxation(gamma0; weight = :mu)
     if weight !== :mu && weight !== :V
         throw(ArgumentError(
             "GlobalRelaxation: weight must be :mu or :V, got $(repr(weight))"))
@@ -1107,9 +1209,7 @@ function _add_metriplectic_dg_residual!(
 ) where {T, R}
     sc = _get_global_scratch(dw, model, R)
     half = inv(convert(R, 2))
-    @inbounds for idx in eachindex(sc.phi_mid, p_prev, p_next)
-        sc.phi_mid[idx] = half * p_prev[idx] + half * p_next[idx]
-    end
+    _mt_midpoint!(sc.phi_mid, p_prev, p_next, half)
     return _eval_global_relax_tendency!(
         F_m, F_stilde, F_varpi, dw, convert(R, d.gamma0),
         sc.phi_mid, H_m_bar_hat, T_bar_hat, -dt_R, sc)
@@ -1124,9 +1224,7 @@ function _add_metriplectic_dg_jvp!(
 ) where {T, R}
     sc = _get_global_scratch(dw, model, R)
     half = inv(convert(R, 2))
-    @inbounds for idx in eachindex(sc.phi_mid, p_prev, p_next)
-        sc.phi_mid[idx] = half * p_prev[idx] + half * p_next[idx]
-    end
+    _mt_midpoint!(sc.phi_mid, p_prev, p_next, half)
     return _eval_global_relax_jvp!(
         Jv_m, Jv_stilde, Jv_varpi, dw, convert(R, d.gamma0),
         sc.phi_mid, H_m_bar_hat, T_bar_hat, dphi, dH_m_bar_hat, dT_bar_hat, half, -dt_R, sc)
@@ -1164,7 +1262,11 @@ struct StateDependentClosure{FE, FZ, FA} <: AbstractMetriplecticDissipation
     zeta_b::FZ
     alpha::FA
     symmetrize::Bool
-    function StateDependentClosure(eta, zeta_b, alpha; symmetrize::Bool = true)
+    function StateDependentClosure(eta, zeta_b, alpha; symmetrize = true)
+        if !(symmetrize isa Bool)
+            throw(ArgumentError(
+                "StateDependentClosure: symmetrize must be a Bool, got $(repr(symmetrize))"))
+        end
         if eta !== nothing && !_is_callable_nonscalar(eta)
             throw(ArgumentError(
                 "StateDependentClosure: eta must be nothing or a callable eta(z), got $(repr(eta))"))
@@ -1182,7 +1284,7 @@ struct StateDependentClosure{FE, FZ, FA} <: AbstractMetriplecticDissipation
 end
 
 function StateDependentClosure(;
-        eta = nothing, zeta_b = nothing, alpha = nothing, symmetrize::Bool = true
+        eta = nothing, zeta_b = nothing, alpha = nothing, symmetrize = true
 )
     return StateDependentClosure(eta, zeta_b, alpha; symmetrize = symmetrize)
 end
@@ -1843,10 +1945,7 @@ function _add_metriplectic_dg_residual!(
 ) where {T, R}
     sc = _get_sdc_scratch(dw, model, R)
     half = inv(convert(R, 2))
-    @inbounds for idx in eachindex(sc.vp_mid, vp_prev, vp_next, p_prev, p_next)
-        sc.vp_mid[idx] = half * vp_prev[idx] + half * vp_next[idx]
-        sc.phi_mid[idx] = half * p_prev[idx] + half * p_next[idx]
-    end
+    _mt_midpoint_pair!(sc.vp_mid, sc.phi_mid, vp_prev, vp_next, p_prev, p_next, half)
     return _eval_sdc_tendency!(
         F_stilde, F_varpi, model.space.dynamical.m, model.space.algebraic.phi,
         model.R_q, model.Z_q, model.inv_R2_q, model.RW_u,
@@ -1862,10 +1961,7 @@ function _add_metriplectic_dg_jvp!(
 ) where {T, R}
     sc = _get_sdc_scratch(dw, model, R)
     half = inv(convert(R, 2))
-    @inbounds for idx in eachindex(sc.vp_mid, vp_prev, vp_next, p_prev, p_next)
-        sc.vp_mid[idx] = half * vp_prev[idx] + half * vp_next[idx]
-        sc.phi_mid[idx] = half * p_prev[idx] + half * p_next[idx]
-    end
+    _mt_midpoint_pair!(sc.vp_mid, sc.phi_mid, vp_prev, vp_next, p_prev, p_next, half)
     return _eval_sdc_jvp!(
         Jv_stilde, Jv_varpi, model.space.dynamical.m, model.space.algebraic.phi,
         model.R_q, model.Z_q, model.inv_R2_q, model.RW_u,
@@ -1882,22 +1978,36 @@ struct _SOLFluxLimiter{T <: AbstractFloat}
     alpha_fs::T
 end
 
-@inline function _sol_denom_and_beta(
-        XR::R, XZ::R, nv::R, Tv::R, kappa::R, alpha_fs::R) where {
-        R <: Real}
-    beta = (kappa * sqrt(Tv)) / (alpha_fs * nv)
-    bx = beta * XR
-    bz = beta * XZ
-    s = max(abs(bx), abs(bz))
-    if s > one(R)
-        inv_s = inv(s)
-        u1 = bx * inv_s
-        u2 = bz * inv_s
-        D = s * sqrt(inv_s * inv_s + u1 * u1 + u2 * u2)
-    else
-        D = sqrt(one(R) + bx * bx + bz * bz)
+@inline function _sol_q_fs(alpha_fs::R, nv::R, Tv::R, sqrtT::R) where {R <: Real}
+    q = (alpha_fs * nv) * (Tv * sqrtT)
+    if isfinite(q) && !iszero(q)
+        return q
     end
-    return D, beta
+    return (alpha_fs * Tv) * (nv * sqrtT)
+end
+
+@inline function _sol_ratio_tau(
+        kappa::R, alpha_fs::R, nv::R, sqrtT::R, sX::R) where {R <: Real}
+    r1 = kappa / alpha_fs
+    r2 = sqrtT / nv
+    beta = r1 * r2
+    if isfinite(beta) && !iszero(beta)
+        return beta * sX, beta
+    end
+    tau = (r1 * sX) * r2
+    if !isfinite(tau) || iszero(tau)
+        tau = ((kappa * sX) / alpha_fs) * (sqrtT / nv)
+    end
+    return tau, beta
+end
+
+@inline function _sol_ratio_w(
+        kappa::R, alpha_fs::R, nv::R, sqrtT::R, sX::R) where {R <: Real}
+    w1 = (alpha_fs / kappa) * (nv / sqrtT)
+    if isfinite(w1) && !iszero(w1)
+        return w1 / sX
+    end
+    return ((alpha_fs / sX) / kappa) * (nv / sqrtT)
 end
 
 @inline function (lim::_SOLFluxLimiter)(X::NTuple{2, R}, z) where {R <: Real}
@@ -1908,12 +2018,48 @@ end
     if !(Tv > zero(R) && nv > zero(R))
         return convert(R, NaN)
     end
-    D, beta = _sol_denom_and_beta(X[1], X[2], nv, Tv, kappa, alpha_fs)
-    q_fs = alpha_fs * nv * (Tv * sqrt(Tv))
-    inv_Dp1 = inv(D + one(R))
-    uR = (beta * X[1]) * inv_Dp1
-    uZ = (beta * X[2]) * inv_Dp1
-    return q_fs * (uR * X[1] + uZ * X[2])
+    XR, XZ = X[1], X[2]
+    sX = max(abs(XR), abs(XZ))
+    if isnan(sX)
+        return convert(R, NaN)
+    end
+    if iszero(kappa)
+        return XR * zero(R) + XZ * zero(R)
+    end
+    if iszero(sX)
+        return zero(R)
+    end
+    sqrtT = sqrt(Tv)
+    q_fs = _sol_q_fs(alpha_fs, nv, Tv, sqrtT)
+    tau, beta = _sol_ratio_tau(kappa, alpha_fs, nv, sqrtT, sX)
+    if tau <= one(R)
+        if isfinite(beta) && !iszero(beta)
+            bx = beta * XR
+            bz = beta * XZ
+            D = sqrt(one(R) + bx * bx + bz * bz)
+            denom = D + one(R)
+            if isfinite(q_fs) && !iszero(q_fs)
+                return (q_fs / denom) * (bx * XR + bz * XZ)
+            end
+            return ((kappa * Tv) / denom) * ((Tv * XR) * XR + (Tv * XZ) * XZ)
+        end
+        uR = XR / sX
+        uZ = XZ / sX
+        u2 = uR * uR + uZ * uZ
+        D = sqrt(one(R) + (tau * tau) * u2)
+        denom = D + one(R)
+        if isfinite(q_fs) && tau > zero(R)
+            return (q_fs * tau) * (sX * (u2 / denom))
+        end
+        return ((kappa * Tv) * (Tv * sX)) * (sX * (u2 / denom))
+    else
+        uR = XR / sX
+        uZ = XZ / sX
+        u2 = uR * uR + uZ * uZ
+        w = isfinite(tau) ? inv(tau) : _sol_ratio_w(kappa, alpha_fs, nv, sqrtT, sX)
+        D_scaled = sqrt(w * w + u2)
+        return (q_fs * (u2 / (D_scaled + w))) * sX
+    end
 end
 
 @inline function _sol_flux(lim::_SOLFluxLimiter, X::NTuple{2, R}, z) where {R <: Real}
@@ -1925,9 +2071,48 @@ end
         nanR = convert(R, NaN)
         return nanR, nanR
     end
-    D, _ = _sol_denom_and_beta(X[1], X[2], nv, Tv, kappa, alpha_fs)
-    c = (kappa * Tv * Tv) / D
-    return c * X[1], c * X[2]
+    XR, XZ = X[1], X[2]
+    sX = max(abs(XR), abs(XZ))
+    if isnan(sX)
+        nanR = convert(R, NaN)
+        return nanR, nanR
+    end
+    if iszero(kappa)
+        return XR * zero(R), XZ * zero(R)
+    end
+    if iszero(sX)
+        return zero(R), zero(R)
+    end
+    sqrtT = sqrt(Tv)
+    q_fs = _sol_q_fs(alpha_fs, nv, Tv, sqrtT)
+    tau, beta = _sol_ratio_tau(kappa, alpha_fs, nv, sqrtT, sX)
+    if tau <= one(R)
+        if isfinite(beta) && !iszero(beta)
+            bx = beta * XR
+            bz = beta * XZ
+            D = sqrt(one(R) + bx * bx + bz * bz)
+            if isfinite(q_fs) && !iszero(q_fs) && (tau > zero(R) || iszero(sX))
+                q_D = q_fs / D
+                return q_D * bx, q_D * bz
+            end
+            kT_D = kappa * (Tv / D)
+            return kT_D * (Tv * XR), kT_D * (Tv * XZ)
+        end
+        uR = XR / sX
+        uZ = XZ / sX
+        u2 = uR * uR + uZ * uZ
+        D = sqrt(one(R) + (tau * tau) * u2)
+        flux_mag = (isfinite(q_fs) && tau > zero(R)) ? (q_fs / D) * tau :
+                   ((kappa * Tv) * (Tv * sX)) / D
+        return flux_mag * uR, flux_mag * uZ
+    else
+        uR = XR / sX
+        uZ = XZ / sX
+        u2 = uR * uR + uZ * uZ
+        w = isfinite(tau) ? inv(tau) : _sol_ratio_w(kappa, alpha_fs, nv, sqrtT, sX)
+        D_scaled = sqrt(w * w + u2)
+        return q_fs * (uR / D_scaled), q_fs * (uZ / D_scaled)
+    end
 end
 
 @inline function _sol_flux_jvp(
@@ -1941,23 +2126,91 @@ end
         nanR = convert(R, NaN)
         return nanR, nanR, nanR, nanR
     end
-    D, beta = _sol_denom_and_beta(XR, XZ, nv, Tv, kappa, alpha_fs)
-    two = convert(R, 2)
-    half = inv(two)
-    q0 = kappa * Tv * Tv
-    invD = inv(D)
-    c = q0 * invD
-    JR = c * XR
-    JZ = c * XZ
-    b_invD = beta * invD
-    uR = (beta * XR) * invD
-    uZ = (beta * XZ) * invD
-    dbeta_over_beta = half * dTv / Tv - dnv / nv
-    dD_over_D = dbeta_over_beta * (uR * uR + uZ * uZ) + b_invD * (uR * dXR + uZ * dXZ)
-    dlog_c = two * dTv / Tv - dD_over_D
-    dJR = dlog_c * JR + c * dXR
-    dJZ = dlog_c * JZ + c * dXZ
-    return JR, JZ, dJR, dJZ
+    sX = max(abs(XR), abs(XZ))
+    if isnan(sX)
+        nanR = convert(R, NaN)
+        return nanR, nanR, nanR, nanR
+    end
+    if iszero(kappa)
+        z0 = zero(R)
+        return XR * z0, XZ * z0, dXR * z0, dXZ * z0
+    end
+    if iszero(sX)
+        dJR = iszero(dXR) ? zero(R) : (kappa * Tv) * (Tv * dXR)
+        dJZ = iszero(dXZ) ? zero(R) : (kappa * Tv) * (Tv * dXZ)
+        return zero(R), zero(R), dJR, dJZ
+    end
+    sqrtT = sqrt(Tv)
+    q_fs = _sol_q_fs(alpha_fs, nv, Tv, sqrtT)
+    tau, beta = _sol_ratio_tau(kappa, alpha_fs, nv, sqrtT, sX)
+    half = inv(convert(R, 2))
+    dT_T = iszero(dTv) ? zero(R) : dTv / Tv
+    dn_n = iszero(dnv) ? zero(R) : dnv / nv
+
+    if tau <= one(R)
+        if isfinite(beta) && !iszero(beta)
+            bx = beta * XR
+            bz = beta * XZ
+            D = sqrt(one(R) + bx * bx + bz * bz)
+            invD = inv(D)
+            hat_uR = bx * invD
+            hat_uZ = bz * invD
+            if isfinite(q_fs) && !iszero(q_fs) && tau > zero(R)
+                JR = q_fs * hat_uR
+                JZ = q_fs * hat_uZ
+            else
+                kT_D = kappa * (Tv * invD)
+                JR = kT_D * (Tv * XR)
+                JZ = kT_D * (Tv * XZ)
+            end
+        else
+            uR = XR / sX
+            uZ = XZ / sX
+            u2 = uR * uR + uZ * uZ
+            D = sqrt(one(R) + (tau * tau) * u2)
+            invD = inv(D)
+            hat_uR = (tau * uR) * invD
+            hat_uZ = (tau * uZ) * invD
+            flux_mag = (isfinite(q_fs) && tau > zero(R)) ? (q_fs * invD) * tau :
+                       ((kappa * Tv) * (Tv * sX)) * invD
+            JR = flux_mag * uR
+            JZ = flux_mag * uZ
+        end
+        eta2 = invD * invD
+        hat_u2 = hat_uR * hat_uR + hat_uZ * hat_uZ
+        dlog_J = hat_u2 * dn_n + (convert(R, 3) * half + half * eta2) * dT_T
+        dX_eff_R = dXR * (eta2 + hat_uZ * hat_uZ) - (hat_uR * hat_uZ) * dXZ
+        dX_eff_Z = dXZ * (eta2 + hat_uR * hat_uR) - (hat_uR * hat_uZ) * dXR
+        kT_D = kappa * (Tv * invD)
+        c_dX_R = iszero(dX_eff_R) ? zero(R) : kT_D * (Tv * dX_eff_R)
+        c_dX_Z = iszero(dX_eff_Z) ? zero(R) : kT_D * (Tv * dX_eff_Z)
+        dJR = (iszero(JR) ? zero(R) : dlog_J * JR) + c_dX_R
+        dJZ = (iszero(JZ) ? zero(R) : dlog_J * JZ) + c_dX_Z
+        return JR, JZ, dJR, dJZ
+    else
+        uR = XR / sX
+        uZ = XZ / sX
+        u2 = uR * uR + uZ * uZ
+        w = isfinite(tau) ? inv(tau) : _sol_ratio_w(kappa, alpha_fs, nv, sqrtT, sX)
+        D_scaled = sqrt(w * w + u2)
+        invDs = inv(D_scaled)
+        hat_uR = uR * invDs
+        hat_uZ = uZ * invDs
+        JR = q_fs * hat_uR
+        JZ = q_fs * hat_uZ
+        eta_w = w * invDs
+        eta2 = eta_w * eta_w
+        hat_u2 = hat_uR * hat_uR + hat_uZ * hat_uZ
+        dlog_J = hat_u2 * dn_n + (convert(R, 3) * half + half * eta2) * dT_T
+        dX_eff_R = dXR * (eta2 + hat_uZ * hat_uZ) - (hat_uR * hat_uZ) * dXZ
+        dX_eff_Z = dXZ * (eta2 + hat_uR * hat_uR) - (hat_uR * hat_uZ) * dXR
+        q_invDs = q_fs * invDs
+        c_dX_R = iszero(dX_eff_R) ? zero(R) : q_invDs * (dX_eff_R / sX)
+        c_dX_Z = iszero(dX_eff_Z) ? zero(R) : q_invDs * (dX_eff_Z / sX)
+        dJR = (iszero(JR) ? zero(R) : dlog_J * JR) + c_dX_R
+        dJZ = (iszero(JZ) ? zero(R) : dlog_J * JZ) + c_dX_Z
+        return JR, JZ, dJR, dJZ
+    end
 end
 
 @doc raw"""
@@ -2275,9 +2528,11 @@ function _build_metriplectic_workspace(d::ConvexDissipationPotential, model_data
                     "ConvexDissipationPotential: gradient must accept ((XR, XZ), z), got $(typeof(d.gradient))"))
             end
             g0 = d.gradient(X0, z_bg)
-            if !(g0 isa Tuple) || length(g0) != 2 || !(g0[1] isa Real) || !(g0[2] isa Real)
+            if !(g0 isa Tuple) || length(g0) != 2 || !(g0[1] isa Real) ||
+               !(g0[2] isa Real) ||
+               g0[1] isa Bool || g0[2] isa Bool || !isfinite(g0[1]) || !isfinite(g0[2])
                 throw(ArgumentError(
-                    "ConvexDissipationPotential: gradient((0, 0), z) must return a 2-tuple of Reals, got $(repr(g0))"))
+                    "ConvexDissipationPotential: gradient((0, 0), z) must return a 2-tuple of finite Reals (not Bool), got $(repr(g0))"))
             end
         end
     end
@@ -2320,18 +2575,15 @@ end
         TR = sc.T_R[i, j]
         TZ = sc.T_Z[i, j]
 
-        invT = inv(Tv)
-        invT2 = invT * invT
-        XR = -TR * invT2
-        XZ = -TZ * invT2
+        XR = -(TR / Tv) / Tv
+        XZ = -(TZ / Tv) / Tv
 
         z_loc = _cdp_state_tuple(r, z_coord, mv, stv, vpv, pv, nv, Tv)
         JR, JZ = _eval_potential_flux(d, (XR, XZ), z_loc)
 
         wV = convert(R, W_V[i, j])
-        wV_invT = wV * invT
-        sc.G10[i, j] = wV_invT * JR
-        sc.G01[i, j] = wV_invT * JZ
+        sc.G10[i, j] = wV * (JR / Tv)
+        sc.G01[i, j] = wV * (JZ / Tv)
         sc.G00[i, j] = wV * (XR * JR + XZ * JZ)
     end
 
@@ -2406,22 +2658,19 @@ end
         dTR = sc.dT_R[i, j]
         dTZ = sc.dT_Z[i, j]
 
-        invT = inv(Tv)
-        invT2 = invT * invT
-        XR = -TR * invT2
-        XZ = -TZ * invT2
-        dXR = -(dTR * invT + two * XR * dTv) * invT
-        dXZ = -(dTZ * invT + two * XZ * dTv) * invT
+        XR = -(TR / Tv) / Tv
+        XZ = -(TZ / Tv) / Tv
+        dXR = -(dTR / Tv + two * XR * dTv) / Tv
+        dXZ = -(dTZ / Tv + two * XZ * dTv) / Tv
 
         JR, JZ, dJR, dJZ = _eval_potential_flux_jvp(
             d, XR, XZ, dXR, dXZ,
             r, z_coord, mv, dmv, stv, dstv, vpv, dvpv, pv, dpv, nv, dnv, Tv, dTv)
 
         wV = convert(R, W_V[i, j])
-        wV_invT = wV * invT
-        dT_invT = dTv * invT
-        sc.G10[i, j] = wV_invT * (dJR - JR * dT_invT)
-        sc.G01[i, j] = wV_invT * (dJZ - JZ * dT_invT)
+        dT_invT = dTv / Tv
+        sc.G10[i, j] = wV * ((dJR - (iszero(JR) ? zero(R) : JR * dT_invT)) / Tv)
+        sc.G01[i, j] = wV * ((dJZ - (iszero(JZ) ? zero(R) : JZ * dT_invT)) / Tv)
         sc.G00[i, j] = wV * (dXR * JR + XR * dJR + dXZ * JZ + XZ * dJZ)
     end
 
@@ -2467,10 +2716,7 @@ function _add_metriplectic_dg_residual!(
 ) where {T, R}
     sc = _get_cdp_scratch(dw, model, R)
     half = inv(convert(R, 2))
-    @inbounds for idx in eachindex(sc.vp_mid, vp_prev, vp_next, p_prev, p_next)
-        sc.vp_mid[idx] = half * vp_prev[idx] + half * vp_next[idx]
-        sc.phi_mid[idx] = half * p_prev[idx] + half * p_next[idx]
-    end
+    _mt_midpoint_pair!(sc.vp_mid, sc.phi_mid, vp_prev, vp_next, p_prev, p_next, half)
     return _eval_cdp_tendency!(
         F_stilde, model.space.dynamical.m, model.space.algebraic.phi,
         model.R_q, model.Z_q, model.inv_R2_q, model.RW_u,
@@ -2486,10 +2732,7 @@ function _add_metriplectic_dg_jvp!(
 ) where {T, R}
     sc = _get_cdp_scratch(dw, model, R)
     half = inv(convert(R, 2))
-    @inbounds for idx in eachindex(sc.vp_mid, vp_prev, vp_next, p_prev, p_next)
-        sc.vp_mid[idx] = half * vp_prev[idx] + half * vp_next[idx]
-        sc.phi_mid[idx] = half * p_prev[idx] + half * p_next[idx]
-    end
+    _mt_midpoint_pair!(sc.vp_mid, sc.phi_mid, vp_prev, vp_next, p_prev, p_next, half)
     return _eval_cdp_jvp!(
         Jv_stilde, model.space.dynamical.m, model.space.algebraic.phi,
         model.R_q, model.Z_q, model.inv_R2_q, model.RW_u,

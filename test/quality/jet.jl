@@ -700,6 +700,7 @@ end
             GlobalRelaxation(convert(T, 0.2); weight = :mu),
             GlobalRelaxation(convert(T, 5e-5); weight = :V),
             StateDependentClosure(eta = _jet_eta, zeta_b = _jet_zb, alpha = _jet_al),
+            StateDependentClosure(zeta_b = _jet_zb),
             ConvexDissipationPotential(; kappa = convert(T, 0.015), alpha_fs = convert(T, 0.3)),
             ConvexDissipationPotential(_jet_pot),
             CompositeDissipation(
