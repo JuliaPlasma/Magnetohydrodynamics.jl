@@ -360,6 +360,18 @@ end
                     mR, mZ, 2; dissipation = OnsagerDiffusion(0.0, 1e-300))
             end
 
+            # R^3 operator overflow / underflow guard in JorekViscosity (ideal model succeeds)
+            r0_extremes = T === Float64 ? (1e-110, 1e110) : (1.0f-16, 1.0f16)
+            for r0 in r0_extremes
+                mR_bad = UniformMesh(4, r0 .. (convert(T, 2) * r0))
+                mZ_bad = UniformMesh(4, convert(T, -0.5) .. convert(T, 0.5))
+                @test MetriplecticMHDPotential(mR_bad, mZ_bad, 2) isa
+                      MetriplecticMHDPotential{T}
+                @test_throws r"^ArgumentError: MetriplecticMHDPotential: JorekViscosity R\^3 operators overflow or underflow (Float64|Float32) on the given domain" MetriplecticMHDPotential(
+                    mR_bad, mZ_bad, 2;
+                    dissipation = JorekViscosity(convert(T, 1e-3)))
+            end
+
             # Zero-parameter short-circuit matches ideal MetriplecticMHDPotential bit-for-bit
             mod_ideal = MetriplecticMHDPotential(mR, mZ, 2)
             u0 = _mt2_nontrivial_state(mod_ideal)
@@ -1394,6 +1406,31 @@ end
                     ones(T, sz_f), ones(T, sz_f), m_v_ext.work, T)
                 @test all(isfinite, rst_e) && iszero(rst_e)
                 @test all(isfinite, jvst_e) && iszero(jvst_e)
+
+                # Non-finite tangents at zero flow and positive T propagate NaN into jvp!
+                for bad in (T(NaN), T(Inf))
+                    fill!(jvst_e, zero(T))
+                    fill!(jvvp_e, zero(T))
+                    Magnetohydrodynamics._add_metriplectic_jvp!(
+                        jvm_e, jvst_e, jvvp_e, m_v_ext, m_v_ext.dissipation,
+                        m_v_ext.diss_work,
+                        ones(T, sz_f), zeros(T, sz_f), zeros(T, sz_d), zeros(T, sz_d),
+                        ones(T, sz_f), ones(T, sz_f),
+                        ones(T, sz_f), ones(T, sz_f), zeros(T, sz_d), fill(bad, sz_d),
+                        ones(T, sz_f), ones(T, sz_f), m_v_ext.work, T)
+                    @test any(isnan, jvst_e)
+
+                    fill!(jvst_e, zero(T))
+                    fill!(jvvp_e, zero(T))
+                    Magnetohydrodynamics._add_metriplectic_jvp!(
+                        jvm_e, jvst_e, jvvp_e, m_v_ext, m_v_ext.dissipation,
+                        m_v_ext.diss_work,
+                        ones(T, sz_f), zeros(T, sz_f), zeros(T, sz_d), zeros(T, sz_d),
+                        ones(T, sz_f), ones(T, sz_f),
+                        ones(T, sz_f), ones(T, sz_f), zeros(T, sz_d), ones(T, sz_d),
+                        ones(T, sz_f), fill(bad, sz_f), m_v_ext.work, T)
+                    @test any(isnan, jvst_e)
+                end
             end
         end
     end
@@ -1535,6 +1572,13 @@ end
             mod_k3 = MetriplecticMHDPotential(
                 mR_k3, mZ_k3, 2; dissipation = JorekViscosity(eta_k3; order = 3))
             u_k3 = _mt2_nontrivial_state(mod_k3; seed = 143)
+            mod_k2_cmp = MetriplecticMHDPotential(
+                mR_k3, mZ_k3, 2; dissipation = JorekViscosity(eta_k3; order = 2))
+            r_k3_cmp = zeros(T, state_length(mod_k3))
+            r_k2_cmp = zeros(T, state_length(mod_k2_cmp))
+            residual!(r_k3_cmp, mod_k3, u_k3)
+            residual!(r_k2_cmp, mod_k2_cmp, u_k3)
+            @test norm(r_k3_cmp .- r_k2_cmp) > convert(T, 0.5) * norm(r_k2_cmp)
             pc_k3 = MetriplecticMHDPreconditioner(mod_k3)
             ls_k3_pc = GeometricSolvers.GMRES(;
                 maxiter = 100, restart = 50, flexible = true,
