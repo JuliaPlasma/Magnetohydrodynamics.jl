@@ -1584,7 +1584,7 @@ end
                 maxiter = 100, restart = 50, flexible = true,
                 preconditioner = pc_k3,
                 forcing = GeometricSolvers.EisenstatWalkerChoice2())
-            ls_k3_un = GeometricSolvers.GMRES(; maxiter = 40, restart = 40)
+            ls_k3_un = GeometricSolvers.GMRES(; maxiter = 10, restart = 10)
             cache_k3_lu = init_integrator(
                 mod_k3, DiscreteGradient(), u_k3, dt_k3;
                 linsolve = GeometricSolvers.LUFactorization(),
