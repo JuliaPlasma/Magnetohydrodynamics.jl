@@ -38,6 +38,7 @@ end
 
 if "metriplectic" in GROUPS
     @safetestset "MetriplecticMHDPotential" include("models/metriplectic_mhd.jl")
+    @safetestset "Metriplectic Dissipation" include("models/metriplectic_dissipation.jl")
 end
 
 if "doctests" in GROUPS
