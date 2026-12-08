@@ -531,3 +531,25 @@
   leaves all `3906/3906` tests passing).
 - **kind:** missing test
 - **found:** 2026-12-07 (`dg_internal_energy` extreme-scale clause)
+
+### K51 · `_ScalarDual2` `sqrt`, `cbrt`, and `log`/`log1p` return `d12 = NaN` on `(1, Inf, 0, 0)` (aligned with `ForwardDiff`)
+
+- **location:** `src/models/metriplectic_relaxation.jl:720, 747, 856`
+- **evidence:** Calling `sqrt(SD2{T}(one(T), T(Inf), zero(T), zero(T)))`, `cbrt(...)`, or
+  `log(...)` in `Float64` or `Float32` evaluates `_sd_mul_sc(-m_a1, e_a1, m_a2, e_a2)` (or
+  `_sd_mul_sc(m_r1, e_r1, m_r2, e_r2)`) on `Inf * 0` without zero-guarding, returning `d12 = NaN`
+  (matching `ForwardDiff.Dual` on the same `(1, Inf, 0, 0)` input).
+- **kind:** defect
+- **found:** 2026-12-08 (`ConvexDissipationPotential` custom-AD clause)
+
+### K52 · Literal negative integer powers on `_ScalarDual`/`_ScalarDual2` lower via `Base.literal_pow` to `inv(a)^k`, overflowing intermediate `inv(a).d12`
+
+- **location:** `src/models/metriplectic_relaxation.jl:410-425, 918-949`
+- **evidence:** Evaluating `SD2{Float32}(1.0f10, 1.0f35, 1.0f35, 0.0f0)^(-2)` with a literal
+  exponent lowers to `Base.literal_pow(^, a, Val(-2)) = inv(a)^2`, overflowing `inv(a).d12` to
+  `Inf32` (matching `ForwardDiff.Dual`), whereas a runtime exponent `n = -2; a^n` dispatches to
+  `Base.:^(a, n::Integer)` and returns the finite scaled value `6.0f30` (and `1.2f21` for `n = -3`);
+  overloading non-public `Base.literal_pow` is disallowed by
+  `ExplicitImports.check_all_qualified_accesses_are_public`.
+- **kind:** defect
+- **found:** 2026-12-08 (`ConvexDissipationPotential` custom-AD clause)

@@ -17,6 +17,13 @@
     return mn, e1 + e2 + dm
 end
 
+@inline function _sd_zmul_sc(m1::R, e1::Int, m2::R, e2::Int) where {R <: AbstractFloat}
+    isnan(m1) && return m1, 0
+    isnan(m2) && return m2, 0
+    (iszero(m1) || iszero(m2)) && return zero(R), 0
+    return _sd_mul_sc(m1, e1, m2, e2)
+end
+
 @inline function _sd_div_sc(m1::R, e1::Int, m2::R, e2::Int) where {R <: AbstractFloat}
     m = m1 / m2
     if iszero(m) || !isfinite(m)
@@ -63,20 +70,78 @@ end
     end
 end
 
-@inline function _sd_pow_int_sc(m::R, e::Int, k::Int) where {R <: AbstractFloat}
-    rm, re = _sd_sc(one(R))
-    bm, be = m, e
+const _SD_EXP_CLAMP = Int128(typemax(Int) ÷ 4)
+
+@inline function _sd_mul_sc_128(
+        m1::R, e1::Int128, m2::R, e2::Int128) where {R <: AbstractFloat}
+    m = m1 * m2
+    if iszero(m) || !isfinite(m)
+        return m, Int128(0)
+    end
+    mn, dm = frexp(m)
+    e = clamp(e1 + e2 + Int128(dm), -_SD_EXP_CLAMP, _SD_EXP_CLAMP)
+    return mn, e
+end
+
+function _sd_pow_int_sc(m::R, e::Int, k::Unsigned) where {R <: AbstractFloat}
+    rm, re0 = _sd_sc(one(R))
+    re = Int128(re0)
+    bm = m
+    be = Int128(e)
     n = k
-    while n > 0
+    while n > zero(n)
         if isodd(n)
-            rm, re = _sd_mul_sc(rm, re, bm, be)
+            rm, re = _sd_mul_sc_128(rm, re, bm, be)
         end
         n >>= 1
-        if n > 0
-            bm, be = _sd_mul_sc(bm, be, bm, be)
+        if n > zero(n)
+            bm, be = _sd_mul_sc_128(bm, be, bm, be)
         end
     end
-    return rm, re
+    return rm, Int(re)
+end
+
+function _sd_pow_p1_sc(
+        a::R, b::R, p::R, m_a0::R, e_a0::Int) where {R <: AbstractFloat}
+    x = b - one(R)
+    p1 = a^x
+    if isfinite(p1) && !iszero(p1)
+        return _sd_sc(p1)
+    end
+    if isfinite(p) && !iszero(p)
+        return _sd_div_sc(_sd_sc(p)..., m_a0, e_a0)
+    end
+    if isfinite(a) && !iszero(a) && isfinite(x)
+        aa = abs(a)
+        for k in 1:4
+            s = aa^ldexp(x, -k)
+            if isfinite(s) && !iszero(s)
+                ms, es0 = _sd_sc(s)
+                es = Int128(es0)
+                for _ in 1:k
+                    ms, es = _sd_mul_sc_128(ms, es, ms, es)
+                end
+                if a < zero(R) && isinteger(x) && !isinteger(ldexp(x, -1))
+                    ms = -ms
+                end
+                return ms, Int(es)
+            end
+        end
+    end
+    return _sd_sc(p1)
+end
+
+@inline function _sd_inf_dir(a::R, b::R) where {R <: AbstractFloat}
+    a_inf = isinf(a)
+    b_inf = isinf(b)
+    if a_inf && b_inf
+        inv_s2 = inv(sqrt(convert(R, 2)))
+        return copysign(inv_s2, a), copysign(inv_s2, b)
+    elseif a_inf
+        return copysign(one(R), a), zero(R)
+    else
+        return zero(R), copysign(one(R), b)
+    end
 end
 
 @inline function _sd_zmul(c::R, x::R) where {R <: Real}
@@ -193,8 +258,8 @@ end
         m_a1, e_a1 = _sd_sc(a.deriv)
         m_b0, e_b0 = _sd_sc(b.val)
         m_b1, e_b1 = _sd_sc(b.deriv)
-        m_t1, e_t1 = _sd_mul_sc(m_a1, e_a1, m_b0, e_b0)
-        m_t2, e_t2 = _sd_mul_sc(m_a0, e_a0, m_b1, e_b1)
+        m_t1, e_t1 = _sd_zmul_sc(m_a1, e_a1, m_b0, e_b0)
+        m_t2, e_t2 = _sd_zmul_sc(m_a0, e_a0, m_b1, e_b1)
         m_num, e_num = _sd_add_sc(m_t1, e_t1, -m_t2, e_t2)
         m_b02, e_b02 = _sd_mul_sc(m_b0, e_b0, m_b0, e_b0)
         m_d, e_d = _sd_div_sc(m_num, e_num, m_b02, e_b02)
@@ -273,9 +338,17 @@ end
     va = a.val / s
     vb = b.val / s
     vn = hypot(va, vb)
+    h = hypot(a.val, b.val)
+    if R <: AbstractFloat
+        m_h, e_h = _sd_mul_sc(_sd_sc(s)..., _sd_sc(vn)...)
+        m_ca, e_ca = _sd_div_sc(_sd_sc(a.val)..., m_h, e_h)
+        m_cb, e_cb = _sd_div_sc(_sd_sc(b.val)..., m_h, e_h)
+        m_ta, e_ta = _sd_zmul_sc(m_ca, e_ca, _sd_sc(a.deriv)...)
+        m_tb, e_tb = _sd_zmul_sc(m_cb, e_cb, _sd_sc(b.deriv)...)
+        return _ScalarDual{R}(h, _sd_unsc(_sd_add_sc(m_ta, e_ta, m_tb, e_tb)...))
+    end
     ca = va / vn
     cb = vb / vn
-    h = hypot(a.val, b.val)
     d = (iszero(a.deriv) ? zero(R) : ca * a.deriv) +
         (iszero(b.deriv) ? zero(R) : cb * b.deriv)
     return _ScalarDual{R}(h, d)
@@ -324,25 +397,36 @@ end
         return a
     elseif n == 2
         return abs2(a)
-    elseif n < 0
-        return n == -1 ? inv(a) : inv(a)^(-n)
-    else
-        v = a.val^n
-        if iszero(a.deriv)
-            return _ScalarDual{R}(v, zero(R))
-        end
-        if iszero(a.val)
-            return _ScalarDual{R}(zero(R), zero(R))
-        end
-        if R <: AbstractFloat
-            m_a, e_a = _sd_sc(a.val)
-            m_p1, e_p1 = _sd_pow_int_sc(m_a, e_a, Int(n) - 1)
-            m_d, e_d = _sd_mul_sc(
-                _sd_sc(convert(R, n))..., _sd_mul_sc(m_p1, e_p1, _sd_sc(a.deriv)...)...)
-            return _ScalarDual{R}(v, _sd_unsc(m_d, e_d))
-        end
-        return _ScalarDual{R}(v, convert(R, n) * (a.val^(n - 1)) * a.deriv)
+    elseif n == -1
+        return inv(a)
     end
+    v = a.val^n
+    if iszero(a.deriv)
+        return _ScalarDual{R}(v, zero(R))
+    end
+    if n > 0 && iszero(a.val)
+        return _ScalarDual{R}(zero(R), zero(R))
+    end
+    if R <: AbstractFloat
+        m_a, e_a = _sd_sc(a.val)
+        if n < 0
+            k = unsigned(-n)
+            m_inv, e_inv = _sd_div_sc(_sd_sc(one(R))..., m_a, e_a)
+            m_pn, e_pn = _sd_pow_int_sc(m_inv, e_inv, k)
+            m_p1_128, e_p1_128 = _sd_mul_sc_128(m_pn, Int128(e_pn), m_inv, Int128(e_inv))
+            m_p1, e_p1 = m_p1_128, Int(e_p1_128)
+        else
+            k = unsigned(n) - oftype(unsigned(n), 1)
+            m_p1, e_p1 = _sd_pow_int_sc(m_a, e_a, k)
+        end
+        m_df, e_df = _sd_zmul_sc(_sd_sc(convert(R, n))..., m_p1, e_p1)
+        m_d, e_d = _sd_zmul_sc(m_df, e_df, _sd_sc(a.deriv)...)
+        return _ScalarDual{R}(v, _sd_unsc(m_d, e_d))
+    end
+    if n < 0
+        return inv(a)^unsigned(-n)
+    end
+    return _ScalarDual{R}(v, convert(R, n) * (a.val^(n - 1)) * a.deriv)
 end
 @inline function Base.:^(a::_ScalarDual{R}, b::_ScalarDual{R}) where {R <: Real}
     if iszero(b.deriv)
@@ -362,13 +446,10 @@ end
             return _ScalarDual{R}(p0, _sd_zmul(fa, a.deriv))
         end
         if R <: AbstractFloat
-            p1 = a.val^(b.val - one(R))
             m_a0, e_a0 = _sd_sc(a.val)
-            m_p1, e_p1 = (isfinite(p1) && !iszero(p1)) ? _sd_sc(p1) :
-                         ((isfinite(p) && !iszero(p)) ?
-                          _sd_div_sc(_sd_sc(p)..., m_a0, e_a0) : _sd_sc(p1))
-            m_d, e_d = _sd_mul_sc(
-                _sd_sc(b.val)..., _sd_mul_sc(m_p1, e_p1, _sd_sc(a.deriv)...)...)
+            m_p1, e_p1 = _sd_pow_p1_sc(a.val, b.val, p, m_a0, e_a0)
+            m_df, e_df = _sd_zmul_sc(_sd_sc(b.val)..., m_p1, e_p1)
+            m_d, e_d = _sd_zmul_sc(m_df, e_df, _sd_sc(a.deriv)...)
             return _ScalarDual{R}(p, _sd_unsc(m_d, e_d))
         end
         return _ScalarDual{R}(p, b.val * (a.val^(b.val - one(R))) * a.deriv)
@@ -379,18 +460,14 @@ end
     end
     p = a.val^b.val
     if R <: AbstractFloat
-        p1 = a.val^(b.val - one(R))
         m_a0, e_a0 = _sd_sc(a.val)
-        m_p1, e_p1 = (isfinite(p1) && !iszero(p1)) ? _sd_sc(p1) :
-                     ((isfinite(p) && !iszero(p)) ?
-                      _sd_div_sc(_sd_sc(p)..., m_a0, e_a0) : _sd_sc(p1))
+        m_p1, e_p1 = _sd_pow_p1_sc(a.val, b.val, p, m_a0, e_a0)
         m_p, e_p = (isfinite(p) && !iszero(p)) ? _sd_sc(p) :
-                   _sd_mul_sc(m_p1, e_p1, m_a0, e_a0)
-        m_ta, e_ta = iszero(a.deriv) ? (zero(R), 0) :
-                     _sd_mul_sc(
-            _sd_sc(b.val)..., _sd_mul_sc(m_p1, e_p1, _sd_sc(a.deriv)...)...)
-        m_tb, e_tb = _sd_mul_sc(
-            m_p, e_p, _sd_mul_sc(_sd_sc(b.deriv)..., _sd_sc(log(a.val))...)...)
+                   _sd_zmul_sc(m_p1, e_p1, m_a0, e_a0)
+        m_ta, e_ta = _sd_zmul_sc(
+            _sd_zmul_sc(_sd_sc(b.val)..., m_p1, e_p1)..., _sd_sc(a.deriv)...)
+        m_tb, e_tb = _sd_zmul_sc(
+            m_p, e_p, _sd_zmul_sc(_sd_sc(b.deriv)..., _sd_sc(log(a.val))...)...)
         return _ScalarDual{R}(p, _sd_unsc(_sd_add_sc(m_ta, e_ta, m_tb, e_tb)...))
     end
     t_a = iszero(a.deriv) ? zero(R) : b.val * (a.val^(b.val - one(R))) * a.deriv
@@ -504,7 +581,7 @@ end
         a.d12 * b.val + a.d1 * b.d2 + a.d2 * b.d1 + a.val * b.d12
     )
 end
-@inline function Base.inv(a::_ScalarDual2{R}) where {R <: Real}
+function Base.inv(a::_ScalarDual2{R}) where {R <: Real}
     iv = inv(a.val)
     if iszero(a.d1) && iszero(a.d2) && iszero(a.d12)
         return _ScalarDual2{R}(iv)
@@ -518,10 +595,10 @@ end
         m_a03, e_a03 = _sd_mul_sc(m_a02, e_a02, m_a0, e_a0)
         m_d1, e_d1 = _sd_div_sc(-m_a1, e_a1, m_a02, e_a02)
         m_d2, e_d2 = _sd_div_sc(-m_a2, e_a2, m_a02, e_a02)
-        m_p12, e_p12 = _sd_mul_sc(m_a1, e_a1, m_a2, e_a2)
+        m_p12, e_p12 = _sd_zmul_sc(m_a1, e_a1, m_a2, e_a2)
         m_2p12, e_2p12 = (iszero(m_p12) || !isfinite(m_p12)) ? (m_p12, 0) :
                          (m_p12, e_p12 + 1)
-        m_a0a12, e_a0a12 = _sd_mul_sc(m_a0, e_a0, m_a12, e_a12)
+        m_a0a12, e_a0a12 = _sd_zmul_sc(m_a0, e_a0, m_a12, e_a12)
         m_num12, e_num12 = _sd_add_sc(m_2p12, e_2p12, -m_a0a12, e_a0a12)
         m_d12, e_d12 = _sd_div_sc(m_num12, e_num12, m_a03, e_a03)
         return _ScalarDual2{R}(
@@ -536,7 +613,7 @@ end
     d12 = t12 - (iszero(r12) ? zero(R) : r12 * iv)
     return _ScalarDual2{R}(iv, d1, d2, d12)
 end
-@inline function Base.:/(a::_ScalarDual2{R}, b::_ScalarDual2{R}) where {R <: Real}
+function Base.:/(a::_ScalarDual2{R}, b::_ScalarDual2{R}) where {R <: Real}
     q0 = a.val / b.val
     if iszero(b.d1) && iszero(b.d2) && iszero(b.d12)
         return _ScalarDual2{R}(
@@ -557,20 +634,20 @@ end
         m_b02, e_b02 = _sd_mul_sc(m_b0, e_b0, m_b0, e_b0)
         m_b03, e_b03 = _sd_mul_sc(m_b02, e_b02, m_b0, e_b0)
         m_q1, e_q1 = _sd_div_sc(
-            _sd_add_sc(_sd_mul_sc(m_a1, e_a1, m_b0, e_b0)...,
-                _sd_mul_sc(-m_a0, e_a0, m_b1, e_b1)...)...,
+            _sd_add_sc(_sd_zmul_sc(m_a1, e_a1, m_b0, e_b0)...,
+                _sd_zmul_sc(-m_a0, e_a0, m_b1, e_b1)...)...,
             m_b02, e_b02)
         m_q2, e_q2 = _sd_div_sc(
-            _sd_add_sc(_sd_mul_sc(m_a2, e_a2, m_b0, e_b0)...,
-                _sd_mul_sc(-m_a0, e_a0, m_b2, e_b2)...)...,
+            _sd_add_sc(_sd_zmul_sc(m_a2, e_a2, m_b0, e_b0)...,
+                _sd_zmul_sc(-m_a0, e_a0, m_b2, e_b2)...)...,
             m_b02, e_b02)
         # 5-term q12 numerator over b0^3:
         # a12*b0^2 - a1*b0*b2 - a2*b0*b1 - a0*b0*b12 + 2*a0*b1*b2
-        m_t1, e_t1 = _sd_mul_sc(m_a12, e_a12, m_b02, e_b02)
-        m_t2, e_t2 = _sd_mul_sc(_sd_mul_sc(-m_a1, e_a1, m_b0, e_b0)..., m_b2, e_b2)
-        m_t3, e_t3 = _sd_mul_sc(_sd_mul_sc(-m_a2, e_a2, m_b0, e_b0)..., m_b1, e_b1)
-        m_t4, e_t4 = _sd_mul_sc(_sd_mul_sc(-m_a0, e_a0, m_b0, e_b0)..., m_b12, e_b12)
-        m_p5, e_p5 = _sd_mul_sc(_sd_mul_sc(m_a0, e_a0, m_b1, e_b1)..., m_b2, e_b2)
+        m_t1, e_t1 = _sd_zmul_sc(m_a12, e_a12, m_b02, e_b02)
+        m_t2, e_t2 = _sd_zmul_sc(_sd_zmul_sc(-m_a1, e_a1, m_b0, e_b0)..., m_b2, e_b2)
+        m_t3, e_t3 = _sd_zmul_sc(_sd_zmul_sc(-m_a2, e_a2, m_b0, e_b0)..., m_b1, e_b1)
+        m_t4, e_t4 = _sd_zmul_sc(_sd_zmul_sc(-m_a0, e_a0, m_b0, e_b0)..., m_b12, e_b12)
+        m_p5, e_p5 = _sd_zmul_sc(_sd_zmul_sc(m_a0, e_a0, m_b1, e_b1)..., m_b2, e_b2)
         m_t5, e_t5 = (iszero(m_p5) || !isfinite(m_p5)) ? (m_p5, 0) : (m_p5, e_p5 + 1)
         m_s12, e_s12 = _sd_add_sc(m_t1, e_t1, m_t2, e_t2)
         m_s34, e_s34 = _sd_add_sc(m_t3, e_t3, m_t4, e_t4)
@@ -679,23 +756,29 @@ end
     d2f = -convert(R, 2) * df / (convert(R, 3) * a.val)
     return _hd2_chain(a, c, df, d2f)
 end
-@inline function Base.hypot(a::_ScalarDual2{R}, b::_ScalarDual2{R}) where {R <: Real}
+function Base.hypot(a::_ScalarDual2{R}, b::_ScalarDual2{R}) where {R <: Real}
     if isinf(a.val) || isinf(b.val)
         if isinf(a.val) && isinf(b.val)
             inv_s2 = inv(sqrt(convert(R, 2)))
             ca = copysign(inv_s2, a.val)
             cb = copysign(inv_s2, b.val)
+            d1 = (iszero(a.d1) ? zero(R) : ca * a.d1) +
+                 (iszero(b.d1) ? zero(R) : cb * b.d1)
+            d2 = (iszero(a.d2) ? zero(R) : ca * a.d2) +
+                 (iszero(b.d2) ? zero(R) : cb * b.d2)
+            d12 = (iszero(a.d12) ? zero(R) : ca * a.d12) +
+                  (iszero(b.d12) ? zero(R) : cb * b.d12)
         elseif isinf(a.val)
-            ca = copysign(one(R), a.val)
-            cb = zero(R)
+            sa = copysign(one(R), a.val)
+            d1 = iszero(a.d1) ? zero(R) : sa * a.d1
+            d2 = iszero(a.d2) ? zero(R) : sa * a.d2
+            d12 = iszero(a.d12) ? zero(R) : sa * a.d12
         else
-            ca = zero(R)
-            cb = copysign(one(R), b.val)
+            sb = copysign(one(R), b.val)
+            d1 = iszero(b.d1) ? zero(R) : sb * b.d1
+            d2 = iszero(b.d2) ? zero(R) : sb * b.d2
+            d12 = iszero(b.d12) ? zero(R) : sb * b.d12
         end
-        d1 = (iszero(a.d1) ? zero(R) : ca * a.d1) + (iszero(b.d1) ? zero(R) : cb * b.d1)
-        d2 = (iszero(a.d2) ? zero(R) : ca * a.d2) + (iszero(b.d2) ? zero(R) : cb * b.d2)
-        d12 = (iszero(a.d12) ? zero(R) : ca * a.d12) +
-              (iszero(b.d12) ? zero(R) : cb * b.d12)
         return _ScalarDual2{R}(convert(R, Inf), d1, d2, d12)
     end
     if isnan(a.val) || isnan(b.val)
@@ -709,13 +792,11 @@ end
     va = a.val / s
     vb = b.val / s
     vn = hypot(va, vb)
-    ca = va / vn
-    cb = vb / vn
     h = hypot(a.val, b.val)
     if R <: AbstractFloat
         m_h, e_h = _sd_mul_sc(_sd_sc(s)..., _sd_sc(vn)...)
-        m_ca, e_ca = _sd_sc(ca)
-        m_cb, e_cb = _sd_sc(cb)
+        m_ca, e_ca = _sd_div_sc(_sd_sc(a.val)..., m_h, e_h)
+        m_cb, e_cb = _sd_div_sc(_sd_sc(b.val)..., m_h, e_h)
         m_a1, e_a1 = _sd_sc(a.d1)
         m_b1, e_b1 = _sd_sc(b.d1)
         m_a2, e_a2 = _sd_sc(a.d2)
@@ -723,24 +804,26 @@ end
         m_a12, e_a12 = _sd_sc(a.d12)
         m_b12, e_b12 = _sd_sc(b.d12)
         d1 = _sd_unsc(_sd_add_sc(
-            _sd_mul_sc(m_ca, e_ca, m_a1, e_a1)...,
-            _sd_mul_sc(m_cb, e_cb, m_b1, e_b1)...)...)
+            _sd_zmul_sc(m_ca, e_ca, m_a1, e_a1)...,
+            _sd_zmul_sc(m_cb, e_cb, m_b1, e_b1)...)...)
         d2 = _sd_unsc(_sd_add_sc(
-            _sd_mul_sc(m_ca, e_ca, m_a2, e_a2)...,
-            _sd_mul_sc(m_cb, e_cb, m_b2, e_b2)...)...)
+            _sd_zmul_sc(m_ca, e_ca, m_a2, e_a2)...,
+            _sd_zmul_sc(m_cb, e_cb, m_b2, e_b2)...)...)
         m_t1, e_t1 = _sd_add_sc(
-            _sd_mul_sc(m_cb, e_cb, m_a1, e_a1)...,
-            _sd_mul_sc(-m_ca, e_ca, m_b1, e_b1)...)
+            _sd_zmul_sc(m_cb, e_cb, m_a1, e_a1)...,
+            _sd_zmul_sc(-m_ca, e_ca, m_b1, e_b1)...)
         m_t2, e_t2 = _sd_add_sc(
-            _sd_mul_sc(m_cb, e_cb, m_a2, e_a2)...,
-            _sd_mul_sc(-m_ca, e_ca, m_b2, e_b2)...)
-        m_q12, e_q12 = _sd_div_sc(_sd_mul_sc(m_t1, e_t1, m_t2, e_t2)..., m_h, e_h)
+            _sd_zmul_sc(m_cb, e_cb, m_a2, e_a2)...,
+            _sd_zmul_sc(-m_ca, e_ca, m_b2, e_b2)...)
+        m_q12, e_q12 = _sd_div_sc(_sd_zmul_sc(m_t1, e_t1, m_t2, e_t2)..., m_h, e_h)
         m_lin12, e_lin12 = _sd_add_sc(
-            _sd_mul_sc(m_ca, e_ca, m_a12, e_a12)...,
-            _sd_mul_sc(m_cb, e_cb, m_b12, e_b12)...)
+            _sd_zmul_sc(m_ca, e_ca, m_a12, e_a12)...,
+            _sd_zmul_sc(m_cb, e_cb, m_b12, e_b12)...)
         d12 = _sd_unsc(_sd_add_sc(m_lin12, e_lin12, m_q12, e_q12)...)
         return _ScalarDual2{R}(h, d1, d2, d12)
     end
+    ca = va / vn
+    cb = vb / vn
     d1 = ca * a.d1 + cb * b.d1
     d2 = ca * a.d2 + cb * b.d2
     t1 = cb * a.d1 - ca * b.d1
@@ -815,45 +898,62 @@ end
     sech2 = one(R) - t * t
     return _hd2_chain(a, t, sech2, -convert(R, 2) * t * sech2)
 end
-@inline function Base.:^(a::_ScalarDual2{R}, n::Integer) where {R <: Real}
+function Base.:^(a::_ScalarDual2{R}, n::Integer) where {R <: Real}
     if n == 0
         return one(_ScalarDual2{R})
     elseif n == 1
         return a
     elseif n == 2
         return abs2(a)
-    elseif n < 0
-        return n == -1 ? inv(a) : inv(a)^(-n)
-    else
-        v = a.val^n
-        if iszero(a.d1) && iszero(a.d2) && iszero(a.d12)
-            return _ScalarDual2{R}(v)
-        end
-        if iszero(a.val)
-            return zero(_ScalarDual2{R})
-        end
-        if R <: AbstractFloat
-            m_a, e_a = _sd_sc(a.val)
-            m_p2, e_p2 = _sd_pow_int_sc(m_a, e_a, Int(n) - 2)
-            m_p1, e_p1 = _sd_mul_sc(m_p2, e_p2, m_a, e_a)
-            nR = convert(R, n)
-            m_df, e_df = _sd_mul_sc(_sd_sc(nR)..., m_p1, e_p1)
-            m_d2f, e_d2f = _sd_mul_sc(_sd_sc(nR * convert(R, n - 1))..., m_p2, e_p2)
-            m_a1, e_a1 = _sd_sc(a.d1)
-            m_a2, e_a2 = _sd_sc(a.d2)
-            m_a12, e_a12 = _sd_sc(a.d12)
-            d1 = _sd_unsc(_sd_mul_sc(m_df, e_df, m_a1, e_a1)...)
-            d2 = _sd_unsc(_sd_mul_sc(m_df, e_df, m_a2, e_a2)...)
-            m_t1, e_t1 = _sd_mul_sc(m_d2f, e_d2f, _sd_mul_sc(m_a1, e_a1, m_a2, e_a2)...)
-            m_t2, e_t2 = _sd_mul_sc(m_df, e_df, m_a12, e_a12)
-            d12 = _sd_unsc(_sd_add_sc(m_t1, e_t1, m_t2, e_t2)...)
-            return _ScalarDual2{R}(v, d1, d2, d12)
+    elseif n == -1
+        return inv(a)
+    end
+    v = a.val^n
+    if iszero(a.d1) && iszero(a.d2) && iszero(a.d12)
+        return _ScalarDual2{R}(v)
+    end
+    if n > 0 && iszero(a.val)
+        return zero(_ScalarDual2{R})
+    end
+    if R <: AbstractFloat
+        m_a, e_a = _sd_sc(a.val)
+        if n < 0
+            k = unsigned(-n)
+            m_inv, e_inv = _sd_div_sc(_sd_sc(one(R))..., m_a, e_a)
+            m_pn, e_pn = _sd_pow_int_sc(m_inv, e_inv, k)
+            m_p1_128, e_p1_128 = _sd_mul_sc_128(m_pn, Int128(e_pn), m_inv, Int128(e_inv))
+            m_p2_128, e_p2_128 = _sd_mul_sc_128(m_p1_128, e_p1_128, m_inv, Int128(e_inv))
+            m_p1, e_p1 = m_p1_128, Int(e_p1_128)
+            m_p2, e_p2 = m_p2_128, Int(e_p2_128)
+        else
+            k = unsigned(n) - oftype(unsigned(n), 2)
+            m_p2, e_p2 = _sd_pow_int_sc(m_a, e_a, k)
+            m_p1_128, e_p1_128 = _sd_mul_sc_128(m_p2, Int128(e_p2), m_a, Int128(e_a))
+            m_p1, e_p1 = m_p1_128, Int(e_p1_128)
         end
         nR = convert(R, n)
-        df = nR * (a.val^(n - 1))
-        d2f = nR * convert(R, n - 1) * (a.val^(n - 2))
-        return _hd2_chain(a, v, df, d2f)
+        m_n, e_n = _sd_sc(nR)
+        m_nm1, e_nm1 = _sd_sc(nR - one(R))
+        m_nn1, e_nn1 = _sd_mul_sc(m_n, e_n, m_nm1, e_nm1)
+        m_df, e_df = _sd_zmul_sc(m_n, e_n, m_p1, e_p1)
+        m_d2f, e_d2f = _sd_zmul_sc(m_nn1, e_nn1, m_p2, e_p2)
+        m_a1, e_a1 = _sd_sc(a.d1)
+        m_a2, e_a2 = _sd_sc(a.d2)
+        m_a12, e_a12 = _sd_sc(a.d12)
+        d1 = _sd_unsc(_sd_zmul_sc(m_df, e_df, m_a1, e_a1)...)
+        d2 = _sd_unsc(_sd_zmul_sc(m_df, e_df, m_a2, e_a2)...)
+        m_t1, e_t1 = _sd_zmul_sc(m_d2f, e_d2f, _sd_zmul_sc(m_a1, e_a1, m_a2, e_a2)...)
+        m_t2, e_t2 = _sd_zmul_sc(m_df, e_df, m_a12, e_a12)
+        d12 = _sd_unsc(_sd_add_sc(m_t1, e_t1, m_t2, e_t2)...)
+        return _ScalarDual2{R}(v, d1, d2, d12)
     end
+    if n < 0
+        return inv(a)^unsigned(-n)
+    end
+    nR = convert(R, n)
+    df = nR * (a.val^(n - 1))
+    d2f = nR * (nR - one(R)) * (a.val^(n - 2))
+    return _hd2_chain(a, v, df, d2f)
 end
 function Base.:^(a::_ScalarDual2{R}, b::_ScalarDual2{R}) where {R <: Real}
     if iszero(b.d1) && iszero(b.d2) && iszero(b.d12)
@@ -872,29 +972,36 @@ function Base.:^(a::_ScalarDual2{R}, b::_ScalarDual2{R}) where {R <: Real}
             p0, fa, _, faa, _, _ = _sd_pow_zero_limits(b.val)
             d1 = _sd_zmul(fa, a.d1)
             d2 = _sd_zmul(fa, a.d2)
-            t1 = (iszero(a.d1) || iszero(a.d2)) ? zero(R) : _sd_zmul(faa, a.d1 * a.d2)
+            t1 = if R <: AbstractFloat
+                m_a1a2, e_a1a2 = _sd_zmul_sc(_sd_sc(a.d1)..., _sd_sc(a.d2)...)
+                _sd_unsc(_sd_zmul_sc(_sd_sc(faa)..., m_a1a2, e_a1a2)...)
+            else
+                (iszero(a.d1) || iszero(a.d2)) ? zero(R) : _sd_zmul(faa, a.d1 * a.d2)
+            end
             t2 = _sd_zmul(fa, a.d12)
             return _ScalarDual2{R}(p0, d1, d2, t1 + t2)
         end
         if R <: AbstractFloat
-            p1 = a.val^(b.val - one(R))
             m_a0, e_a0 = _sd_sc(a.val)
-            m_p1, e_p1 = (isfinite(p1) && !iszero(p1)) ? _sd_sc(p1) :
-                         ((isfinite(p) && !iszero(p)) ?
-                          _sd_div_sc(_sd_sc(p)..., m_a0, e_a0) : _sd_sc(p1))
-            m_df, e_df = _sd_mul_sc(_sd_sc(b.val)..., m_p1, e_p1)
+            m_p1, e_p1 = _sd_pow_p1_sc(a.val, b.val, p, m_a0, e_a0)
+            m_df, e_df = _sd_zmul_sc(_sd_sc(b.val)..., m_p1, e_p1)
             m_a1, e_a1 = _sd_sc(a.d1)
             m_a2, e_a2 = _sd_sc(a.d2)
             m_a12, e_a12 = _sd_sc(a.d12)
-            d1 = _sd_unsc(_sd_mul_sc(m_df, e_df, m_a1, e_a1)...)
-            d2 = _sd_unsc(_sd_mul_sc(m_df, e_df, m_a2, e_a2)...)
-            m_t1, e_t1 = (iszero(a.d1) || iszero(a.d2)) ? (zero(R), 0) :
-                         _sd_div_sc(
-                _sd_mul_sc(
-                    _sd_mul_sc(m_df, e_df, _sd_sc(b.val - one(R))...)...,
-                    _sd_mul_sc(m_a1, e_a1, m_a2, e_a2)...)...,
-                m_a0, e_a0)
-            m_t2, e_t2 = _sd_mul_sc(m_df, e_df, m_a12, e_a12)
+            d1 = _sd_unsc(_sd_zmul_sc(m_df, e_df, m_a1, e_a1)...)
+            d2 = _sd_unsc(_sd_zmul_sc(m_df, e_df, m_a2, e_a2)...)
+            m_a1a2, e_a1a2 = _sd_zmul_sc(m_a1, e_a1, m_a2, e_a2)
+            m_t1, e_t1 = if iszero(m_a1a2)
+                (m_a1a2, 0)
+            else
+                m_p2, e_p2 = isfinite(a.val) ? _sd_div_sc(m_p1, e_p1, m_a0, e_a0) :
+                             _sd_sc(a.val^(b.val - convert(R, 2)))
+                m_d2f, e_d2f = _sd_zmul_sc(
+                    _sd_zmul_sc(_sd_sc(b.val)..., _sd_sc(b.val - one(R))...)...,
+                    m_p2, e_p2)
+                _sd_zmul_sc(m_d2f, e_d2f, m_a1a2, e_a1a2)
+            end
+            m_t2, e_t2 = _sd_zmul_sc(m_df, e_df, m_a12, e_a12)
             d12 = _sd_unsc(_sd_add_sc(m_t1, e_t1, m_t2, e_t2)...)
             return _ScalarDual2{R}(p, d1, d2, d12)
         end
@@ -906,27 +1013,39 @@ function Base.:^(a::_ScalarDual2{R}, b::_ScalarDual2{R}) where {R <: Real}
         p0, fa, fb, faa, fab, fbb = _sd_pow_zero_limits(b.val)
         d1 = _sd_zmul(fa, a.d1) + _sd_zmul(fb, b.d1)
         d2 = _sd_zmul(fa, a.d2) + _sd_zmul(fb, b.d2)
-        a1b2_a2b1 = (iszero(a.d1) || iszero(b.d2) ? zero(R) : a.d1 * b.d2) +
-                    (iszero(a.d2) || iszero(b.d1) ? zero(R) : a.d2 * b.d1)
-        t_aa = (iszero(a.d1) || iszero(a.d2)) ? zero(R) : _sd_zmul(faa, a.d1 * a.d2)
-        t_ab = _sd_zmul(fab, a1b2_a2b1)
-        t_bb = (iszero(b.d1) || iszero(b.d2)) ? zero(R) : _sd_zmul(fbb, b.d1 * b.d2)
+        if R <: AbstractFloat
+            m_a1, e_a1 = _sd_sc(a.d1)
+            m_a2, e_a2 = _sd_sc(a.d2)
+            m_b1, e_b1 = _sd_sc(b.d1)
+            m_b2, e_b2 = _sd_sc(b.d2)
+            m_a1a2, e_a1a2 = _sd_zmul_sc(m_a1, e_a1, m_a2, e_a2)
+            m_b1b2, e_b1b2 = _sd_zmul_sc(m_b1, e_b1, m_b2, e_b2)
+            m_ab_sum, e_ab_sum = _sd_add_sc(
+                _sd_zmul_sc(m_a1, e_a1, m_b2, e_b2)...,
+                _sd_zmul_sc(m_a2, e_a2, m_b1, e_b1)...)
+            t_aa = _sd_unsc(_sd_zmul_sc(_sd_sc(faa)..., m_a1a2, e_a1a2)...)
+            t_ab = _sd_unsc(_sd_zmul_sc(_sd_sc(fab)..., m_ab_sum, e_ab_sum)...)
+            t_bb = _sd_unsc(_sd_zmul_sc(_sd_sc(fbb)..., m_b1b2, e_b1b2)...)
+        else
+            a1b2_a2b1 = (iszero(a.d1) || iszero(b.d2) ? zero(R) : a.d1 * b.d2) +
+                        (iszero(a.d2) || iszero(b.d1) ? zero(R) : a.d2 * b.d1)
+            t_aa = (iszero(a.d1) || iszero(a.d2)) ? zero(R) : _sd_zmul(faa, a.d1 * a.d2)
+            t_ab = _sd_zmul(fab, a1b2_a2b1)
+            t_bb = (iszero(b.d1) || iszero(b.d2)) ? zero(R) : _sd_zmul(fbb, b.d1 * b.d2)
+        end
         d12 = _sd_zmul(fa, a.d12) + _sd_zmul(fb, b.d12) + t_aa + t_ab + t_bb
         return _ScalarDual2{R}(p0, d1, d2, d12)
     end
     if R <: AbstractFloat
         p = a.val^b.val
-        p1 = a.val^(b.val - one(R))
         m_a0, e_a0 = _sd_sc(a.val)
-        m_p1, e_p1 = (isfinite(p1) && !iszero(p1)) ? _sd_sc(p1) :
-                     ((isfinite(p) && !iszero(p)) ?
-                      _sd_div_sc(_sd_sc(p)..., m_a0, e_a0) : _sd_sc(p1))
+        m_p1, e_p1 = _sd_pow_p1_sc(a.val, b.val, p, m_a0, e_a0)
         m_p, e_p = (isfinite(p) && !iszero(p)) ? _sd_sc(p) :
-                   _sd_mul_sc(m_p1, e_p1, m_a0, e_a0)
+                   _sd_zmul_sc(m_p1, e_p1, m_a0, e_a0)
         la = log(a.val)
         m_la, e_la = _sd_sc(la)
-        m_fa, e_fa = _sd_mul_sc(_sd_sc(b.val)..., m_p1, e_p1)
-        m_fb, e_fb = _sd_mul_sc(m_p, e_p, m_la, e_la)
+        m_fa, e_fa = _sd_zmul_sc(_sd_sc(b.val)..., m_p1, e_p1)
+        m_fb, e_fb = _sd_zmul_sc(m_p, e_p, m_la, e_la)
         m_a1, e_a1 = _sd_sc(a.d1)
         m_a2, e_a2 = _sd_sc(a.d2)
         m_a12, e_a12 = _sd_sc(a.d12)
@@ -934,29 +1053,37 @@ function Base.:^(a::_ScalarDual2{R}, b::_ScalarDual2{R}) where {R <: Real}
         m_b2, e_b2 = _sd_sc(b.d2)
         m_b12, e_b12 = _sd_sc(b.d12)
         d1 = _sd_unsc(_sd_add_sc(
-            _sd_mul_sc(m_fa, e_fa, m_a1, e_a1)...,
-            _sd_mul_sc(m_fb, e_fb, m_b1, e_b1)...)...)
+            _sd_zmul_sc(m_fa, e_fa, m_a1, e_a1)...,
+            _sd_zmul_sc(m_fb, e_fb, m_b1, e_b1)...)...)
         d2 = _sd_unsc(_sd_add_sc(
-            _sd_mul_sc(m_fa, e_fa, m_a2, e_a2)...,
-            _sd_mul_sc(m_fb, e_fb, m_b2, e_b2)...)...)
+            _sd_zmul_sc(m_fa, e_fa, m_a2, e_a2)...,
+            _sd_zmul_sc(m_fb, e_fb, m_b2, e_b2)...)...)
         m_lin, e_lin = _sd_add_sc(
-            _sd_mul_sc(m_fa, e_fa, m_a12, e_a12)...,
-            _sd_mul_sc(m_fb, e_fb, m_b12, e_b12)...)
-        m_aa, e_aa = (iszero(a.d1) || iszero(a.d2)) ? (zero(R), 0) :
-                     _sd_div_sc(
-            _sd_mul_sc(
-                _sd_mul_sc(m_fa, e_fa, _sd_sc(b.val - one(R))...)...,
-                _sd_mul_sc(m_a1, e_a1, m_a2, e_a2)...)...,
-            m_a0, e_a0)
+            _sd_zmul_sc(m_fa, e_fa, m_a12, e_a12)...,
+            _sd_zmul_sc(m_fb, e_fb, m_b12, e_b12)...)
+        m_a1a2, e_a1a2 = _sd_zmul_sc(m_a1, e_a1, m_a2, e_a2)
+        m_aa, e_aa = if iszero(m_a1a2)
+            (m_a1a2, 0)
+        else
+            m_p2, e_p2 = isfinite(a.val) ? _sd_div_sc(m_p1, e_p1, m_a0, e_a0) :
+                         _sd_sc(a.val^(b.val - convert(R, 2)))
+            m_faa, e_faa = _sd_zmul_sc(
+                _sd_zmul_sc(_sd_sc(b.val)..., _sd_sc(b.val - one(R))...)...,
+                m_p2, e_p2)
+            _sd_zmul_sc(m_faa, e_faa, m_a1a2, e_a1a2)
+        end
         m_cross, e_cross = _sd_add_sc(
-            _sd_mul_sc(m_a1, e_a1, m_b2, e_b2)...,
-            _sd_mul_sc(m_a2, e_a2, m_b1, e_b1)...)
-        m_1bla, e_1bla = _sd_add_sc(_sd_sc(one(R))..., _sd_mul_sc(_sd_sc(b.val)..., m_la, e_la)...)
-        m_ab, e_ab = _sd_mul_sc(_sd_mul_sc(m_p1, e_p1, m_1bla, e_1bla)..., m_cross, e_cross)
-        m_bb, e_bb = _sd_mul_sc(
-            _sd_mul_sc(m_fb, e_fb, m_la, e_la)..., _sd_mul_sc(m_b1, e_b1, m_b2, e_b2)...)
+            _sd_zmul_sc(m_a1, e_a1, m_b2, e_b2)...,
+            _sd_zmul_sc(m_a2, e_a2, m_b1, e_b1)...)
+        m_1bla, e_1bla = _sd_add_sc(
+            _sd_sc(one(R))..., _sd_zmul_sc(_sd_sc(b.val)..., m_la, e_la)...)
+        m_ab, e_ab = _sd_zmul_sc(
+            _sd_zmul_sc(m_p1, e_p1, m_1bla, e_1bla)..., m_cross, e_cross)
+        m_b1b2, e_b1b2 = _sd_zmul_sc(m_b1, e_b1, m_b2, e_b2)
+        m_bb, e_bb = _sd_zmul_sc(_sd_zmul_sc(m_fb, e_fb, m_la, e_la)..., m_b1b2, e_b1b2)
         m_d12, e_d12 = _sd_add_sc(
-            _sd_add_sc(m_lin, e_lin, m_aa, e_aa)..., _sd_add_sc(m_ab, e_ab, m_bb, e_bb)...)
+            _sd_add_sc(m_lin, e_lin, m_aa, e_aa)...,
+            _sd_add_sc(m_ab, e_ab, m_bb, e_bb)...)
         return _ScalarDual2{R}(p, d1, d2, _sd_unsc(m_d12, e_d12))
     end
     return exp(b * log(a))
@@ -2483,33 +2610,18 @@ end
 @inline _sol_pack(::Val{:flux}, pot, JR, JZ, dJR, dJZ) = (JR, JZ)
 @inline _sol_pack(::Val{:jvp}, pot, JR, JZ, dJR, dJZ) = (JR, JZ, dJR, dJZ)
 
-@inline function _sol_unit_dir(XR::R, XZ::R, sX::R) where {R <: AbstractFloat}
-    if isinf(sX)
-        r_inf = isinf(XR)
-        z_inf = isinf(XZ)
-        if r_inf && z_inf
-            inv_s2 = inv(sqrt(convert(R, 2)))
-            return copysign(inv_s2, XR), copysign(inv_s2, XZ)
-        elseif r_inf
-            return copysign(one(R), XR), zero(R)
-        else
-            return zero(R), copysign(one(R), XZ)
-        end
-    end
-    vR = XR / sX
-    vZ = XZ / sX
-    vn = hypot(vR, vZ)
-    return vR / vn, vZ / vn
-end
-
 @inline function _sol_dir_norm_sc(XR::R, XZ::R, sX::R) where {R <: AbstractFloat}
     vR = XR / sX
     vZ = XZ / sX
     vn = hypot(vR, vZ)
-    uR0 = vR / vn
-    uZ0 = vZ / vn
-    m_X, e_X = _sd_mul_sc(_sd_sc(sX)..., _sd_sc(vn)...)
-    return uR0, uZ0, m_X, e_X
+    m_sX, e_sX = _sd_sc(sX)
+    m_vn, e_vn = _sd_sc(vn)
+    m_vR, e_vR = _sd_div_sc(_sd_sc(XR)..., m_sX, e_sX)
+    m_vZ, e_vZ = _sd_div_sc(_sd_sc(XZ)..., m_sX, e_sX)
+    m_uR, e_uR = _sd_div_sc(m_vR, e_vR, m_vn, e_vn)
+    m_uZ, e_uZ = _sd_div_sc(m_vZ, e_vZ, m_vn, e_vn)
+    m_X, e_X = _sd_mul_sc(m_sX, e_sX, m_vn, e_vn)
+    return m_uR, e_uR, m_uZ, e_uZ, m_X, e_X
 end
 
 function _sol_scaled_eval(
@@ -2535,12 +2647,19 @@ function _sol_scaled_eval(
                 dJZ = isnan(dXZ) ? dXZ : (iszero(dXZ) ? z0 : copysign(R(Inf), dXZ))
                 return _sol_pack(Val(MODE), z0, z0, z0, dJR, dJZ)
             end
-            uR0, uZ0 = _sol_unit_dir(XR, XZ, sX)
-            JR = iszero(uR0) ? z0 : copysign(R(Inf), uR0)
-            JZ = iszero(uZ0) ? z0 : copysign(R(Inf), uZ0)
             all_dz0 = iszero(dXR) && iszero(dXZ) && iszero(dnv) && iszero(dTv)
-            dJR = all_dz0 ? z0 : (iszero(uR0) && iszero(dXR) ? z0 : convert(R, NaN))
-            dJZ = all_dz0 ? z0 : (iszero(uZ0) && iszero(dXZ) ? z0 : convert(R, NaN))
+            if isinf(sX)
+                uR0, uZ0 = _sd_inf_dir(XR, XZ)
+                JR = iszero(uR0) ? z0 : copysign(R(Inf), uR0)
+                JZ = iszero(uZ0) ? z0 : copysign(R(Inf), uZ0)
+                dJR = all_dz0 ? z0 : (iszero(uR0) && iszero(dXR) ? z0 : convert(R, NaN))
+                dJZ = all_dz0 ? z0 : (iszero(uZ0) && iszero(dXZ) ? z0 : convert(R, NaN))
+            else
+                JR = iszero(XR) ? z0 : copysign(R(Inf), XR)
+                JZ = iszero(XZ) ? z0 : copysign(R(Inf), XZ)
+                dJR = all_dz0 ? z0 : (iszero(XR) && iszero(dXR) ? z0 : convert(R, NaN))
+                dJZ = all_dz0 ? z0 : (iszero(XZ) && iszero(dXZ) ? z0 : convert(R, NaN))
+            end
             return _sol_pack(Val(MODE), R(Inf), JR, JZ, dJR, dJZ)
         else
             # nv = Inf with finite Tv > 0 -> beta = 0, D = 1 (pure Fourier limit)
@@ -2555,14 +2674,14 @@ function _sol_scaled_eval(
                       _sd_unsc(_sd_mul_sc(m_kT2, e_kT2, _sd_sc(dXZ)...)...) : z0
                 return _sol_pack(Val(MODE), z0, z0, z0, dJR, dJZ)
             elseif isinf(sX)
-                uR0, uZ0 = _sol_unit_dir(XR, XZ, sX)
+                uR0, uZ0 = _sd_inf_dir(XR, XZ)
                 JR = iszero(uR0) ? z0 : copysign(R(Inf), uR0)
                 JZ = iszero(uZ0) ? z0 : copysign(R(Inf), uZ0)
                 dJR = iszero(uR0) ? z0 : convert(R, NaN)
                 dJZ = iszero(uZ0) ? z0 : convert(R, NaN)
                 return _sol_pack(Val(MODE), R(Inf), JR, JZ, dJR, dJZ)
             end
-            _, _, m_X, e_X = _sol_dir_norm_sc(XR, XZ, sX)
+            _, _, _, _, m_X, e_X = _sol_dir_norm_sc(XR, XZ, sX)
             pot = z0
             if MODE === :pot
                 m_X2, e_X2 = _sd_mul_sc(m_X, e_X, m_X, e_X)
@@ -2611,7 +2730,7 @@ function _sol_scaled_eval(
     m_T32, e_T32 = _sd_mul_sc(m_T, e_T, m_sT, e_sT)
     m_qfs, e_qfs = _sd_mul_sc(m_an, e_an, m_T32, e_T32)
     if isinf(sX)
-        uR0, uZ0 = _sol_unit_dir(XR, XZ, sX)
+        uR0, uZ0 = _sd_inf_dir(XR, XZ)
         m_JR, e_JR = _sd_mul_sc(m_qfs, e_qfs, _sd_sc(uR0)...)
         m_JZ, e_JZ = _sd_mul_sc(m_qfs, e_qfs, _sd_sc(uZ0)...)
         JR = _sd_unsc(m_JR, e_JR)
@@ -2629,7 +2748,7 @@ function _sol_scaled_eval(
         return _sol_pack(Val(MODE), R(Inf), JR, JZ, dJR, dJZ)
     end
 
-    uR0, uZ0, m_X, e_X = _sol_dir_norm_sc(XR, XZ, sX)
+    m_uR, e_uR, m_uZ, e_uZ, m_X, e_X = _sol_dir_norm_sc(XR, XZ, sX)
     m_k, e_k = _sd_sc(kappa)
     m_kT2, e_kT2 = _sd_mul_sc(m_k, e_k, _sd_mul_sc(m_T, e_T, m_T, e_T)...)
     m_beta, e_beta = _sd_div_sc(_sd_mul_sc(m_k, e_k, m_sT, e_sT)..., m_an, e_an)
@@ -2667,10 +2786,8 @@ function _sol_scaled_eval(
         m_hu, e_hu = _sd_sc(inv(D_scaled))
     end
 
-    m_uR, e_uR = _sd_sc(uR0)
-    m_uZ, e_uZ = _sd_sc(uZ0)
-    m_JR, e_JR = _sd_mul_sc(m_Jmag, e_Jmag, m_uR, e_uR)
-    m_JZ, e_JZ = _sd_mul_sc(m_Jmag, e_Jmag, m_uZ, e_uZ)
+    m_JR, e_JR = _sd_zmul_sc(m_Jmag, e_Jmag, m_uR, e_uR)
+    m_JZ, e_JZ = _sd_zmul_sc(m_Jmag, e_Jmag, m_uZ, e_uZ)
     JR = _sd_unsc(m_JR, e_JR)
     JZ = _sd_unsc(m_JZ, e_JZ)
     if MODE !== :jvp
