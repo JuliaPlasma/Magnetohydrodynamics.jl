@@ -9,10 +9,9 @@
 # Dense linear solve helper (0-byte in-place partial-pivoting Gaussian elimination)
 # ---------------------------------------------------------------------------
 
-function _pos_solve_lu!(
-        A::Matrix{T}, b::Vector{T}
+function _pos_solve_lu_n!(
+        A::Matrix{T}, b::Vector{T}, n::Int
 ) where {T <: AbstractFloat}
-    n = length(b)
     @inbounds for k in 1:n
         piv_row = k
         piv_val = abs(A[k, k])
@@ -32,9 +31,9 @@ function _pos_solve_lu!(
             end
             b[k], b[piv_row] = b[piv_row], b[k]
         end
-        inv_akk = inv(A[k, k])
+        akk = A[k, k]
         for i in (k + 1):n
-            lik = A[i, k] * inv_akk
+            lik = A[i, k] / akk
             A[i, k] = zero(T)
             for j in (k + 1):n
                 A[i, j] -= lik * A[k, j]
@@ -52,6 +51,12 @@ function _pos_solve_lu!(
         b[k] = s / akk
     end
     return true
+end
+
+@inline function _pos_solve_lu!(
+        A::Matrix{T}, b::Vector{T}
+) where {T <: AbstractFloat}
+    return _pos_solve_lu_n!(A, b, length(b))
 end
 
 # ---------------------------------------------------------------------------
@@ -241,7 +246,7 @@ function _eval_logmean_heat_residual!(
         res::Vector{T},
         T_cur::Vector{T},
         T_bar::Vector{T},
-        dTbar_dxi::Vector{T},
+        dTbar_dT::Vector{T},
         xi::Vector{T},
         T_prev::AbstractVector{T},
         c_hat::Vector{T},
@@ -260,7 +265,8 @@ function _eval_logmean_heat_residual!(
             return convert(T, NaN)
         end
         Ti = exp(x)
-        if !(isfinite(Ti) && Ti > zero(T))
+        Ti_phys = ldexp(Ti, k_T)
+        if !(isfinite(Ti) && Ti > zero(T) && isfinite(Ti_phys) && Ti_phys > zero(T))
             return convert(T, NaN)
         end
         Tpi = ldexp(T_prev[i], -k_T)
@@ -268,7 +274,7 @@ function _eval_logmean_heat_residual!(
         if need_deriv
             tb, _, db = _logmean_with_partials_unchecked(Tpi, Ti)
             T_bar[i] = tb
-            dTbar_dxi[i] = db * Ti
+            dTbar_dT[i] = db
         else
             T_bar[i] = _logmean_unchecked(Tpi, Ti)
         end
@@ -427,24 +433,27 @@ function logmean_heat_step!(
     alpha_L = ldexp(dt_T, -k_dt) * ldexp(kappa_T, -k_kap) *
               ldexp(one(T), k_dt + k_kap + k_L - k_s)
 
-    log_fmax = log(floatmax(T)) - convert(T, 2)
-    log_fmin = log(floatmin(T)) + convert(T, 2)
-    log_scale = convert(T, k_T) * log(convert(T, 2))
-    log_max = min(log_fmax, log_fmax - log_scale)
-    log_min = max(log_fmin, log_fmin - log_scale)
+    lmin = log(nextfloat(zero(T)))
+    lmax = log(floatmax(T))
+    ln2 = log(convert(T, 2))
+    lpad = convert(T, 64) * eps(T) * abs(lmin)
+    log_scale = convert(T, k_T) * ln2
+    log_max = min(lmax, lmax - log_scale) + lpad
+    log_min = max(lmin, lmin - log_scale) - lpad
     half = inv(convert(T, 2))
+    cap_log = convert(T, 16)
 
     res = ws.res
     res_trial = ws.res_trial
     xi_trial = ws.xi_trial
     T_cur = ws.T_cur
     T_bar = ws.T_bar
-    dTbar_dxi = ws.dTbar_dxi
+    dTbar_dT = ws.dTbar_dxi
     step = ws.step
     J = ws.J
 
     rn = _eval_logmean_heat_residual!(
-        res, T_cur, T_bar, dTbar_dxi, xi, T_prev, c, L, alpha_L,
+        res, T_cur, T_bar, dTbar_dT, xi, T_prev, c, L, alpha_L,
         k_T, k_L, log_min, log_max; need_deriv = true)
     if !isfinite(rn)
         return (;
@@ -455,9 +464,11 @@ function logmean_heat_step!(
         )
     end
 
+    T_hat_max = ldexp(T_max, -k_T)
+    th_span = max(one(T), abs(log(T_hat_max)))
     c_frac = min(one(T), ldexp(c_max, -k_s))
-    roundoff_floor = convert(T, 64) * eps(T) * sqrt(convert(T, n))
-    tol = max(abstol_T * c_frac + reltol_T * rn, roundoff_floor)
+    roundoff_floor = convert(T, 64) * eps(T) * sqrt(convert(T, n)) * th_span * T_hat_max
+    tol = max(abstol_T * c_frac * T_hat_max + reltol_T * rn, roundoff_floor)
 
     if rn <= tol
         @inbounds for i in 1:n
@@ -482,13 +493,14 @@ function logmean_heat_step!(
     end
 
     for it in 1:maxit
-        # Assemble scaled analytic Jacobian J_ij = delta_ij * c_hat_i * T_hat_i + alpha_L * L_hat_ij * dTbar_dxi_j
+        # Assemble scaled T-space Jacobian J_T[i, j] = delta_ij * c_hat_i + alpha_L * L_hat_ij * dTbar_dT_j
+        # so wide dynamic-range T profiles never create a 2^1074 column-scaling spread in LU.
         @inbounds for j in 1:n
-            dj = dTbar_dxi[j]
+            dj = dTbar_dT[j]
             for i in 1:n
                 J[i, j] = alpha_L * ldexp(L[i, j], -k_L) * dj
             end
-            J[j, j] += c[j] * T_cur[j]
+            J[j, j] += c[j]
         end
         copyto!(step, res)
         ok_lu = _pos_solve_lu!(J, step)
@@ -502,19 +514,64 @@ function logmean_heat_step!(
         end
 
         if backtrack
+            # Cap initial lam so cooling log-steps never exceed 16 (preventing exp(-1e24) underflow)
             lam = one(T)
+            @inbounds for i in 1:n
+                dTi = step[i]
+                if dTi > zero(T)
+                    Ti = T_cur[i]
+                    e_diff = exponent(dTi) - exponent(Ti)
+                    if e_diff > 4
+                        m_ratio = ldexp(dTi, -exponent(dTi)) / ldexp(Ti, -exponent(Ti))
+                        lam_i = ldexp(cap_log / m_ratio, -e_diff)
+                        if lam_i < lam
+                            lam = lam_i
+                        end
+                    else
+                        dxi_i = dTi / Ti
+                        if dxi_i > cap_log
+                            lam = min(lam, cap_log / dxi_i)
+                        end
+                    end
+                end
+            end
             accepted = false
             rn_trial = convert(T, NaN)
             for _ in 1:31
+                ok_trial = true
                 @inbounds for i in 1:n
-                    xi_trial[i] = xi[i] - lam * step[i]
+                    dTi = step[i]
+                    if dTi < zero(T)
+                        # Heating step: T_cur - lam * dT > T_cur > 0 stays strictly positive
+                        Tt = T_cur[i] - lam * dTi
+                        if !(isfinite(Tt) && Tt > zero(T))
+                            ok_trial = false
+                            break
+                        end
+                        xi_trial[i] = log(Tt)
+                    elseif iszero(dTi)
+                        xi_trial[i] = xi[i]
+                    else
+                        # Cooling step: positivity-preserving exponential map T * exp(-lam * dT / T)
+                        Ti = T_cur[i]
+                        e_d = exponent(dTi) - exponent(Ti)
+                        step_log = if e_d > 4
+                            m_r = ldexp(dTi, -exponent(dTi)) / ldexp(Ti, -exponent(Ti))
+                            ldexp(lam * m_r, e_d)
+                        else
+                            lam * (dTi / Ti)
+                        end
+                        xi_trial[i] = xi[i] - step_log
+                    end
                 end
-                rn_trial = _eval_logmean_heat_residual!(
-                    res_trial, T_cur, T_bar, dTbar_dxi, xi_trial, T_prev, c, L,
-                    alpha_L, k_T, k_L, log_min, log_max; need_deriv = false)
-                if isfinite(rn_trial) && (rn_trial < rn || rn_trial <= tol)
-                    accepted = true
-                    break
+                if ok_trial
+                    rn_trial = _eval_logmean_heat_residual!(
+                        res_trial, T_cur, T_bar, dTbar_dT, xi_trial, T_prev, c, L,
+                        alpha_L, k_T, k_L, log_min, log_max; need_deriv = false)
+                    if isfinite(rn_trial) && (rn_trial < rn || rn_trial <= tol)
+                        accepted = true
+                        break
+                    end
                 end
                 lam *= half
                 lam > zero(T) || break
@@ -530,12 +587,12 @@ function logmean_heat_step!(
             copyto!(xi, xi_trial)
         else
             @inbounds for i in 1:n
-                xi[i] -= step[i]
+                xi[i] -= step[i] / T_cur[i]
             end
         end
 
         rn = _eval_logmean_heat_residual!(
-            res, T_cur, T_bar, dTbar_dxi, xi, T_prev, c, L, alpha_L,
+            res, T_cur, T_bar, dTbar_dT, xi, T_prev, c, L, alpha_L,
             k_T, k_L, log_min, log_max; need_deriv = true)
         if !isfinite(rn)
             return (;
@@ -714,13 +771,19 @@ function _dual_mh_eval!(
         gamma::T,
         cross_coupling::Symbol,
         ws::DualMassHeatWorkspace{T},
-        log_min::T,
-        log_max::T;
+        log_min_T::T,
+        log_max_T::T,
+        log_min_m::T,
+        log_max_m::T;
         k_m::Int = 0,
         k_T::Int = 0,
         k_L::Int = 0,
         scale_m::T = one(T),
-        scale_u::T = one(T)
+        scale_u::T = one(T),
+        replace_last_m::Bool = false,
+        replace_last_u::Bool = false,
+        store_scale_m::T = one(T),
+        store_scale_u::T = one(T)
 ) where {T <: AbstractFloat}
     n = ws.n
     inv_gm1 = inv(gamma - one(T))
@@ -744,9 +807,6 @@ function _dual_mh_eval!(
     a = ws.a
     da_dxi = ws.da_dxi
     da_dth = ws.da_dth
-    b = ws.b
-    db_dxi = ws.db_dxi
-    db_dth = ws.db_dth
     div_Jm = ws.div_Jm
     div_Jq = ws.div_Jq
 
@@ -756,17 +816,21 @@ function _dual_mh_eval!(
     @inbounds for i in 1:n
         xim = y[i]
         th = y[n + i]
-        if !(isfinite(xim) && isfinite(th) && log_min <= th <= log_max)
+        if !(isfinite(xim) && isfinite(th) && log_min_T <= th <= log_max_T)
             return convert(T, NaN), zero(T), zero(T)
         end
         ri = R_buf[i]
         log_m = (th - gamma) * inv_gm1 + two * log(ri) - xim
-        if !(isfinite(log_m) && log_min <= log_m <= log_max)
+        if !(isfinite(log_m) && log_min_m <= log_m <= log_max_m)
             return convert(T, NaN), zero(T), zero(T)
         end
         Ti = exp(th)
         mi = exp(log_m)
-        if !(isfinite(Ti) && Ti > zero(T) && isfinite(mi) && mi > zero(T))
+        Ti_phys = ldexp(Ti, k_T)
+        mi_phys = ldexp(mi, k_m)
+        if !(isfinite(Ti) && Ti > zero(T) && isfinite(mi) && mi > zero(T) &&
+             isfinite(Ti_phys) && Ti_phys > zero(T) && isfinite(mi_phys) &&
+             mi_phys > zero(T))
             return convert(T, NaN), zero(T), zero(T)
         end
         if mi < min_m
@@ -803,7 +867,9 @@ function _dual_mh_eval!(
                 mp_i, st_prev[i], mi, sti, dm_dxi, dst_dxi, V_buf[i], gamma)
             _, _, dhm_dth, dTb_th = _dg_internal_energy_jvp_unchecked(
                 mp_i, st_prev[i], mi, sti, dm_dth, dst_dth, V_buf[i], gamma)
-            if !(isfinite(hmi) && isfinite(Tbi) && Tbi > zero(T))
+            if !(isfinite(hmi) && isfinite(Tbi) && Tbi > zero(T) &&
+                 isfinite(dhm_dxi) && isfinite(dhm_dth) && isfinite(dTb_xi) &&
+                 isfinite(dTb_th))
                 return convert(T, NaN), zero(T), zero(T)
             end
             hm[i] = hmi
@@ -814,16 +880,14 @@ function _dual_mh_eval!(
             dTb_dth[i] = dTb_th_rel
 
             ai = -hmi / Tbi
-            bi = inv(Tbi)
-            if !(isfinite(ai) && isfinite(bi))
+            da_xi = (-dhm_dxi / Tbi) - ai * dTb_xi_rel
+            da_th = (-dhm_dth / Tbi) - ai * dTb_th_rel
+            if !(isfinite(ai) && isfinite(da_xi) && isfinite(da_th))
                 return convert(T, NaN), zero(T), zero(T)
             end
             a[i] = ai
-            b[i] = bi
-            da_dxi[i] = (-dhm_dxi / Tbi) - ai * dTb_xi_rel
-            da_dth[i] = (-dhm_dth / Tbi) - ai * dTb_th_rel
-            db_dxi[i] = -bi * dTb_xi_rel
-            db_dth[i] = -bi * dTb_th_rel
+            da_dxi[i] = da_xi
+            da_dth[i] = da_th
         else
             n_bar[i] = _logmean_unchecked(n0_i, ni)
             hmi, Tbi = _dg_internal_energy_unchecked(
@@ -834,12 +898,10 @@ function _dual_mh_eval!(
             hm[i] = hmi
             Tb[i] = Tbi
             ai = -hmi / Tbi
-            bi = inv(Tbi)
-            if !(isfinite(ai) && isfinite(bi))
+            if !isfinite(ai)
                 return convert(T, NaN), zero(T), zero(T)
             end
             a[i] = ai
-            b[i] = bi
         end
     end
 
@@ -849,6 +911,8 @@ function _dual_mh_eval!(
         fill!(J, zero(T))
     end
 
+    # Cancel T_e^2 * Xq = Tb_i - Tb_j and T_e * Xq = sqrt(Tb_i/Tb_j) - sqrt(Tb_j/Tb_i) algebraically
+    # so wide-range temperatures never square T_e > sqrt(floatmax(T)) or invert subnormal Tb.
     @inbounds for i in 1:(n - 1), j in (i + 1):n
 
         w_e = -ldexp(L[i, j], -k_L)
@@ -859,9 +923,28 @@ function _dual_mh_eval!(
         Tb_i = Tb[i]
         Tb_j = Tb[j]
         Xm = a[j] - a[i]
-        Xq = b[j] - b[i]
-        T_e = sqrt(Tb_i) * sqrt(Tb_j)
-        T_e2 = T_e * T_e
+        dT_ij = Tb_i - Tb_j
+
+        if fickian
+            sq_i = sqrt(Tb_i)
+            sq_j = sqrt(Tb_j)
+            T_e = sq_i * sq_j
+            r_ij = sq_i / sq_j
+            inv_rij = inv(r_ij)
+            if !(isfinite(r_ij) && r_ij > zero(T) && isfinite(inv_rij))
+                r_ij = exp(half * (log(Tb_i) - log(Tb_j)))
+                inv_rij = inv(r_ij)
+            end
+            if !(isfinite(T_e) && isfinite(r_ij) && isfinite(inv_rij))
+                return convert(T, NaN), zero(T), zero(T)
+            end
+            Te_Xq = r_ij - inv_rij
+            s_ij = r_ij + inv_rij
+        else
+            T_e = zero(T)
+            Te_Xq = zero(T)
+            s_ij = zero(T)
+        end
 
         if need_jac
             n_e, dn_e_i, dn_e_j = _logmean_with_partials_unchecked(nb_i, nb_j)
@@ -869,61 +952,63 @@ function _dual_mh_eval!(
             wK = w_e * alpha_kappa
             Lmm = wD * n_e
             if fickian
-                Lmq = (Lmm * T_e) * inv_gm1
-                Lqq = wK * T_e2 + (Lmq * T_e) * inv_gm1
+                c_mq = Lmm * inv_gm1
+                Lmq = c_mq * T_e
+                L_eff = wK + c_mq * inv_gm1
+                Jm = Lmm * Xm + c_mq * Te_Xq
+                Jq = Lmq * Xm + L_eff * dT_ij
             else
+                c_mq = zero(T)
                 Lmq = zero(T)
-                Lqq = wK * T_e2
+                L_eff = wK
+                Jm = Lmm * Xm
+                Jq = L_eff * dT_ij
             end
-            Jm = Lmm * Xm + Lmq * Xq
-            Jq = Lmq * Xm + Lqq * Xq
+            (isfinite(Jm) && isfinite(Jq)) || return convert(T, NaN), zero(T), zero(T)
 
             div_Jm[i] -= Jm
             div_Jm[j] += Jm
             div_Jq[i] -= Jq
             div_Jq[j] += Jq
 
-            # Derivatives of (Jm, Jq) wrt the 4 variables (xi_i, th_i, xi_j, th_j);
-            # dTb_dxi / dTb_dth store relative derivatives dTb / Tb so dTe and dTe2 never square Tb.
+            # Exact derivatives of (Jm, Jq) wrt (xi_i, th_i, xi_j, th_j) without forming T_e^2 or 1/Tb
             for mode in 1:4
                 if mode == 1
                     col = i
                     dne = dn_e_i * dnbar_dxi[i]
                     dTb_rel = dTb_dxi[i]
                     dXm = -da_dxi[i]
-                    dXq = -db_dxi[i]
                 elseif mode == 2
                     col = n + i
                     dne = dn_e_i * dnbar_dth[i]
                     dTb_rel = dTb_dth[i]
                     dXm = -da_dth[i]
-                    dXq = -db_dth[i]
                 elseif mode == 3
                     col = j
                     dne = dn_e_j * dnbar_dxi[j]
                     dTb_rel = dTb_dxi[j]
                     dXm = da_dxi[j]
-                    dXq = db_dxi[j]
                 else
                     col = n + j
                     dne = dn_e_j * dnbar_dth[j]
                     dTb_rel = dTb_dth[j]
                     dXm = da_dth[j]
-                    dXq = db_dth[j]
                 end
 
-                dTe = half * T_e * dTb_rel
-                dTe2 = T_e2 * dTb_rel
                 dLmm = wD * dne
+                d_dT = mode <= 2 ? (Tb_i * dTb_rel) : -(Tb_j * dTb_rel)
                 if fickian
-                    dLmq = (dLmm * T_e + Lmm * dTe) * inv_gm1
-                    dLqq = wK * dTe2 + (dLmm * T_e2 + Lmm * dTe2) * (inv_gm1 * inv_gm1)
+                    dc_mq = dLmm * inv_gm1
+                    dTe = half * T_e * dTb_rel
+                    dTe_Xq = (mode <= 2 ? half : -half) * s_ij * dTb_rel
+                    dJm = dLmm * Xm + Lmm * dXm + dc_mq * Te_Xq + c_mq * dTe_Xq
+                    dLmq = dc_mq * T_e + c_mq * dTe
+                    dL_eff = dc_mq * inv_gm1
+                    dJq = dLmq * Xm + Lmq * dXm + dL_eff * dT_ij + L_eff * d_dT
                 else
-                    dLmq = zero(T)
-                    dLqq = wK * dTe2
+                    dJm = dLmm * Xm + Lmm * dXm
+                    dJq = L_eff * d_dT
                 end
-                dJm = dLmm * Xm + Lmm * dXm + dLmq * Xq + Lmq * dXq
-                dJq = dLmq * Xm + Lmq * dXm + dLqq * Xq + Lqq * dXq
 
                 # F_m[i] has -(-Jm) = +Jm; F_m[j] has -(+Jm) = -Jm; same for F_u with Jq
                 J[i, col] += dJm
@@ -933,16 +1018,18 @@ function _dual_mh_eval!(
             end
         else
             n_e = _logmean_unchecked(nb_i, nb_j)
+            wK = w_e * alpha_kappa
             Lmm = w_e * alpha_D * n_e
             if fickian
-                Lmq = (Lmm * T_e) * inv_gm1
-                Lqq = w_e * alpha_kappa * T_e2 + (Lmq * T_e) * inv_gm1
+                c_mq = Lmm * inv_gm1
+                L_eff = wK + c_mq * inv_gm1
+                Jm = Lmm * Xm + c_mq * Te_Xq
+                Jq = (c_mq * T_e) * Xm + L_eff * dT_ij
             else
-                Lmq = zero(T)
-                Lqq = w_e * alpha_kappa * T_e2
+                Jm = Lmm * Xm
+                Jq = wK * dT_ij
             end
-            Jm = Lmm * Xm + Lmq * Xq
-            Jq = Lmq * Xm + Lqq * Xq
+            (isfinite(Jm) && isfinite(Jq)) || return convert(T, NaN), zero(T), zero(T)
             div_Jm[i] -= Jm
             div_Jm[j] += Jm
             div_Jq[i] -= Jq
@@ -982,6 +1069,49 @@ function _dual_mh_eval!(
         end
     end
 
+    # When flux scale overwhelms storage scale (m_frac or u_frac << sqrt(eps)), the flux rows
+    # sum to zero to machine precision, making J numerically singular on the constant mode.
+    # Replace row n (or 2n) with the exact invertible row-sum conservation law so J stays O(1).
+    if replace_last_m
+        sum_dm = zero(T)
+        @inbounds for i in 1:n
+            mui = mu_buf[i]
+            mp_i = ldexp(m_prev[i], -k_m)
+            sum_dm += mui * (m_cur[i] - mp_i)
+        end
+        F[n] = sum_dm / store_scale_m
+        isfinite(F[n]) || return convert(T, NaN), zero(T), zero(T)
+        if need_jac
+            @inbounds for i in 1:n
+                mui = mu_buf[i]
+                mi = m_cur[i]
+                J[n, i] = (mui * (-mi)) / store_scale_m
+                J[n, n + i] = (mui * (mi * inv_gm1)) / store_scale_m
+            end
+        end
+    end
+    if replace_last_u
+        sum_du = zero(T)
+        @inbounds for i in 1:n
+            mui = mu_buf[i]
+            mp_i = ldexp(m_prev[i], -k_m)
+            Tp_i = ldexp(T_prev[i], -k_T)
+            ui = (m_cur[i] * T_cur[i]) * inv_gm1
+            up_i = (mp_i * Tp_i) * inv_gm1
+            sum_du += mui * (ui - up_i)
+        end
+        F[2 * n] = sum_du / store_scale_u
+        isfinite(F[2 * n]) || return convert(T, NaN), zero(T), zero(T)
+        if need_jac
+            @inbounds for i in 1:n
+                mui = mu_buf[i]
+                ui = (m_cur[i] * T_cur[i]) * inv_gm1
+                J[2 * n, i] = (mui * (-ui)) / store_scale_u
+                J[2 * n, n + i] = (mui * (g_ratio * ui)) / store_scale_u
+            end
+        end
+    end
+
     return convert(T, LinearAlgebra.norm(F)), min_m, min_T
 end
 
@@ -1004,11 +1134,13 @@ function _dual_mh_residual_and_jacobian!(
         cross_coupling::Symbol,
         ws::DualMassHeatWorkspace{T}
 ) where {T <: AbstractFloat}
-    log_max = log(floatmax(T)) - convert(T, 2)
-    log_min = log(floatmin(T)) + convert(T, 2)
+    lmin = log(nextfloat(zero(T)))
+    lmax = log(floatmax(T))
+    lpad = convert(T, 64) * eps(T) * abs(lmin)
     return _dual_mh_eval!(
         F, J, y, m_prev, T_prev, st_prev, R_vec, V_vec, mu_vec, L,
-        dt * D, dt * kappa, gamma, cross_coupling, ws, log_min, log_max)
+        dt * D, dt * kappa, gamma, cross_coupling, ws,
+        lmin - lpad, lmax + lpad, lmin - lpad, lmax + lpad)
 end
 
 @doc raw"""
@@ -1191,6 +1323,7 @@ function dual_mass_heat_step!(
 
     mu_hat_max = zero(T)
     m_hat_max = zero(T)
+    T_hat_max = zero(T)
     u_hat_max = zero(T)
     n_hat_max = zero(T)
 
@@ -1229,6 +1362,9 @@ function dual_mass_heat_step!(
         if mi_h > m_hat_max
             m_hat_max = mi_h
         end
+        if Ti_h > T_hat_max
+            T_hat_max = Ti_h
+        end
         ui_h = mui_h * (mi_h * Ti_h) * inv_gm1
         if ui_h > u_hat_max
             u_hat_max = ui_h
@@ -1266,28 +1402,97 @@ function dual_mass_heat_step!(
         )
     end
 
+    # Wide-range Backward-Euler heat predictor (M-matrix, unconditionally positive) into ws.J[1:n, 1:n]
+    # so Newton starts inside the quadratic basin whenever T_min < eps(T) * T_max.
+    if eT_max - eT_min >= -exponent(eps(T)) && alpha_kappa > zero(T)
+        c_loc_max = zero(T)
+        @inbounds for i in 1:n
+            ci = mu_buf[i] * ldexp(m_prev[i], -k_m) * inv_gm1
+            ws.m_cur[i] = ci
+            if ci > c_loc_max
+                c_loc_max = ci
+            end
+        end
+        if isfinite(c_loc_max) && c_loc_max > zero(T)
+            k_eq = max(exponent(c_loc_max), exponent(alpha_kappa))
+            ak_s = ldexp(alpha_kappa, -k_eq)
+            @inbounds for i in 1:n
+                ci_s = ldexp(ws.m_cur[i], -k_eq)
+                ws.T_cur[i] = ci_s * ldexp(T_prev[i], -k_T)
+                for j in 1:n
+                    J[i, j] = ak_s * ldexp(L[i, j], -k_L)
+                end
+                J[i, i] += ci_s
+            end
+            if _pos_solve_lu_n!(J, ws.T_cur, n)
+                all_pos = true
+                @inbounds for i in 1:n
+                    ti = ws.T_cur[i]
+                    ti_p = ldexp(ti, k_T)
+                    if !(isfinite(ti) && ti > zero(T) && isfinite(ti_p) && ti_p > zero(T))
+                        all_pos = false
+                        break
+                    end
+                end
+                if all_pos
+                    @inbounds for i in 1:n
+                        mi_h = ldexp(m_prev[i], -k_m)
+                        ri_h = R_buf[i]
+                        th = log(ws.T_cur[i])
+                        si = th * inv_gm1 - log(mi_h) + two * log(ri_h)
+                        y[i] = si - g_ratio
+                        y[n + i] = th
+                    end
+                end
+            end
+        end
+    end
+
     m_term = mu_hat_max * m_hat_max
     Jm_term = alpha_D * n_hat_max
     sm_raw = max(m_term, isfinite(Jm_term) ? Jm_term : m_term)
     scale_m = (isfinite(sm_raw) && sm_raw > zero(T)) ? ldexp(one(T), exponent(sm_raw)) :
               one(T)
 
-    Ju_term = alpha_kappa + (isfinite(Jm_term) ? Jm_term * (inv_gm1 * inv_gm1) : zero(T))
-    su_raw = max(u_hat_max, isfinite(Ju_term) ? Ju_term : u_hat_max)
-    scale_u = (isfinite(su_raw) && su_raw > zero(T)) ? ldexp(one(T), exponent(su_raw)) :
-              one(T)
+    # Include T_hat_max in Ju_term for scale_u via exponent arithmetic so L_eff * (Tb_i - Tb_j) stays O(1)
+    Ju_coeff = alpha_kappa + (isfinite(Jm_term) ? Jm_term * (inv_gm1 * inv_gm1) : zero(T))
+    e_u_store = (isfinite(u_hat_max) && u_hat_max > zero(T)) ? exponent(u_hat_max) :
+                typemin(Int)
+    e_Ju = (isfinite(Ju_coeff) && Ju_coeff > zero(T) && isfinite(T_hat_max) &&
+            T_hat_max > zero(T)) ? (exponent(Ju_coeff) + exponent(T_hat_max)) : typemin(Int)
+    k_su_raw = max(e_u_store, e_Ju)
+    scale_u = if k_su_raw == typemin(Int)
+        one(T)
+    else
+        ldexp(one(T), clamp(k_su_raw, exponent(floatmin(T)), exponent(floatmax(T))))
+    end
 
-    log_fmax = log(floatmax(T)) - two
-    log_fmin = log(floatmin(T)) + two
+    lmin = log(nextfloat(zero(T)))
+    lmax = log(floatmax(T))
     ln2 = log(two)
-    log_max = min(log_fmax, log_fmax - convert(T, max(k_m, k_T)) * ln2)
-    log_min = max(log_fmin, log_fmin - convert(T, min(k_m, k_T)) * ln2)
+    lpad = convert(T, 64) * eps(T) * abs(lmin)
+    log_max_T = min(lmax, lmax - convert(T, k_T) * ln2) + lpad
+    log_min_T = max(lmin, lmin - convert(T, k_T) * ln2) - lpad
+    log_max_m = min(lmax, lmax - convert(T, k_m) * ln2) + lpad
+    log_min_m = max(lmin, lmin - convert(T, k_m) * ln2) - lpad
     half = inv(two)
+    cap_log = convert(T, 16)
+
+    m_frac = isfinite(m_term) ? min(one(T), m_term / scale_m) : one(T)
+    u_frac = isfinite(u_hat_max) ? min(one(T), u_hat_max / scale_u) : one(T)
+    replace_last_m = n >= 2 && m_frac < sqrt(eps(T)) && isfinite(m_term) && m_term > zero(T)
+    replace_last_u = n >= 2 && u_frac < sqrt(eps(T)) && isfinite(u_hat_max) &&
+                     u_hat_max > zero(T)
+    store_scale_m = replace_last_m ? ldexp(one(T), exponent(m_term)) : one(T)
+    store_scale_u = replace_last_u ? ldexp(one(T), exponent(u_hat_max)) : one(T)
 
     rn, mm0, mT0 = _dual_mh_eval!(
         res, J, y, m_prev, T_prev, st_prev, R_buf, V_buf, mu_buf, L,
-        alpha_D, alpha_kappa, gamma_T, cross_coupling, ws, log_min, log_max;
-        k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m, scale_u = scale_u)
+        alpha_D, alpha_kappa, gamma_T, cross_coupling, ws,
+        log_min_T, log_max_T, log_min_m, log_max_m;
+        k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m, scale_u = scale_u,
+        replace_last_m = replace_last_m, replace_last_u = replace_last_u,
+        store_scale_m = store_scale_m, store_scale_u = store_scale_u)
     if !isfinite(rn)
         return (;
             converged = false,
@@ -1298,6 +1503,76 @@ function dual_mass_heat_step!(
             min_T_iterate = min_T_all
         )
     end
+
+    # In the stiff diffusion limit (m_frac or u_frac << sqrt(eps)), also check the exact
+    # conserved uniform equilibrium (n_eq, T_eq) as an initial guess and take it if strictly better.
+    if replace_last_m || replace_last_u
+        sum_mu_r2 = zero(T)
+        sum_m = zero(T)
+        sum_mT = zero(T)
+        @inbounds for i in 1:n
+            mui = mu_buf[i]
+            ri = R_buf[i]
+            mi_h = ldexp(m_prev[i], -k_m)
+            Ti_h = ldexp(T_prev[i], -k_T)
+            sum_mu_r2 += mui * (ri * ri)
+            sum_m += mui * mi_h
+            sum_mT += mui * mi_h * Ti_h
+        end
+        if isfinite(sum_mu_r2) && sum_mu_r2 > zero(T) && isfinite(sum_m) &&
+           sum_m > zero(T) &&
+           isfinite(sum_mT) && sum_mT > zero(T)
+            n_eq = sum_m / sum_mu_r2
+            T_eq = sum_mT / sum_m
+            if isfinite(n_eq) && n_eq > zero(T) && isfinite(T_eq) && T_eq > zero(T)
+                th_eq = log(T_eq)
+                ok_eq = isfinite(th_eq)
+                if ok_eq
+                    @inbounds for i in 1:n
+                        ri = R_buf[i]
+                        mi_eq = replace_last_m ? (n_eq * ri * ri) : ldexp(m_prev[i], -k_m)
+                        if !(isfinite(mi_eq) && mi_eq > zero(T))
+                            ok_eq = false
+                            break
+                        end
+                        si_eq = th_eq * inv_gm1 - log(mi_eq) + two * log(ri)
+                        y_trial[i] = si_eq - g_ratio
+                        y_trial[n + i] = th_eq
+                    end
+                end
+                if ok_eq
+                    rn_eq, _, _ = _dual_mh_eval!(
+                        res_trial, nothing, y_trial, m_prev, T_prev, st_prev,
+                        R_buf, V_buf, mu_buf, L,
+                        alpha_D, alpha_kappa, gamma_T, cross_coupling, ws,
+                        log_min_T, log_max_T, log_min_m, log_max_m;
+                        k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m, scale_u = scale_u,
+                        replace_last_m = replace_last_m, replace_last_u = replace_last_u,
+                        store_scale_m = store_scale_m, store_scale_u = store_scale_u)
+                    if isfinite(rn_eq) && rn_eq < rn
+                        copyto!(y, y_trial)
+                        rn, mm0, mT0 = _dual_mh_eval!(
+                            res, J, y, m_prev, T_prev, st_prev, R_buf, V_buf, mu_buf, L,
+                            alpha_D, alpha_kappa, gamma_T, cross_coupling, ws,
+                            log_min_T, log_max_T, log_min_m, log_max_m;
+                            k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m, scale_u = scale_u,
+                            replace_last_m = replace_last_m, replace_last_u = replace_last_u,
+                            store_scale_m = store_scale_m, store_scale_u = store_scale_u)
+                        if !isfinite(rn)
+                            return (;
+                                converged = false,
+                                status = GeometricSolvers.NONFINITE,
+                                iterations = 0,
+                                residual_norm = convert(T, NaN),
+                                min_m_iterate = min_m_all,
+                                min_T_iterate = min_T_all
+                            )
+                        end
+                    end
+                end
+            end
+        end
+    end
     mm0_phys = ldexp(mm0, k_m)
     mT0_phys = ldexp(mT0, k_T)
     if isfinite(mm0_phys) && mm0_phys > zero(T)
@@ -1307,13 +1582,12 @@ function dual_mass_heat_step!(
         min_T_all = min(min_T_all, mT0_phys)
     end
 
-    m_frac = isfinite(m_term) ? min(one(T), m_term / scale_m) : one(T)
-    u_frac = isfinite(u_hat_max) ? min(one(T), u_hat_max / scale_u) : one(T)
     c_frac = min(m_frac, u_frac)
-    # Flux-dominated stiff regimes (u_frac << 1) accumulate edge products T_e^2 * (b_j - b_i)
-    # with ~4x larger rounding amplitude than storage-dominated steps (u_frac ~ 1).
+    # Flux-dominated stiff regimes (u_frac << 1) accumulate edge products with ~4x larger
+    # rounding amplitude; wide-range log(T_hat_max) adds an O(|log(T_hat_max)| * eps) ULP floor.
     flux_factor = one(T) + convert(T, 3) * (one(T) - u_frac)
-    roundoff_floor = convert(T, 32) * eps(T) * sqrt(convert(T, n)) * flux_factor
+    th_span = max(one(T), abs(log(T_hat_max)))
+    roundoff_floor = convert(T, 32) * eps(T) * sqrt(convert(T, n)) * flux_factor * th_span
     tol = max(abstol_T * c_frac + reltol_T * rn, roundoff_floor)
     if rn <= tol
         @inbounds for i in 1:n
@@ -1361,7 +1635,17 @@ function dual_mass_heat_step!(
         end
 
         if backtrack
-            lam = one(T)
+            max_dy = zero(T)
+            @inbounds for i in 1:n
+                dxi = step[i]
+                dth = step[n + i]
+                dlogm = dth * inv_gm1 - dxi
+                mi_s = max(abs(dxi), abs(dth), abs(dlogm))
+                if mi_s > max_dy
+                    max_dy = mi_s
+                end
+            end
+            lam = max_dy > cap_log ? (cap_log / max_dy) : one(T)
             accepted = false
             rn_trial = convert(T, NaN)
             for _ in 1:31
@@ -1370,8 +1654,11 @@ function dual_mass_heat_step!(
                 end
                 rn_trial, _, _ = _dual_mh_eval!(
                     res_trial, nothing, y_trial, m_prev, T_prev, st_prev, R_buf, V_buf, mu_buf, L,
-                    alpha_D, alpha_kappa, gamma_T, cross_coupling, ws, log_min, log_max;
-                    k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m, scale_u = scale_u)
+                    alpha_D, alpha_kappa, gamma_T, cross_coupling, ws,
+                    log_min_T, log_max_T, log_min_m, log_max_m;
+                    k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m, scale_u = scale_u,
+                    replace_last_m = replace_last_m, replace_last_u = replace_last_u,
+                    store_scale_m = store_scale_m, store_scale_u = store_scale_u)
                 if isfinite(rn_trial) && (rn_trial < rn || rn_trial <= tol)
                     accepted = true
                     break
@@ -1398,8 +1685,11 @@ function dual_mass_heat_step!(
 
         rn, mm_it, mT_it = _dual_mh_eval!(
             res, J, y, m_prev, T_prev, st_prev, R_buf, V_buf, mu_buf, L,
-            alpha_D, alpha_kappa, gamma_T, cross_coupling, ws, log_min, log_max;
-            k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m, scale_u = scale_u)
+            alpha_D, alpha_kappa, gamma_T, cross_coupling, ws,
+            log_min_T, log_max_T, log_min_m, log_max_m;
+            k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m, scale_u = scale_u,
+            replace_last_m = replace_last_m, replace_last_u = replace_last_u,
+            store_scale_m = store_scale_m, store_scale_u = store_scale_u)
         if !isfinite(rn)
             return (;
                 converged = false,

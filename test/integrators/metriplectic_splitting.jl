@@ -159,19 +159,22 @@ function _mt4_dual_mh_residual_generic(
         w_e = -convert(R, L[i, j])
         w_e > zero(R) || continue
         n_e = Magnetohydrodynamics._logmean_unchecked(n_bar[i], n_bar[j])
-        T_e = sqrt(Tb[i] * Tb[j])
         Xm = a[j] - a[i]
-        Xq = b[j] - b[i]
+        dT_ij = Tb[i] - Tb[j]
         Lmm = w_e * D_R * n_e
         if fickian
-            Lmq = (Lmm * T_e) * inv_gm1
-            Lqq = w_e * kap_R * (T_e * T_e) + (Lmq * T_e) * inv_gm1
+            sq_i = sqrt(Tb[i])
+            sq_j = sqrt(Tb[j])
+            T_e = sq_i * sq_j
+            r_ij = sq_i / sq_j
+            c_mq = Lmm * inv_gm1
+            L_eff = w_e * kap_R + c_mq * inv_gm1
+            Jm = Lmm * Xm + c_mq * (r_ij - inv(r_ij))
+            Jq = (c_mq * T_e) * Xm + L_eff * dT_ij
         else
-            Lmq = zero(R)
-            Lqq = w_e * kap_R * (T_e * T_e)
+            Jm = Lmm * Xm
+            Jq = (w_e * kap_R) * dT_ij
         end
-        Jm = Lmm * Xm + Lmq * Xq
-        Jq = Lmq * Xm + Lqq * Xq
         div_Jm[i] -= Jm
         div_Jm[j] += Jm
         div_Jq[i] -= Jq
@@ -1458,25 +1461,445 @@ end
             u_nc, c_nc; throw_on_failure = true)
         @test u_nc == u0_c
 
-        # Non-finite input state returns NONFINITE immediately (0 iterations) without mutating u
-        u_nf = copy(u0_c)
-        u_nf[1] = convert(T, NaN)
-        u_nf_snap = copy(u_nf)
-        st_nf = step!(u_nf, c_rep)
-        @test st_nf.code == GeometricSolvers.NONFINITE
-        @test st_nf.iterations == 0
-        @test isnan(u_nf[1]) && u_nf[2:end] == u_nf_snap[2:end]
+        # Non-finite input state (NaN, +Inf, -Inf) returns NONFINITE immediately (0 iterations) without mutating u
+        for bad_val in (convert(T, NaN), convert(T, Inf), -convert(T, Inf))
+            u_nf = copy(u0_c)
+            u_nf[1] = bad_val
+            u_nf_snap = copy(u_nf)
+            st_nf = step!(u_nf, c_rep)
+            @test st_nf.code == GeometricSolvers.NONFINITE
+            @test st_nf.iterations == 0
+            @test u_nf[2:end] == u_nf_snap[2:end]
+            @test (isnan(bad_val) ? isnan(u_nf[1]) : u_nf[1] == bad_val)
+        end
+        for bad_dt in (convert(T, NaN), convert(T, Inf), -convert(T, Inf))
+            @test_throws r"^ArgumentError: .*dt must be" init_integrator(
+                mod_conv, MetriplecticStrangSplitting(), u0_c, bad_dt;
+                linsolve = ls_conv, f_abstol = tol_conv)
+        end
         # Also on viscous_substep = true mode: returns NONFINITE rather than throwing
         c_vj_nf = init_integrator(
             mod_vj,
             MetriplecticStrangSplitting(;
                 viscous_substep = true, cg_maxiter = 4, rayleigh_ritz = true),
             u0_vj, convert(T, 0.04); linsolve = ls_vj, f_abstol = tol_conv)
-        u_vj_nf = copy(u0_vj)
-        u_vj_nf[1] = convert(T, NaN)
-        st_vj_nf = step!(u_vj_nf, c_vj_nf)
-        @test st_vj_nf.code == GeometricSolvers.NONFINITE
-        @test st_vj_nf.iterations == 0
+        for bad_val in (convert(T, NaN), convert(T, Inf), -convert(T, Inf))
+            u_vj_nf = copy(u0_vj)
+            u_vj_nf[1] = bad_val
+            u_vj_snap = copy(u_vj_nf)
+            st_vj_nf = step!(u_vj_nf, c_vj_nf)
+            @test st_vj_nf.code == GeometricSolvers.NONFINITE
+            @test st_vj_nf.iterations == 0
+            @test u_vj_nf[2:end] == u_vj_snap[2:end]
+        end
+    end
+end
+
+# ---------------------------------------------------------------------------
+# 4b. Extreme scales, subnormals, wide range, non-power-of-2, empty/1-elem/NaN/Inf
+# ---------------------------------------------------------------------------
+
+@testset "Extreme scales, subnormals, wide range, non-power-of-2, and edge guards (Float64 & Float32)" begin
+    for T in (Float64, Float32)
+        mR, mZ = _mt4_meshes(T, 4, 4)
+        mod_v = MetriplecticMHDPotential(
+            mR, mZ, 2; dissipation = JorekViscosity(convert(T, 0.08)))
+        lay_v = layout(mod_v)
+        gamma = convert(T, 5) / convert(T, 3)
+
+        # --- viscous_substep!: subnormal phi0 scaling and Rayleigh-Ritz normalization ---
+        u_unit_base = _mt4_blob_state(mod_v; phi0 = one(T))
+        phi_unit_normed = field_view(u_unit_base, lay_v, :phi) ./
+                          maximum(abs, field_view(u_unit_base, lay_v, :phi))
+        phi_sub_list = T === Float64 ? (1e-310, nextfloat(zero(T))) :
+                       (1.0f-40, nextfloat(zero(T)))
+        for p_sub in phi_sub_list
+            u_sub = copy(u_unit_base)
+            field_view(u_sub, lay_v, :phi) .= p_sub .* phi_unit_normed
+            u_sub1 = similar(u_sub)
+            r_sub = viscous_substep!(
+                u_sub1, mod_v, u_sub, convert(T, 0.05);
+                cg_maxiter = 4, rayleigh_ritz = true)
+            @test r_sub.converged
+            @test r_sub.status == GeometricSolvers.SUCCESS
+            @test r_sub.cg_iterations == 4
+            @test r_sub.rayleigh_ritz_dim == 2
+            @test all(isfinite, u_sub1)
+            @test norm(field_view(u_sub1, lay_v, :phi)) > zero(T)
+        end
+
+        # Low-density m = 1e-4 at phi0 = nextfloat(zero(T)) vs exact power-of-2 rescaled unit copy
+        u_low = copy(u_unit_base)
+        field_view(u_low, lay_v, :m) .= convert(T, 1e-4)
+        field_view(u_low, lay_v, :stilde) .= convert(T, 1e-4) * convert(T, 20.0)
+        field_view(u_low, lay_v, :phi) .= nextfloat(zero(T)) .* phi_unit_normed
+        u_low_unit = copy(u_low)
+        k_up = -exponent(norm(field_view(u_low, lay_v, :phi)))
+        field_view(u_low_unit, lay_v, :phi) .= ldexp.(field_view(u_low, lay_v, :phi), k_up)
+        u_low1 = similar(u_low)
+        u_low_unit1 = similar(u_low_unit)
+        r_low = viscous_substep!(
+            u_low1, mod_v, u_low, convert(T, 0.05);
+            cg_maxiter = 4, rayleigh_ritz = true)
+        r_low_u = viscous_substep!(
+            u_low_unit1, mod_v, u_low_unit, convert(T, 0.05);
+            cg_maxiter = 4, rayleigh_ritz = true)
+        @test r_low.converged && r_low_u.converged
+        @test r_low.cg_iterations == 4 && r_low.rayleigh_ritz_dim == 2
+        @test norm(field_view(u_low1, lay_v, :phi)) > zero(T)
+        @test abs(r_low.cg_residual_norm - r_low_u.cg_residual_norm) <= 64 * eps(T)
+
+        # Subnormal m and eta in CG normalization and Rayleigh-Ritz Gram scaling
+        sub_me = T === Float64 ? 1e-310 : 1.0f-39
+        mod_sub = MetriplecticMHDPotential(
+            mR, mZ, 2; dissipation = JorekViscosity(sub_me))
+        u_sme = _mt4_blob_state(mod_sub; phi0 = one(T))
+        field_view(u_sme, layout(mod_sub), :m) .= sub_me
+        # Set stilde so T0 ~ 1 at subnormal m
+        s_target = -log(sub_me)
+        field_view(u_sme, layout(mod_sub), :stilde) .= sub_me * s_target
+        u_sme1 = similar(u_sme)
+        r_sme = viscous_substep!(
+            u_sme1, mod_sub, u_sme, convert(T, 0.05);
+            cg_maxiter = 4, rayleigh_ritz = true)
+        @test r_sme.converged && all(isfinite, u_sme1)
+        @test norm(field_view(u_sme1, layout(mod_sub), :phi)) > zero(T)
+
+        # Extreme viscous heating (uniform and non-uniform T0 profiles)
+        p_ext = T === Float64 ? 1e140 : 1.0f16
+        u_ext = _mt4_blob_state(mod_v; phi0 = p_ext)
+        u_ext1 = similar(u_ext)
+        r_ext = viscous_substep!(
+            u_ext1, mod_v, u_ext, convert(T, 0.05);
+            cg_maxiter = 4, rayleigh_ritz = true)
+        @test r_ext.converged && r_ext.status == GeometricSolvers.SUCCESS
+        @test all(isfinite, u_ext1)
+        H_ext0 = invariants(mod_v, u_ext).energy
+        H_ext1 = invariants(mod_v, u_ext1).energy
+        @test abs(H_ext1 - H_ext0) / abs(H_ext0) < (T === Float64 ? 1e-13 : 2.0f-5)
+
+        u_grad = _mt4_blob_state(mod_v; phi0 = T === Float64 ? 1e145 : 1.0f16)
+        st_g = field_view(u_grad, lay_v, :stilde)
+        m_g = field_view(u_grad, lay_v, :m)
+        s_hi_g = T === Float64 ? 150.0 : 65.0f0
+        for j in axes(st_g, 2), i in axes(st_g, 1)
+
+            st_g[i, j] = m_g[i, j] * (i <= div(size(st_g, 1), 2) ? zero(T) : s_hi_g)
+        end
+        u_grad1 = similar(u_grad)
+        r_grad = viscous_substep!(
+            u_grad1, mod_v, u_grad, convert(T, 0.05);
+            cg_maxiter = 4, rayleigh_ritz = true)
+        @test r_grad.converged && r_grad.status == GeometricSolvers.SUCCESS
+        @test all(isfinite, u_grad1)
+        H_g0 = invariants(mod_v, u_grad).energy
+        H_g1 = invariants(mod_v, u_grad1).energy
+        @test abs(H_g1 - H_g0) / abs(H_g0) < (T === Float64 ? 1e-13 : 2.0f-5)
+
+        if T === Float32
+            # Float32 low-m, extreme-T0 heating (m = 1f-8, T0 ~ 1.7f31) and log-T0 fallback (m = 1f-39, s = 135f0)
+            u_f32_hi = _mt4_blob_state(mod_v; phi0 = 1.0f0)
+            field_view(u_f32_hi, lay_v, :m) .= 1.0f-8
+            field_view(u_f32_hi, lay_v, :stilde) .= 1.0f-8 * 130.5f0
+            u_f32_hi1 = similar(u_f32_hi)
+            r_f32_hi = viscous_substep!(
+                u_f32_hi1, mod_v, u_f32_hi, 0.05f0;
+                cg_maxiter = 4, rayleigh_ritz = true)
+            @test r_f32_hi.converged && all(isfinite, u_f32_hi1)
+            H_f0 = invariants(mod_v, u_f32_hi).energy
+            H_f1 = invariants(mod_v, u_f32_hi1).energy
+            @test abs(H_f1 - H_f0) / abs(H_f0) < 2.0f-5
+
+            u_logT0 = _mt4_blob_state(mod_v; phi0 = 1.0f0)
+            field_view(u_logT0, lay_v, :m) .= 1.0f-39
+            field_view(u_logT0, lay_v, :stilde) .= 1.0f-39 * 135.0f0
+            u_logT0_1 = similar(u_logT0)
+            r_logT0 = viscous_substep!(
+                u_logT0_1, mod_v, u_logT0, 0.05f0;
+                cg_maxiter = 4, rayleigh_ritz = true)
+            @test r_logT0.converged && all(isfinite, u_logT0_1)
+        end
+
+        # Non-power-of-2 3.7 * 1e+-8 on viscous_substep!
+        for s_np2 in (convert(T, 3.7e8), convert(T, 3.7e-8))
+            u_np2 = _mt4_blob_state(mod_v; phi0 = s_np2)
+            u_np2_1 = similar(u_np2)
+            r_np2 = viscous_substep!(
+                u_np2_1, mod_v, u_np2, convert(T, 0.05);
+                cg_maxiter = 4, rayleigh_ritz = true)
+            @test r_np2.converged && all(isfinite, u_np2_1)
+            H_n0 = invariants(mod_v, u_np2).energy
+            H_n1 = invariants(mod_v, u_np2_1).energy
+            @test abs(H_n1 - H_n0) / abs(H_n0) < (T === Float64 ? 1e-13 : 2.0f-5)
+        end
+
+        # Physical overflow returns NONFINITE cleanly without mutating sentinel u_next
+        p_ovf = T === Float64 ? 1e160 : 1.0f20
+        u_ovf = _mt4_blob_state(mod_v; phi0 = p_ovf)
+        sentinel_v = fill(convert(T, -7.25), length(u_ovf))
+        u_ovf_out = copy(sentinel_v)
+        r_ovf = viscous_substep!(
+            u_ovf_out, mod_v, u_ovf, convert(T, 0.05);
+            cg_maxiter = 4, rayleigh_ritz = true)
+        @test !r_ovf.converged
+        @test r_ovf.status == GeometricSolvers.NONFINITE
+        @test u_ovf_out == sentinel_v
+
+        # +-Inf in u_prev throws ArgumentError and leaves sentinel u_next unmutated
+        for inf_val in (convert(T, Inf), -convert(T, Inf))
+            u_inf = copy(u_unit_base)
+            u_inf[1] = inf_val
+            u_inf_out = copy(sentinel_v)
+            @test_throws r"^ArgumentError: viscous_substep!: u_prev contains non-finite" viscous_substep!(
+                u_inf_out, mod_v, u_inf, convert(T, 0.05))
+            @test u_inf_out == sentinel_v
+        end
+
+        # --- logmean_heat_step!: extreme log bounds, wide range, non-power-of-2, edge guards ---
+        L4 = _mt4_chain_laplacian(T, 4)
+        m4 = ones(T, 4)
+        ws_lm4 = LogMeanHeatWorkspace(4, T)
+        T_lm_cases = (
+            (5 * floatmin(T)) .* T[1, 2, 1, 1],
+            floatmin(T) .* T[1, 2, 1, 1],
+            nextfloat(zero(T)) .* T[1, 2, 1, 1],
+            T[nextfloat(zero(T)), one(T), one(T), one(T)],
+            (floatmax(T) / convert(T, 4)) .* T[1, 2, 1, 1],
+            T === Float64 ? T[1e-100, 1e200, 1e200, 1.0] : T[1.0f-5, 1.0f20, 1.0f20, 1.0f0]
+        )
+        for T_case in T_lm_cases
+            T_out = similar(T_case)
+            r_lm = logmean_heat_step!(
+                T_out, T_case, m4, L4, one(T); kappa = one(T), workspace = ws_lm4)
+            @test r_lm.converged && r_lm.status == GeometricSolvers.SUCCESS
+            @test all(isfinite, T_out) && all(T_out .> zero(T))
+            # Check energy conservation in power-of-2 shifted units so sum never overflows floatmax(T)
+            if maximum(T_case) < floatmin(T)
+                # Pure 1-bit subnormals quantize in steps of nextfloat(zero(T))
+                @test abs(sum(T_out) - sum(T_case)) <= length(T_case) * nextfloat(zero(T))
+            else
+                k_c = exponent(maximum(T_case))
+                U_c0 = sum(ldexp.(T_case, -k_c))
+                U_c1 = sum(ldexp.(T_out, -k_c))
+                @test abs(U_c1 - U_c0) / U_c0 < (T === Float64 ? 1e-11 : convert(T, 1e-3))
+            end
+        end
+
+        # Large cooling step in logmean_heat_step!
+        if T === Float64
+            T_cool = [1e10, 1e-2, 1e-2, 1e-2]
+            m_cool = [1e-2, 1.0, 1.0, 1.0]
+            T_cool_out = similar(T_cool)
+            r_cool = logmean_heat_step!(
+                T_cool_out, T_cool, m_cool, L4, 1.0; kappa = 1.0, workspace = ws_lm4)
+            @test r_cool.converged && all(isfinite, T_cool_out) && all(T_cool_out .> 0.0)
+            @test abs(dot(m_cool, T_cool_out) - dot(m_cool, T_cool)) / dot(m_cool, T_cool) <
+                  1e-12
+        end
+
+        # Non-power-of-2 3.7 * 1e+-8 on logmean_heat_step!
+        for s_np2 in (convert(T, 3.7e8), convert(T, 3.7e-8))
+            T_np = s_np2 .* T[1, 4, 2, 1.5]
+            m_np = s_np2 .* T[1.1, 0.9, 1.2, 0.8]
+            T_np_out = similar(T_np)
+            r_np = logmean_heat_step!(
+                T_np_out, T_np, m_np, L4, one(T); kappa = s_np2, workspace = ws_lm4)
+            @test r_np.converged && all(isfinite, T_np_out) && all(T_np_out .> zero(T))
+            @test abs(dot(m_np, T_np_out) - dot(m_np, T_np)) / dot(m_np, T_np) <
+                  (T === Float64 ? 1e-12 : convert(T, 5e-4))
+        end
+
+        # Empty (ArgumentError), 1-element (0 iters, exact preservation), and NaN/+-Inf guards
+        @test_throws r"^ArgumentError: logmean_heat_step!: .*non-empty" logmean_heat_step!(
+            zeros(T, 0), zeros(T, 0), zeros(T, 0), zeros(T, 0, 0), one(T))
+        T1_in = T[2.5]
+        T1_out = T[-1.0]
+        r_lm1 = logmean_heat_step!(T1_out, T1_in, T[1.3], zeros(T, 1, 1), one(T))
+        @test r_lm1.converged && r_lm1.iterations == 0 && T1_out == T1_in
+        for bad_v in (convert(T, NaN), convert(T, Inf), -convert(T, Inf))
+            L_bad = copy(L4)
+            L_bad[1, 1] = bad_v
+            m_bad = copy(m4)
+            m_bad[1] = bad_v
+            T_bad = T[1, 2, 1, 1]
+            T_bad[1] = bad_v
+            @test_throws r"^ArgumentError: logmean_heat_step!: L" logmean_heat_step!(
+                similar(m4), T[1, 2, 1, 1], m4, L_bad, one(T))
+            @test_throws r"^ArgumentError: logmean_heat_step!: m must be" logmean_heat_step!(
+                similar(m4), T[1, 2, 1, 1], m_bad, L4, one(T))
+            @test_throws r"^ArgumentError: logmean_heat_step!: T_prev must be" logmean_heat_step!(
+                similar(m4), T_bad, m4, L4, one(T))
+            @test_throws r"^ArgumentError: logmean_heat_step!: dt must be" logmean_heat_step!(
+                similar(m4), T[1, 2, 1, 1], m4, L4, bad_v)
+        end
+
+        # --- dual_mass_heat_step!: decoupled bounds, T_e2-free wide range, log-step cap, non-power-of-2, edge guards ---
+        ws_dm4 = DualMassHeatWorkspace(4, T)
+        m_dm_base = T[1.2, 0.8, 1.5, 0.9]
+        T_dm_base = T[1.0, 4.0, 2.0, 1.5]
+        # Decoupled log bounds and stiff conservation-row replacement near floatmin/floatmax
+        dm_bound_cases = (
+            ((5 * floatmin(T)) .* m_dm_base, T_dm_base),
+            (m_dm_base, (floatmax(T) / convert(T, 4)) .* T[1, 2, 1, 1]),
+            (m_dm_base, (5 * floatmin(T)) .* T[1, 2, 1, 1])
+        )
+        for (mc, Tc) in dm_bound_cases
+            mo = similar(mc)
+            To = similar(Tc)
+            r_dm = dual_mass_heat_step!(
+                mo, To, mc, Tc, L4, convert(T, 0.25);
+                D = convert(T, 0.3), kappa = convert(T, 0.4), workspace = ws_dm4)
+            @test r_dm.converged && r_dm.status == GeometricSolvers.SUCCESS
+            @test all(isfinite, mo) && all(mo .> zero(T))
+            @test all(isfinite, To) && all(To .> zero(T))
+            km = exponent(maximum(mc))
+            kT = exponent(maximum(Tc))
+            M0 = sum(ldexp.(mc, -km))
+            M1 = sum(ldexp.(mo, -km))
+            U0 = sum(ldexp.(mc, -km) .* ldexp.(Tc, -kT))
+            U1 = sum(ldexp.(mo, -km) .* ldexp.(To, -kT))
+            tol_c = T === Float64 ? 1e-11 : convert(T, 1e-3)
+            @test abs(M1 - M0) / M0 < tol_c
+            @test abs(U1 - U0) / U0 < tol_c
+        end
+
+        # Wide-range T_e > sqrt(floatmax(T)) without T_e^2 overflow in :fickian and :diagonal
+        T_wide_dm = T === Float64 ? T[1e-100, 1e200, 1e200, 1.0] :
+                    T[1.0f-35, 1.0f30, 1.0f30, 1.0f0]
+        for cc in (:fickian, :diagonal)
+            for D_w in (zero(T), T === Float64 ? 1e-6 : 1.0f-5)
+                (cc === :diagonal && !iszero(D_w)) && continue
+                mo = similar(m4)
+                To = similar(T_wide_dm)
+                r_w = dual_mass_heat_step!(
+                    mo, To, m4, T_wide_dm, L4, one(T);
+                    D = D_w, kappa = one(T), cross_coupling = cc, workspace = ws_dm4)
+                @test r_w.converged && r_w.status == GeometricSolvers.SUCCESS
+                @test all(isfinite, mo) && all(mo .> zero(T))
+                @test all(isfinite, To) && all(To .> zero(T))
+                kT = exponent(maximum(T_wide_dm))
+                M0 = sum(m4)
+                M1 = sum(mo)
+                U0 = sum(m4 .* ldexp.(T_wide_dm, -kT))
+                U1 = sum(mo .* ldexp.(To, -kT))
+                tol_c = T === Float64 ? 1e-11 : convert(T, 1e-3)
+                @test abs(M1 - M0) / M0 < tol_c
+                @test abs(U1 - U0) / U0 < tol_c
+            end
+        end
+        # Stiff wide-range T_e with small m verifying T_hat_max inclusion in scale_u exponent
+        m_su = fill(convert(T, 1e-4), 4)
+        mo_su = similar(m_su)
+        To_su = similar(T_wide_dm)
+        r_su = dual_mass_heat_step!(
+            mo_su, To_su, m_su, T_wide_dm, L4, one(T);
+            D = zero(T), kappa = one(T), workspace = ws_dm4)
+        @test r_su.converged && all(isfinite, mo_su) && all(isfinite, To_su)
+        @test all(mo_su .> zero(T)) && all(To_su .> zero(T))
+
+        # High-T ForwardDiff Jacobian <= 8 * eps(T) where T_e^2 overflows to Inf
+        T_hi_scale = T === Float64 ? 1e160 : 2.0f19
+        @test isinf(T_hi_scale * T_hi_scale)
+        T_hi = T_hi_scale .* T[1.0, 2.0, 1.5, 1.2]
+        R4 = ones(T, 4)
+        V4 = ones(T, 4)
+        mu4 = ones(T, 4)
+        inv_gm1 = inv(gamma - one(T))
+        st_hi = T[m_dm_base[i] * (inv_gm1 * log(T_hi[i]) - log(m_dm_base[i])) for i in 1:4]
+        y0_hi = Vector{T}(undef, 8)
+        Magnetohydrodynamics._dual_primal_to_vars!(y0_hi, m_dm_base, T_hi, R4, gamma)
+        rng_hi = MersenneTwister(41)
+        y_hi = y0_hi .+ convert(T, 0.08) .* T[convert(T, randn(rng_hi)) for _ in 1:8]
+        for cc in (:fickian, :diagonal)
+            F_hi = Vector{T}(undef, 8)
+            J_hi = Matrix{T}(undef, 8, 8)
+            Magnetohydrodynamics._dual_mh_residual_and_jacobian!(
+                F_hi, J_hi, y_hi, m_dm_base, T_hi, st_hi, R4, V4, mu4, L4,
+                convert(T, 0.25), convert(T, 0.35), convert(T, 0.2), gamma, cc, ws_dm4)
+            J_hi_ad = ForwardDiff.jacobian(
+                y -> _mt4_dual_mh_residual_generic(
+                    y, m_dm_base, T_hi, st_hi, R4, V4, mu4, L4,
+                    convert(T, 0.25), convert(T, 0.35), convert(T, 0.2), gamma, cc),
+                y_hi)
+            @test all(isfinite, J_hi)
+            @test norm(J_hi .- J_hi_ad) <= 8 * eps(T) * max(opnorm(J_hi_ad, 2), one(T))
+        end
+
+        # Wide-ratio Newton log-step cap in dual_mass_heat_step!
+        T_cap = T === Float64 ? T[1e-14, 1.0, 1.0, 1.0] : T[1.0f-15, 1.0f0, 1.0f0, 1.0f0]
+        for D_cap in (zero(T), T === Float64 ? 1e-6 : 1.0f-5)
+            mo = similar(m4)
+            To = similar(T_cap)
+            r_cap = dual_mass_heat_step!(
+                mo, To, m4, T_cap, L4, one(T);
+                D = D_cap, kappa = one(T), workspace = ws_dm4)
+            @test r_cap.converged && all(isfinite, mo) && all(isfinite, To)
+            @test all(mo .> zero(T)) && all(To .> zero(T))
+            @test abs(sum(mo) - sum(m4)) / sum(m4) <
+                  (T === Float64 ? 1e-12 : convert(T, 5e-4))
+            @test abs(sum(mo .* To) - sum(m4 .* T_cap)) / sum(m4 .* T_cap) <
+                  (T === Float64 ? 1e-12 : convert(T, 5e-4))
+        end
+
+        # Non-power-of-2 3.7 * 1e+-8 on dual_mass_heat_step!
+        for s_np2 in (convert(T, 3.7e8), convert(T, 3.7e-8))
+            # (m, T) * s
+            ms = s_np2 .* m_dm_base
+            Ts = s_np2 .* T_dm_base
+            mos = similar(ms)
+            Tos = similar(Ts)
+            r_np1 = dual_mass_heat_step!(
+                mos, Tos, ms, Ts, L4, convert(T, 0.25);
+                D = convert(T, 0.3), kappa = convert(T, 0.4), workspace = ws_dm4)
+            @test r_np1.converged && all(isfinite, mos) && all(isfinite, Tos)
+            @test all(mos .> zero(T)) && all(Tos .> zero(T))
+            @test abs(sum(mos) - sum(ms)) / sum(ms) <
+                  (T === Float64 ? 1e-12 : convert(T, 5e-4))
+            # (m, T, mu, R) * s with matched D, kappa
+            mus = s_np2 .* T[1.0, 1.2, 0.9, 1.1]
+            Rs = s_np2 .* T[1.0, 1.1, 1.2, 1.3]
+            mos2 = similar(ms)
+            Tos2 = similar(Ts)
+            D_m = s_np2 * s_np2 * s_np2 * convert(T, 0.3)
+            kap_m = s_np2 * s_np2 * convert(T, 0.4)
+            if isfinite(D_m) && D_m > zero(T) && isfinite(kap_m) && kap_m > zero(T)
+                r_np2 = dual_mass_heat_step!(
+                    mos2, Tos2, ms, Ts, L4, convert(T, 0.25);
+                    D = D_m, kappa = kap_m, mu = mus, R = Rs, workspace = ws_dm4)
+                @test r_np2.converged && all(isfinite, mos2) && all(isfinite, Tos2)
+                @test all(mos2 .> zero(T)) && all(Tos2 .> zero(T))
+                @test abs(dot(mus, mos2) - dot(mus, ms)) / dot(mus, ms) <
+                      (T === Float64 ? 1e-12 : convert(T, 5e-4))
+            end
+        end
+
+        # Empty (ArgumentError), 1-element (0 iters, exact preservation), and NaN/+-Inf guards
+        @test_throws r"^ArgumentError: dual_mass_heat_step!: .*non-empty" dual_mass_heat_step!(
+            zeros(T, 0), zeros(T, 0), zeros(T, 0), zeros(T, 0), zeros(T, 0, 0), one(T))
+        m1_in = T[1.3]
+        T1_in_dm = T[2.5]
+        m1_out = T[-1.0]
+        T1_out_dm = T[-1.0]
+        r_dm1 = dual_mass_heat_step!(
+            m1_out, T1_out_dm, m1_in, T1_in_dm, zeros(T, 1, 1), one(T))
+        @test r_dm1.converged && r_dm1.iterations == 0
+        @test m1_out == m1_in && T1_out_dm == T1_in_dm
+        for bad_v in (convert(T, NaN), convert(T, Inf), -convert(T, Inf))
+            L_bad = copy(L4)
+            L_bad[1, 1] = bad_v
+            m_bad = copy(m_dm_base)
+            m_bad[1] = bad_v
+            T_bad = copy(T_dm_base)
+            T_bad[1] = bad_v
+            @test_throws r"^ArgumentError: dual_mass_heat_step!: L" dual_mass_heat_step!(
+                similar(m4), similar(m4), m_dm_base, T_dm_base, L_bad, one(T))
+            @test_throws r"^ArgumentError: dual_mass_heat_step!: m_prev must be" dual_mass_heat_step!(
+                similar(m4), similar(m4), m_bad, T_dm_base, L4, one(T))
+            @test_throws r"^ArgumentError: dual_mass_heat_step!: T_prev must be" dual_mass_heat_step!(
+                similar(m4), similar(m4), m_dm_base, T_bad, L4, one(T))
+            @test_throws r"^ArgumentError: dual_mass_heat_step!: dt must be" dual_mass_heat_step!(
+                similar(m4), similar(m4), m_dm_base, T_dm_base, L4, bad_v)
+        end
     end
 end
 
