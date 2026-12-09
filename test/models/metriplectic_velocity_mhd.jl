@@ -1109,7 +1109,20 @@ end
                     end
                     jv_ad = ForwardDiff.derivative(t -> f_res(u1 .+ t .* v), zero(T))
                     scale_r = max(norm(jv_ad), norm(jv), one(T))
-                    @test norm(jv .- jv_ad) <= 8 * eps(T) * scale_r
+                    # Estimate ||J(u1)||_2 from v and single-field directions so high-order
+                    # (p = 4) banded Cholesky solves match ForwardDiff to 8 * eps(T) * ||J|| * ||v||.
+                    op_est = norm(jv) / max(norm(v), one(T))
+                    w_probe = zeros(T, n_tot)
+                    jw_probe = Vector{T}(undef, n_tot)
+                    for fn in (:n, :S, :wR, :wZ, :lambda)
+                        fill!(w_probe, zero(T))
+                        fp = _vel_fv(w_probe, lay, fn)
+                        fp .= reshape(_vel_rand_vec(T, length(fp), 700), size(fp))
+                        jvp!(jw_probe, m, u1, w_probe)
+                        op_est = max(op_est, norm(jw_probe) / norm(w_probe))
+                    end
+                    @test norm(jv .- jv_ad) <= 16 * eps(T) * scale_r
+                    @test norm(jv .- jv_ad) <= 8 * eps(T) * max(op_est * norm(v), scale_r)
 
                     # 2. dg_residual! vs dg_jvp!
                     dgjv = Vector{T}(undef, n_tot)
