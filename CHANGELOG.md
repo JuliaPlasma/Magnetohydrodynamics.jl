@@ -33,6 +33,31 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### New Features
 
+- **Canonical thermal-displacement and augmented Lin-label metriplectic Clebsch models,
+  dissipative lift, exact gauge re-initialization, and Clebsch preconditioning
+  (`MetriplecticMHDClebsch`, `MetriplecticMHDAugmentedClebsch`, `reinitialize_labels!`, and
+  `MetriplecticMHDPreconditioner`).** Added `MetriplecticMHDClebsch` implementing the minimal
+  two-pair thermal-displacement Clebsch formulation $(m, \tilde{s}, \alpha, \lambda, \Phi)$
+  with Noether-momentum entropy conservation ($\lambda \mapsto \lambda + c$), exact ideal
+  energy/mass/entropy conservation under `DiscreteGradient()`, and symplectic
+  `ImplicitMidpoint` / `GaussLegendreRK` integration. Added `MetriplecticMHDAugmentedClebsch`
+  implementing the eight-dynamical-field augmented Lin-label Clebsch representation
+  $(m, \tilde{s}, a, b, \alpha, \lambda, \pi_a, \pi_b, \Phi)$ initialized with
+  $(a, b) = (\ln R, Z)$ ($\{a, b\} \equiv 1$), weak momentum map
+  $\varpi = \{m, \alpha\} + \{\tilde{s}, \lambda\} + \{a, \pi_a\} + \{b, \pi_b\}$,
+  polynomial singularity-free dissipative lift
+  $(\vec{w}_F, \widehat{F}_m, \widehat{F}_{\tilde{s}})$, and gauge-compensated dissipative force
+  $\vec{G}_{\mathrm{diss}} = R^2\vec{f}_{\mathrm{visc}} - \dot{m}_{\mathrm{diss}}\nabla\alpha
+  - \dot{\tilde{s}}_{\mathrm{diss}}\nabla\lambda$
+  supporting `JorekViscosity`, `NewtonianViscosity` ($p \ge 2$), `OnsagerDiffusion`
+  (Type A and Type B), and `CompositeDissipation`, preserving $D_t a = D_t b = 0$,
+  anti-symplectic $\mathcal{T}$-parity with
+  $J_{\mathrm{aug}}\circ\mathcal{T} = \mathcal{T}\circ J_{\mathrm{aug}}$,
+  and $J_{\mathrm{aug}}$-projected $O(h^{p+1})$ convergence to `MetriplecticMHDPotential`.
+  Added `reinitialize_labels!(u, model; axis = :Z | :R)` to reset $(a, b) \leftarrow (\ln R, Z)$
+  and reconstruct $(\pi_a, \pi_b)$ from $\varpi_{\mathrm{res}}$, and extended
+  `MetriplecticMHDPreconditioner` and `blob_metriplectic_mhd` to both Clebsch models with
+  zero-allocation hot paths and exact analytic `jvp!`/`dg_jvp!` in `Float64` and `Float32`.
 - **Local physical metriplectic dissipation brackets and viscous Schur preconditioning
   (`JorekViscosity`, `NewtonianViscosity`, `OnsagerDiffusion`, and `MetriplecticMHDPreconditioner`).**
   Added `JorekViscosity(eta; order = 1)` implementing the metriplectic completion of JOREK
