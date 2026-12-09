@@ -604,3 +604,49 @@
   `Float32`.
 - **kind:** found late
 - **found:** 2026-12-08 (`MetriplecticStrangSplitting` hyperviscosity clause)
+
+### K56 · `dual_mass_heat_step!` with strong `:fickian` Soret cross-coupling (`D = 1`) fails to converge on extreme temperature-contrast profiles without `D`-homotopy globalization
+
+- **location:** `src/integrators/positivity_solvers.jl:1461-1503`
+- **evidence:** On the 4-cell chain Laplacian with `m_prev = ones(T, 4)`, `D = 1`, `kappa = 1`,
+  `dt = 1`, and `cross_coupling = :fickian`, `dual_mass_heat_step!` returns `MAXITERS (200)` on
+  `Float32[1.0f-35, 1.0f30, 1.0f30, 1.0f0]`, `Float64[1e-100, 1e200, 1e200, 1.0]`, and
+  `Float32[nextfloat(0.0f0), floatmax(Float32)/4, floatmax(Float32)/4, 1.0f0]`, and
+  `LINESEARCH_FAILED (21)` on `Float64[nextfloat(0.0), floatmax(Float64)/4, floatmax(Float64)/4, 1.0]`,
+  whereas `D = 0` and small `D` (`1e-6` in `Float64`, `1.0f-5` in `Float32`) converge in both
+  precisions. 512-bit `BigFloat` continuation in `D` from `0` to `1` shows that finite
+  positive roots exist (`Float32` wide: `log10(m) = [0.05, -0.04, -0.04, 0.02]`,
+  `log10(T) = [29.50, -23.14, -20.28, 30.19]`, `dS = 3.36`; `Float64` wide:
+  `log10(m) = [0.01, -0.01, -0.01, 0.01]`, `log10(T) = [199.43, -58.53, -50.64, 200.23]`,
+  `dS = 0.80`; `Float32` `T_sub_fmax`: `log10(m) = [0.04, -0.04, -0.03, 0.02]`,
+  `log10(T) = [37.34, -28.65, -25.13, 38.14]`, `dS = 3.41`), with the hot interior cells
+  cooling by 50–258 decades under Soret transport; damped Newton from the `D = 0`
+  backward-Euler heat predictor lacks `D`-homotopy globalization to reach that basin.
+- **kind:** found late
+- **found:** 2026-12-09 (`dual_mass_heat_step!` wide-range Soret cross-coupling clause)
+
+### K57 · `dual_mass_heat_step!` fails with `LINESEARCH_FAILED` in the ultra-stiff `:fickian` regime `alpha_D >> alpha_kappa >> 1`
+
+- **location:** `src/integrators/positivity_solvers.jl:1436-1448, 1535-1542`
+- **evidence:** On the 4-cell chain Laplacian with `m_prev = T[1, 2, 1.5, 0.8]`,
+  `T_prev = T[1, 4, 2, 1.5]`, `mu = R = fill(convert(T, 3.7e-8), 4)`, `D = 0.4`, `kappa = 0.2`,
+  and `dt = 0.3`, dimensionless transport scales satisfy `alpha_D ~ 1e22 >> alpha_kappa ~ 1e7 >> 1`.
+  `dual_mass_heat_step!` terminates with `LINESEARCH_FAILED` in both precisions (`Float64`:
+  `iterations = 7`, `residual_norm = 8.83e-13`; `Float32`: `iterations = 13`,
+  `residual_norm = 2.25e-4`), because the `replace_last_m`/`replace_last_u` scaling does not
+  equilibrate the `1e15` stiffness gap between the mass-diffusion and heat-conduction blocks.
+- **kind:** found late
+- **found:** 2026-12-09 (`dual_mass_heat_step!` non-power-of-two `mu`/`R` scaling clause)
+
+### K58 · `logmean_heat_step!` returns `SINGULAR` in ultra-stiff regimes because it lacks conservation-row replacement
+
+- **location:** `src/integrators/positivity_solvers.jl:515-535`
+- **evidence:** On the 4-cell chain Laplacian with `T_prev = T[1, 4, 2, 1.5]` and
+  `m = ones(T, 4)`, `logmean_heat_step!` returns `SINGULAR` at iteration 1 in both `Float64`
+  and `Float32` when `dt = 1e20` (`Float64`) / `1.0f8` (`Float32`), when `L` is scaled by
+  `floatmax(T) / 4`, or when `m = fill(nextfloat(zero(T)), 4)` at `dt = 1`. In these regimes
+  `c_hat_i < eps(T) * alpha_L`, so the diagonal storage term `c[j]` vanishes in floating-point
+  addition against the singular Laplacian `alpha_L * L_hat * dTbar_dT` and LU encounters a zero
+  pivot because `logmean_heat_step!` does not apply a `replace_last` energy-conservation row.
+- **kind:** found late
+- **found:** 2026-12-09 (`logmean_heat_step!` ultra-stiff limit clause)

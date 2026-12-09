@@ -185,6 +185,21 @@ function _pos_validate_laplacian(
     return L_max
 end
 
+# Choose an exact power-of-two scaling exponent k so ldexp(x, -k) stays finite and
+# strictly positive across [2^e_min, 2^e_max] without pushing x_max past floatmax(T)
+# when x_min is subnormal.
+@inline function _pos_scale_exp(
+        e_min::Int, e_max::Int, ::Type{T}
+) where {T <: AbstractFloat}
+    emax_fp = exponent(floatmax(T))
+    esub_fp = exponent(nextfloat(zero(T)))
+    half_exp = emax_fp ÷ 2
+    k_raw = (e_max - e_min <= half_exp) ? e_max : ((e_min + e_max) ÷ 2)
+    k_hi = e_min - esub_fp
+    k_lo = min(e_max - emax_fp + 2, k_hi)
+    return clamp(k_raw, k_lo, k_hi)
+end
+
 # ---------------------------------------------------------------------------
 # 1. LogMeanHeatWorkspace and logmean_heat_step!
 # ---------------------------------------------------------------------------
@@ -407,7 +422,7 @@ function logmean_heat_step!(
     # and ensures scale-invariant Newton convergence across extreme T, m, and kappa ranges.
     e_min = exponent(T_min)
     e_max = exponent(T_max)
-    k_T = (e_max - e_min <= (exponent(floatmax(T)) ÷ 2)) ? e_max : ((e_min + e_max) ÷ 2)
+    k_T = _pos_scale_exp(e_min, e_max, T)
     @inbounds for i in 1:n
         Tpi = ldexp(T_prev[i], -k_T)
         if !(isfinite(Tpi) && Tpi > zero(T))
@@ -418,7 +433,12 @@ function logmean_heat_step!(
                 residual_norm = convert(T, NaN)
             )
         end
-        xi[i] = log(Tpi)
+        xi_i = log(Tpi)
+        Ti_rt = exp(xi_i)
+        if !(isfinite(Ti_rt) && isfinite(ldexp(Ti_rt, k_T)))
+            xi_i = prevfloat(xi_i)
+        end
+        xi[i] = xi_i
     end
 
     k_L = exponent(L_max)
@@ -666,9 +686,6 @@ struct DualMassHeatWorkspace{T <: AbstractFloat}
     a::Vector{T}
     da_dxi::Vector{T}
     da_dth::Vector{T}
-    b::Vector{T}
-    db_dxi::Vector{T}
-    db_dth::Vector{T}
     div_Jm::Vector{T}
     div_Jq::Vector{T}
     res::Vector{T}
@@ -708,9 +725,6 @@ struct DualMassHeatWorkspace{T <: AbstractFloat}
             Vector{T}(undef, ni),
             Vector{T}(undef, ni),
             Vector{T}(undef, ni),
-            Vector{T}(undef, ni),
-            Vector{T}(undef, ni),
-            Vector{T}(undef, ni),
             Vector{T}(undef, n2),
             Vector{T}(undef, n2),
             Vector{T}(undef, n2),
@@ -728,6 +742,28 @@ end
 
 Base.eltype(::DualMassHeatWorkspace{T}) where {T} = T
 Base.eltype(::Type{<:DualMassHeatWorkspace{T}}) where {T} = T
+
+# Map scaled primal (mi_h, Ti_h, ri_h) -> (xim, th, si) with +1 ULP floatmax round-trip guard
+@inline function _dual_init_y_cell(
+        mi_h::T, Ti_h::T, ri_h::T, k_m::Int, k_T::Int,
+        gamma_T::T, inv_gm1::T, g_ratio::T
+) where {T <: AbstractFloat}
+    two = convert(T, 2)
+    th = log(Ti_h)
+    Ti_rt = exp(th)
+    if !(isfinite(Ti_rt) && isfinite(ldexp(Ti_rt, k_T)))
+        th = prevfloat(th)
+    end
+    log_r2 = two * log(ri_h)
+    si = th * inv_gm1 - log(mi_h) + log_r2
+    xim = si - g_ratio
+    for _ in 1:4
+        mi_rt = exp((th - gamma_T) * inv_gm1 + log_r2 - xim)
+        isfinite(mi_rt) && isfinite(ldexp(mi_rt, k_m)) && break
+        xim = nextfloat(xim)
+    end
+    return xim, th, si
+end
 
 # Map primal (m, T) -> unconstrained dual entropy variables y = (xi_m, ln(T))
 function _dual_primal_to_vars!(
@@ -812,6 +848,9 @@ function _dual_mh_eval!(
 
     min_m = convert(T, Inf)
     min_T = convert(T, Inf)
+    ln2 = log(two)
+    e_dg_thr = (exponent(floatmax(T)) * 5) ÷ 8
+    k_dg_band = (exponent(floatmax(T)) * 3) ÷ 4
 
     @inbounds for i in 1:n
         xim = y[i]
@@ -844,6 +883,7 @@ function _dual_mh_eval!(
         isfinite(sti) || return convert(T, NaN), zero(T), zero(T)
 
         mp_i = ldexp(m_prev[i], -k_m)
+        Tp_i = ldexp(T_prev[i], -k_T)
         n0_i = (mp_i / ri) / ri
         ni = (mi / ri) / ri
 
@@ -851,6 +891,16 @@ function _dual_mh_eval!(
         T_cur[i] = Ti
         st_cur[i] = sti
         n_cur[i] = ni
+
+        # Cell-local specific-entropy shift by -k_ci * ln(2) / (gamma - 1) keeps shifted
+        # temperatures away from overflow/underflow inside _dg_internal_energy_* without
+        # altering ordinary-range cells (k_ci == 0) or forming overflowing hm = -a * Tb.
+        e_T_ref = exponent(Ti > Tp_i ? Ti : Tp_i)
+        k_ci = e_T_ref > e_dg_thr ? k_dg_band : (e_T_ref < -e_dg_thr ? -k_dg_band : 0)
+        c_s = iszero(k_ci) ? zero(T) : (convert(T, k_ci) * ln2) * inv_gm1
+        stp_s = iszero(k_ci) ? st_prev[i] : (st_prev[i] - c_s * mp_i)
+        si_s = iszero(k_ci) ? si : (si - c_s)
+        sti_s = iszero(k_ci) ? sti : (mi * si_s)
 
         if need_jac
             nb_i, _, dnb_dni = _logmean_with_partials_unchecked(n0_i, ni)
@@ -860,29 +910,35 @@ function _dual_mh_eval!(
 
             dm_dxi = -mi
             dm_dth = mi * inv_gm1
-            dst_dxi = mi * (one(T) - si)
-            dst_dth = sti * inv_gm1
+            dst_dxi = mi * (one(T) - si_s)
+            dst_dth = sti_s * inv_gm1
 
-            hmi, Tbi, dhm_dxi, dTb_xi = _dg_internal_energy_jvp_unchecked(
-                mp_i, st_prev[i], mi, sti, dm_dxi, dst_dxi, V_buf[i], gamma)
-            _, _, dhm_dth, dTb_th = _dg_internal_energy_jvp_unchecked(
-                mp_i, st_prev[i], mi, sti, dm_dth, dst_dth, V_buf[i], gamma)
-            if !(isfinite(hmi) && isfinite(Tbi) && Tbi > zero(T) &&
-                 isfinite(dhm_dxi) && isfinite(dhm_dth) && isfinite(dTb_xi) &&
-                 isfinite(dTb_th))
+            hm_s, Tb_s, dhm_dxi_s, dTb_xi_s = _dg_internal_energy_jvp_unchecked(
+                mp_i, stp_s, mi, sti_s, dm_dxi, dst_dxi, V_buf[i], gamma)
+            _, _, dhm_dth_s, dTb_th_s = _dg_internal_energy_jvp_unchecked(
+                mp_i, stp_s, mi, sti_s, dm_dth, dst_dth, V_buf[i], gamma)
+            if !(isfinite(hm_s) && isfinite(Tb_s) && Tb_s > zero(T) &&
+                 isfinite(dhm_dxi_s) && isfinite(dhm_dth_s) && isfinite(dTb_xi_s) &&
+                 isfinite(dTb_th_s))
                 return convert(T, NaN), zero(T), zero(T)
             end
-            hm[i] = hmi
+            Tbi = iszero(k_ci) ? Tb_s : ldexp(Tb_s, k_ci)
+            if !(isfinite(Tbi) && Tbi > zero(T))
+                return convert(T, NaN), zero(T), zero(T)
+            end
+            hm[i] = hm_s
             Tb[i] = Tbi
-            dTb_xi_rel = dTb_xi / Tbi
-            dTb_th_rel = dTb_th / Tbi
+            dTb_xi_rel = dTb_xi_s / Tb_s
+            dTb_th_rel = dTb_th_s / Tb_s
             dTb_dxi[i] = dTb_xi_rel
             dTb_dth[i] = dTb_th_rel
 
-            ai = -hmi / Tbi
-            da_xi = (-dhm_dxi / Tbi) - ai * dTb_xi_rel
-            da_th = (-dhm_dth / Tbi) - ai * dTb_th_rel
-            if !(isfinite(ai) && isfinite(da_xi) && isfinite(da_th))
+            ai_s = -hm_s / Tb_s
+            ai = ai_s + c_s
+            da_xi = (-dhm_dxi_s / Tb_s) - ai_s * dTb_xi_rel
+            da_th = (-dhm_dth_s / Tb_s) - ai_s * dTb_th_rel
+            if !(isfinite(ai) && isfinite(da_xi) && isfinite(da_th) &&
+                 isfinite(dTb_xi_rel) && isfinite(dTb_th_rel))
                 return convert(T, NaN), zero(T), zero(T)
             end
             a[i] = ai
@@ -890,14 +946,18 @@ function _dual_mh_eval!(
             da_dth[i] = da_th
         else
             n_bar[i] = _logmean_unchecked(n0_i, ni)
-            hmi, Tbi = _dg_internal_energy_unchecked(
-                mp_i, st_prev[i], mi, sti, V_buf[i], gamma)
-            if !(isfinite(hmi) && isfinite(Tbi) && Tbi > zero(T))
+            hm_s, Tb_s = _dg_internal_energy_unchecked(
+                mp_i, stp_s, mi, sti_s, V_buf[i], gamma)
+            if !(isfinite(hm_s) && isfinite(Tb_s) && Tb_s > zero(T))
                 return convert(T, NaN), zero(T), zero(T)
             end
-            hm[i] = hmi
+            Tbi = iszero(k_ci) ? Tb_s : ldexp(Tb_s, k_ci)
+            if !(isfinite(Tbi) && Tbi > zero(T))
+                return convert(T, NaN), zero(T), zero(T)
+            end
+            hm[i] = hm_s
             Tb[i] = Tbi
-            ai = -hmi / Tbi
+            ai = (-hm_s / Tb_s) + c_s
             if !isfinite(ai)
                 return convert(T, NaN), zero(T), zero(T)
             end
@@ -913,6 +973,8 @@ function _dual_mh_eval!(
 
     # Cancel T_e^2 * Xq = Tb_i - Tb_j and T_e * Xq = sqrt(Tb_i/Tb_j) - sqrt(Tb_j/Tb_i) algebraically
     # so wide-range temperatures never square T_e > sqrt(floatmax(T)) or invert subnormal Tb.
+    # Use division by power-of-two scale_u/scale_m rather than multiplying by inv(scale_u)
+    # so even scale_u = 2^1023 (whose reciprocal is subnormal) stays exact and overflow-free.
     @inbounds for i in 1:(n - 1), j in (i + 1):n
 
         w_e = -ldexp(L[i, j], -k_L)
@@ -922,8 +984,10 @@ function _dual_mh_eval!(
         nb_j = n_bar[j]
         Tb_i = Tb[i]
         Tb_j = Tb[j]
+        Tb_i_su = Tb_i / scale_u
+        Tb_j_su = Tb_j / scale_u
         Xm = a[j] - a[i]
-        dT_ij = Tb_i - Tb_j
+        dT_ij_su = Tb_i_su - Tb_j_su
 
         if fickian
             sq_i = sqrt(Tb_i)
@@ -931,17 +995,14 @@ function _dual_mh_eval!(
             T_e = sq_i * sq_j
             r_ij = sq_i / sq_j
             inv_rij = inv(r_ij)
-            if !(isfinite(r_ij) && r_ij > zero(T) && isfinite(inv_rij))
-                r_ij = exp(half * (log(Tb_i) - log(Tb_j)))
-                inv_rij = inv(r_ij)
-            end
             if !(isfinite(T_e) && isfinite(r_ij) && isfinite(inv_rij))
                 return convert(T, NaN), zero(T), zero(T)
             end
+            T_e_su = T_e / scale_u
             Te_Xq = r_ij - inv_rij
             s_ij = r_ij + inv_rij
         else
-            T_e = zero(T)
+            T_e_su = zero(T)
             Te_Xq = zero(T)
             s_ij = zero(T)
         end
@@ -953,25 +1014,26 @@ function _dual_mh_eval!(
             Lmm = wD * n_e
             if fickian
                 c_mq = Lmm * inv_gm1
-                Lmq = c_mq * T_e
+                Lmq_su = c_mq * T_e_su
                 L_eff = wK + c_mq * inv_gm1
-                Jm = Lmm * Xm + c_mq * Te_Xq
-                Jq = Lmq * Xm + L_eff * dT_ij
+                Jm_sm = (Lmm * Xm + c_mq * Te_Xq) / scale_m
+                Jq_su = Lmq_su * Xm + L_eff * dT_ij_su
             else
                 c_mq = zero(T)
-                Lmq = zero(T)
+                Lmq_su = zero(T)
                 L_eff = wK
-                Jm = Lmm * Xm
-                Jq = L_eff * dT_ij
+                Jm_sm = (Lmm * Xm) / scale_m
+                Jq_su = L_eff * dT_ij_su
             end
-            (isfinite(Jm) && isfinite(Jq)) || return convert(T, NaN), zero(T), zero(T)
+            (isfinite(Jm_sm) && isfinite(Jq_su)) || return convert(T, NaN), zero(T), zero(T)
 
-            div_Jm[i] -= Jm
-            div_Jm[j] += Jm
-            div_Jq[i] -= Jq
-            div_Jq[j] += Jq
+            div_Jm[i] -= Jm_sm
+            div_Jm[j] += Jm_sm
+            div_Jq[i] -= Jq_su
+            div_Jq[j] += Jq_su
 
-            # Exact derivatives of (Jm, Jq) wrt (xi_i, th_i, xi_j, th_j) without forming T_e^2 or 1/Tb
+            # Exact derivatives of (Jm / scale_m, Jq / scale_u) wrt (xi_i, th_i, xi_j, th_j)
+            # without forming T_e^2, 1/Tb, or unscaled Tb * dTb_rel near floatmax(T).
             for mode in 1:4
                 if mode == 1
                     col = i
@@ -996,25 +1058,27 @@ function _dual_mh_eval!(
                 end
 
                 dLmm = wD * dne
-                d_dT = mode <= 2 ? (Tb_i * dTb_rel) : -(Tb_j * dTb_rel)
+                d_dT_su = mode <= 2 ? (Tb_i_su * dTb_rel) : -(Tb_j_su * dTb_rel)
                 if fickian
                     dc_mq = dLmm * inv_gm1
-                    dTe = half * T_e * dTb_rel
+                    dTe_su = half * T_e_su * dTb_rel
                     dTe_Xq = (mode <= 2 ? half : -half) * s_ij * dTb_rel
-                    dJm = dLmm * Xm + Lmm * dXm + dc_mq * Te_Xq + c_mq * dTe_Xq
-                    dLmq = dc_mq * T_e + c_mq * dTe
+                    dJm_sm = (dLmm * Xm + Lmm * dXm + dc_mq * Te_Xq + c_mq * dTe_Xq) /
+                             scale_m
+                    dLmq_su = dc_mq * T_e_su + c_mq * dTe_su
                     dL_eff = dc_mq * inv_gm1
-                    dJq = dLmq * Xm + Lmq * dXm + dL_eff * dT_ij + L_eff * d_dT
+                    dJq_su = dLmq_su * Xm + Lmq_su * dXm + dL_eff * dT_ij_su +
+                             L_eff * d_dT_su
                 else
-                    dJm = dLmm * Xm + Lmm * dXm
-                    dJq = L_eff * d_dT
+                    dJm_sm = (dLmm * Xm + Lmm * dXm) / scale_m
+                    dJq_su = L_eff * d_dT_su
                 end
 
                 # F_m[i] has -(-Jm) = +Jm; F_m[j] has -(+Jm) = -Jm; same for F_u with Jq
-                J[i, col] += dJm
-                J[j, col] -= dJm
-                J[n + i, col] += dJq
-                J[n + j, col] -= dJq
+                J[i, col] += dJm_sm
+                J[j, col] -= dJm_sm
+                J[n + i, col] += dJq_su
+                J[n + j, col] -= dJq_su
             end
         else
             n_e = _logmean_unchecked(nb_i, nb_j)
@@ -1023,17 +1087,17 @@ function _dual_mh_eval!(
             if fickian
                 c_mq = Lmm * inv_gm1
                 L_eff = wK + c_mq * inv_gm1
-                Jm = Lmm * Xm + c_mq * Te_Xq
-                Jq = (c_mq * T_e) * Xm + L_eff * dT_ij
+                Jm_sm = (Lmm * Xm + c_mq * Te_Xq) / scale_m
+                Jq_su = (c_mq * T_e_su) * Xm + L_eff * dT_ij_su
             else
-                Jm = Lmm * Xm
-                Jq = wK * dT_ij
+                Jm_sm = (Lmm * Xm) / scale_m
+                Jq_su = wK * dT_ij_su
             end
-            (isfinite(Jm) && isfinite(Jq)) || return convert(T, NaN), zero(T), zero(T)
-            div_Jm[i] -= Jm
-            div_Jm[j] += Jm
-            div_Jq[i] -= Jq
-            div_Jq[j] += Jq
+            (isfinite(Jm_sm) && isfinite(Jq_su)) || return convert(T, NaN), zero(T), zero(T)
+            div_Jm[i] -= Jm_sm
+            div_Jm[j] += Jm_sm
+            div_Jq[i] -= Jq_su
+            div_Jq[j] += Jq_su
         end
     end
 
@@ -1043,29 +1107,20 @@ function _dual_mh_eval!(
         Ti = T_cur[i]
         mp_i = ldexp(m_prev[i], -k_m)
         Tp_i = ldexp(T_prev[i], -k_T)
-        ui = (mi * Ti) * inv_gm1
-        up_i = (mp_i * Tp_i) * inv_gm1
-        Fm = (mui * (mi - mp_i) - div_Jm[i]) / scale_m
-        Fu = (mui * (ui - up_i) - div_Jq[i]) / scale_u
+        ui_su = (mi * (Ti / scale_u)) * inv_gm1
+        up_su = (mp_i * (Tp_i / scale_u)) * inv_gm1
+        Fm = (mui * (mi - mp_i)) / scale_m - div_Jm[i]
+        Fu = mui * (ui_su - up_su) - div_Jq[i]
         (isfinite(Fm) && isfinite(Fu)) || return convert(T, NaN), zero(T), zero(T)
         F[i] = Fm
         F[n + i] = Fu
 
         if need_jac
-            J[i, i] += mui * (-mi)
-            J[i, n + i] += mui * (mi * inv_gm1)
-            J[n + i, i] += mui * (-ui)
-            J[n + i, n + i] += mui * (g_ratio * ui)
-        end
-    end
-
-    if need_jac && (scale_m != one(T) || scale_u != one(T))
-        n2 = 2 * n
-        @inbounds for col in 1:n2
-            for i in 1:n
-                J[i, col] /= scale_m
-                J[n + i, col] /= scale_u
-            end
+            mi_sm = mi / scale_m
+            J[i, i] += mui * (-mi_sm)
+            J[i, n + i] += mui * (mi_sm * inv_gm1)
+            J[n + i, i] += mui * (-ui_su)
+            J[n + i, n + i] += mui * (g_ratio * ui_su)
         end
     end
 
@@ -1301,16 +1356,15 @@ function dual_mass_heat_step!(
 
     # Exact power-of-two unit normalization (m, T, R, mu, L) keeps dimensionless variables O(1)
     # and eliminates the arbitrary entropy constant shift from coordinate-increment corners.
-    half_exp = exponent(floatmax(T)) ÷ 2
     em_min = exponent(m_min)
     em_max = exponent(m_max)
-    k_m = (em_max - em_min <= half_exp) ? em_max : ((em_min + em_max) ÷ 2)
+    k_m = _pos_scale_exp(em_min, em_max, T)
     eT_min = exponent(T_min)
     eT_max = exponent(T_max)
-    k_T = (eT_max - eT_min <= half_exp) ? eT_max : ((eT_min + eT_max) ÷ 2)
+    k_T = _pos_scale_exp(eT_min, eT_max, T)
     eR_min = exponent(R_min)
     eR_max = exponent(R_max)
-    k_R = (eR_max - eR_min <= half_exp) ? eR_max : ((eR_min + eR_max) ÷ 2)
+    k_R = _pos_scale_exp(eR_min, eR_max, T)
     k_mu = exponent(mu_max)
     k_L = exponent(L_max)
 
@@ -1350,10 +1404,10 @@ function dual_mass_heat_step!(
             throw(ArgumentError("$fn: geometric potential V_i overflows or underflows $T"))
         end
         V_buf[i] = vi
-        th = log(Ti_h)
-        si = th * inv_gm1 - log(mi_h) + two * log(ri_h)
+        xim, th, si = _dual_init_y_cell(
+            mi_h, Ti_h, ri_h, k_m, k_T, gamma_T, inv_gm1, g_ratio)
         st_prev[i] = mi_h * si
-        y[i] = si - g_ratio
+        y[i] = xim
         y[n + i] = th
 
         if mui_h > mu_hat_max
@@ -1438,9 +1492,9 @@ function dual_mass_heat_step!(
                     @inbounds for i in 1:n
                         mi_h = ldexp(m_prev[i], -k_m)
                         ri_h = R_buf[i]
-                        th = log(ws.T_cur[i])
-                        si = th * inv_gm1 - log(mi_h) + two * log(ri_h)
-                        y[i] = si - g_ratio
+                        xim, th, _ = _dual_init_y_cell(
+                            mi_h, ws.T_cur[i], ri_h, k_m, k_T, gamma_T, inv_gm1, g_ratio)
+                        y[i] = xim
                         y[n + i] = th
                     end
                 end

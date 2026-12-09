@@ -263,8 +263,8 @@ function _viscous_rayleigh_ritz_project!(
     _viscous_normalize_scaled!(q2, q2, n_perp)
     _viscous_apply_lhs!(w2, model, q2, dt)
     half = inv(convert(T, 2))
-    a12 = half * (convert(T, LinearAlgebra.dot(q1, w2)) +
-           convert(T, LinearAlgebra.dot(q2, w1)))
+    a12 = half * convert(T, LinearAlgebra.dot(q1, w2)) +
+          half * convert(T, LinearAlgebra.dot(q2, w1))
     a22 = convert(T, LinearAlgebra.dot(q2, w2))
     b2 = convert(T, LinearAlgebra.dot(q2, b_rhs))
 
@@ -350,6 +350,7 @@ function _viscous_eval_heat_res!(
     W_w = fs_f.W_weighted
     q_Tbar_s = w.q_buf3
 
+    min_log_T = convert(T, Inf)
     max_log_T = convert(T, -Inf)
     @inbounds for idx in eachindex(dst_q, m_s, log_T0_q)
         th = gm1 * (dst_q[idx] / m_s[idx])
@@ -366,9 +367,16 @@ function _viscous_eval_heat_res!(
         if mT > max_log_T
             max_log_T = mT
         end
+        if mT < min_log_T
+            min_log_T = mT
+        end
     end
 
-    k_bar = clamp(round(Int, max_log_T / ln2), exponent(floatmin(T)), exponent(floatmax(T)))
+    emax_fp = exponent(floatmax(T))
+    esub_fp = exponent(nextfloat(zero(T)))
+    e_hi = clamp(round(Int, max_log_T / ln2), esub_fp, emax_fp)
+    e_lo = clamp(round(Int, min_log_T / ln2), esub_fp, emax_fp)
+    k_bar = _pos_scale_exp(e_lo, e_hi, T)
     k_bar_ln2 = convert(T, k_bar) * ln2
 
     @inbounds for idx in eachindex(q_Tbar_s, q_dTbar_s_out, m_s, log_T0_q, T0_q, dst_q, W_w)
@@ -428,7 +436,16 @@ function _viscous_eval_heat_res!(
         end
         dxi = dx_hat[idx]
         di = d_s_out[idx]
-        if !(isfinite(dxi) && dxi > zero(T) && isfinite(di) && di > zero(T))
+        if !(isfinite(dxi) && isfinite(di) && di > zero(T))
+            return false, k_bar, convert(T, Inf), convert(T, Inf), false
+        end
+        if dxi <= zero(T)
+            dx_phys_need = ldexp(ldexp(qi, -k_q) / di, k_q - k_bar)
+            if iszero(dxi) && iszero(dx_phys_need)
+                rlog_out[idx] = zero(T)
+                glin_out[idx] = zero(T)
+                continue
+            end
             return false, k_bar, convert(T, Inf), convert(T, Inf), false
         end
         wi = ldexp(qi, -k_q) / q_norm_s
@@ -552,22 +569,31 @@ function _viscous_solve_heating!(
     W_w = fs_f.W_weighted
 
     # Scale m_q by 2^(-k_m) into w.m2_q and T0_q by 2^(-k_T0), caching log(T0_q) in w.st_q
+    m_min = convert(T, Inf)
     m_max = zero(T)
+    T0_min = convert(T, Inf)
     T0_max = zero(T)
     @inbounds for idx in eachindex(m_q, T0_q)
         mv = m_q[idx]
         tv = T0_q[idx]
+        if mv < m_min
+            m_min = mv
+        end
         if mv > m_max
             m_max = mv
+        end
+        if tv < T0_min
+            T0_min = tv
         end
         if tv > T0_max
             T0_max = tv
         end
     end
-    (isfinite(m_max) && m_max > zero(T) && isfinite(T0_max) && T0_max > zero(T)) ||
+    (isfinite(m_min) && m_min > zero(T) && isfinite(m_max) && m_max > zero(T) &&
+     isfinite(T0_min) && T0_min > zero(T) && isfinite(T0_max) && T0_max > zero(T)) ||
         return GeometricSolvers.NONFINITE, 0
-    k_m = exponent(m_max)
-    k_T0 = exponent(T0_max)
+    k_m = _pos_scale_exp(exponent(m_min), exponent(m_max), T)
+    k_T0 = _pos_scale_exp(exponent(T0_min), exponent(T0_max), T)
     k_q = exponent(q_norm)
     q_norm_s = ldexp(q_norm, -k_q)
 
@@ -586,9 +612,10 @@ function _viscous_solve_heating!(
     end
 
     # Initial guess in scaled dx_hat = 2^(-k_m) * dx:
-    # For large heating (global theta0 > 4) with positive m_prev coefficients, initializing
-    # dx_hat = (theta0 / gm1) * 2^(-k_m) * m_prev makes theta_q = theta0 identically constant
-    # across quadrature points (matching global First Law at iteration 0 with zero d_s spread).
+    # For large heating (global theta0 > 4) with strictly positive quadrature density m_q > 0,
+    # initializing dx_hat proportional to positive m coefficients (clamping non-positive B-spline
+    # control coefficients to m_floor = 1e-2 * min_m_s and deflating support overshoots) keeps
+    # th_q <= theta0 at iteration 0.
     d0_s = w.load_T
     a0_s = w.tmp_f2
     LinearAlgebra.mul!(w.tmp_qR_f, q_T0, fs_f.Y0T)
@@ -596,7 +623,9 @@ function _viscous_solve_heating!(
     LinearAlgebra.mul!(w.tmp_qR_f, q_a0, fs_f.Y0T)
     LinearAlgebra.mul!(a0_s, fs_f.X0, w.tmp_qR_f)
 
-    all_m_pos = true
+    min_m_s = ldexp(m_min, -k_m)
+    m_floor = convert(T, 1e-2) * min_m_s
+    has_nonpos_m = false
     sum_q_s = zero(T)
     sum_md_s = zero(T)
     @inbounds for idx in eachindex(q_load, m_prev, d0_s)
@@ -605,16 +634,18 @@ function _viscous_solve_heating!(
             sum_q_s += ldexp(qi, -k_q)
             mi = m_prev[idx]
             if mi > zero(T)
-                sum_md_s += ldexp(mi, -k_m) * d0_s[idx]
+                mi_s = ldexp(mi, -k_m)
             else
-                all_m_pos = false
+                has_nonpos_m = true
+                mi_s = m_floor
             end
+            sum_md_s += mi_s * d0_s[idx]
         end
     end
 
     use_const_theta = false
     theta0 = zero(T)
-    if all_m_pos && sum_q_s > zero(T) && sum_md_s > zero(T)
+    if sum_q_s > zero(T) && sum_md_s > zero(T)
         l_ratio = log(gm1) + log(sum_q_s) - log(sum_md_s) +
                   convert(T, k_q - k_m - k_T0) * ln2
         if isfinite(l_ratio) && l_ratio > convert(T, 4)
@@ -626,7 +657,40 @@ function _viscous_solve_heating!(
     if use_const_theta
         fac_m = theta0 / gm1
         @inbounds for idx in eachindex(dx, q_load, m_prev)
-            dx[idx] = q_load[idx] > zero(T) ? (fac_m * ldexp(m_prev[idx], -k_m)) : zero(T)
+            if q_load[idx] > zero(T)
+                mi = m_prev[idx]
+                mi_s = mi > zero(T) ? ldexp(mi, -k_m) : m_floor
+                dx[idx] = fac_m * mi_s
+            else
+                dx[idx] = zero(T)
+            end
+        end
+        # When B-spline control coefficients have negative ringing while m_q > 0, replacing
+        # non-positive entries with m_floor > 0 locally overshoots dst_q / m_s above theta0 / gm1.
+        # Deflate each affected DOF by the maximum overshoot on its B-spline support so
+        # th_q <= theta0 everywhere at iteration 0 without creating an exponential corner spike.
+        if has_nonpos_m
+            LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, dx)
+            LinearAlgebra.mul!(w.dst_q, w.tmp_qR_f, fs_f.Y0)
+            X0 = fs_f.X0
+            Y0 = fs_f.Y0
+            nR_f, nZ_f = size(dx)
+            Q_R, Q_Z = size(w.dst_q)
+            @inbounds for j in 1:nZ_f, i in 1:nR_f
+
+                rmax = one(T)
+                for qZ in 1:Q_Z
+                    Y0[j, qZ] > zero(T) || continue
+                    for qR in 1:Q_R
+                        X0[i, qR] > zero(T) || continue
+                        r_q = (gm1 * (w.dst_q[qR, qZ] / m_s[qR, qZ])) / theta0
+                        if r_q > rmax
+                            rmax = r_q
+                        end
+                    end
+                end
+                dx[i, j] /= rmax
+            end
         end
     else
         e_init_ln2 = convert(T, k_m + k_T0) * ln2
@@ -721,20 +785,26 @@ function _viscous_solve_heating!(
     ftb_step = convert(T, 0.95)
     cap_margin = convert(T, 0.25)
     cg_k_lim = max(64, 4 * length(dx))
+    need_ir = (exponent(T0_max) - exponent(T0_min)) > (exponent(floatmax(T)) ÷ 2)
 
     for it in 1:200
         # Build Jacobi-preconditioned SPD operator A_tilde = D^{-1/2} (I + S M S) D^{-1/2}
         # with exact diagonal M_ii = sum_q B_i(x_q)^2 * q_dTbar_s[q] so diag(A_tilde) == 1
         # and cond(A_tilde) stays O(1) even when d_s spans >150 orders of magnitude.
+        d_min = convert(T, Inf)
         d_max = zero(T)
         @inbounds for idx in eachindex(d_s_cur)
             dv = d_s_cur[idx]
+            if dv > zero(T) && dv < d_min
+                d_min = dv
+            end
             if dv > d_max
                 d_max = dv
             end
         end
-        (isfinite(d_max) && d_max > zero(T)) || return GeometricSolvers.NONFINITE, it
-        k_d = exponent(d_max)
+        (isfinite(d_min) && d_min > zero(T) && isfinite(d_max) && d_max > zero(T)) ||
+            return GeometricSolvers.NONFINITE, it
+        k_d = _pos_scale_exp(exponent(d_min), exponent(d_max), T)
 
         # Compute exact diagonal M_ii = sum_{qR, qZ} X0[i, qR]^2 * (2^(-k_d) * q_dTbar[qR, qZ]) * Y0[j, qZ]^2
         # into v_tmp (zero allocations: reuse w.tmp_qR_f for intermediate reduction over qZ).
@@ -763,16 +833,27 @@ function _viscous_solve_heating!(
             v_tmp[i, j] = acc > zero(T) ? acc : zero(T)
         end
 
-        # Store preconditioned scaling V_i = S_i / h_i in s_scale and inv_h2 = 1 / h_i^2 in w.tmp_f2
+        # Store preconditioned scaling V_i = S_i / h_i in s_scale, inv_h2 = 1 / h_i^2 in w.tmp_f2,
+        # and unweighted Newton RHS rhs_fac in rlog_trial / glin_trial (free before backtracking).
         inv_h2 = w.tmp_f2
+        rhs_orig = rlog_trial
+        rhs_rem = glin_trial
+        del_acc = dx_trial
         @inbounds for idx in eachindex(
-            s_scale, inv_h2, r_cg, dx, d_s_cur, rlog_cur, glin_cur, q_load, v_tmp)
+            s_scale, inv_h2, rhs_orig, rhs_rem, del_acc, dx, d_s_cur, rlog_cur, glin_cur,
+            q_load, v_tmp)
+            del_acc[idx] = zero(T)
             qi = q_load[idx]
             dxi = dx[idx]
             di = d_s_cur[idx]
             if qi > zero(T) && dxi > zero(T) && di > zero(T)
                 di_s = ldexp(di, -k_d)
-                si = sqrt(dxi / di_s)
+                e_dx = exponent(dxi)
+                e_di = exponent(di_s)
+                e_diff = e_dx - e_di
+                k_half = fld(e_diff, 2)
+                rem_e = e_diff - 2 * k_half
+                si = ldexp(sqrt(ldexp(dxi, -e_dx + rem_e) / ldexp(di_s, -e_di)), k_half)
                 mii = v_tmp[idx]
                 sm = sqrt(mii)
                 t_diag = si * sm
@@ -793,105 +874,210 @@ function _viscous_solve_heating!(
                 else
                     rl
                 end
-                r_cg[idx] = (vi * di_s) * rhs_fac
+                rhs_orig[idx] = rhs_fac
+                rhs_rem[idx] = rhs_fac
             else
                 s_scale[idx] = zero(T)
                 inv_h2[idx] = one(T)
-                r_cg[idx] = zero(T)
+                rhs_orig[idx] = zero(T)
+                rhs_rem[idx] = zero(T)
             end
         end
 
-        fill!(x_hat, zero(T))
-        r_norm = convert(T, LinearAlgebra.norm(r_cg))
-        isfinite(r_norm) || return GeometricSolvers.NONFINITE, it
-        if r_norm > zero(T)
-            cg_tol = convert(T, 32) * eps(T) * r_norm
-            _viscous_normalize_scaled!(p_hat, r_cg, r_norm)
-            for _ in 1:cg_k_lim
-                @inbounds for idx in eachindex(v_tmp, s_scale, p_hat)
-                    v_tmp[idx] = s_scale[idx] * p_hat[idx]
-                end
-                LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, v_tmp)
+        # Run preconditioned SPD CG for (I + S M S) x_hat = r_cg, then recover Newton step del = S * x_hat.
+        # On wide-range T0 (> half the float exponent range) or after a pass-1 backtracking failure,
+        # need_ir is latched true to run up to 3 zero-allocation iterative-refinement CG passes on
+        # the unweighted log-residual rhs_rem = rhs_orig - (del / dx + M_s * del / d_s).
+        rhs_norm = convert(T, LinearAlgebra.norm(rhs_orig))
+        ir_tol = convert(T, 16) * sqrt(eps(T)) * rhs_norm
+        accepted = false
+        rn_lin_t = convert(T, Inf)
+        merit_log_t = convert(T, Inf)
+        use_lin_t = false
+        for ir_pass in 1:4
+            if ir_pass > 1
+                LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, del_acc)
                 LinearAlgebra.mul!(w.dm_q, w.tmp_qR_f, fs_f.Y0)
                 @inbounds for q in eachindex(w.dm_q, q_dTbar_cur)
                     w.dm_q[q] *= ldexp(q_dTbar_cur[q], -k_d)
                 end
                 LinearAlgebra.mul!(w.tmp_qR_f, w.dm_q, fs_f.Y0T)
-                LinearAlgebra.mul!(Ap_cg, fs_f.X0, w.tmp_qR_f)
-                @inbounds for idx in eachindex(Ap_cg, p_hat, s_scale, inv_h2)
-                    Ap_cg[idx] = inv_h2[idx] * p_hat[idx] + s_scale[idx] * Ap_cg[idx]
+                LinearAlgebra.mul!(d_s_trial, fs_f.X0, w.tmp_qR_f)
+                @inbounds for idx in eachindex(
+                    rhs_rem, rhs_orig, del_acc, dx, d_s_trial, d_s_cur, q_load)
+                    qi = q_load[idx]
+                    dxi = dx[idx]
+                    di = d_s_cur[idx]
+                    if qi > zero(T) && dxi > zero(T) && di > zero(T)
+                        di_s = ldexp(di, -k_d)
+                        rhs_rem[idx] = rhs_orig[idx] -
+                                       (del_acc[idx] / dxi + d_s_trial[idx] / di_s)
+                    else
+                        rhs_rem[idx] = zero(T)
+                    end
                 end
-                pAp = convert(T, LinearAlgebra.dot(p_hat, Ap_cg))
-                (isfinite(pAp) && pAp > zero(T)) || break
-                step_c = r_norm / pAp
-                isfinite(step_c) || break
-                @inbounds for idx in eachindex(x_hat, p_hat, r_cg, Ap_cg)
-                    x_hat[idx] += step_c * p_hat[idx]
-                    r_cg[idx] -= step_c * Ap_cg[idx]
-                end
-                r_new = convert(T, LinearAlgebra.norm(r_cg))
-                isfinite(r_new) || break
-                r_new <= cg_tol && break
-                gamma_cg = r_new / r_norm
-                kr = exponent(r_new)
-                sr = ldexp(r_new, -kr)
-                @inbounds for idx in eachindex(p_hat, r_cg)
-                    p_hat[idx] = ldexp(r_cg[idx], -kr) / sr + gamma_cg * p_hat[idx]
-                end
-                r_norm = r_new
+                rem_norm = convert(T, LinearAlgebra.norm(rhs_rem))
+                (isfinite(rem_norm) && rem_norm > ir_tol) || break
             end
-        end
 
-        # Recover Newton step delta = S * x_hat in place into x_hat with FTB and log_phys_max caps
-        lam = one(T)
-        @inbounds for idx in eachindex(x_hat, s_scale, dx, q_load)
-            del = s_scale[idx] * x_hat[idx]
-            isfinite(del) || return GeometricSolvers.NONFINITE, it
-            x_hat[idx] = del
-            dxi = dx[idx]
-            if q_load[idx] > zero(T) && del > zero(T) && dxi - lam * del <= ftb_keep * dxi
-                lam = min(lam, ftb_step * (dxi / del))
-            end
-        end
-
-        # Cap initial lam so dx_trial = dx - lam * x_hat stays inside log_phys_max
-        LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, x_hat)
-        LinearAlgebra.mul!(w.dm_q, w.tmp_qR_f, fs_f.Y0)
-        @inbounds for q in eachindex(w.dm_q, m_s, log_T0_q, th_q_cur)
-            del_q = w.dm_q[q]
-            if del_q < zero(T)
-                dth_q = gm1 * (-del_q / m_s[q])
-                headroom_q = (log_phys_max - cap_margin) - (log_T0_q[q] + th_q_cur[q])
-                if dth_q > zero(T) && headroom_q > zero(T) && lam * dth_q > headroom_q
-                    lam = min(lam, headroom_q / dth_q)
-                end
-            end
-        end
-
-        accepted = false
-        rn_lin_t = convert(T, Inf)
-        merit_log_t = convert(T, Inf)
-        use_lin_t = false
-        for _ in 1:31
-            @inbounds for idx in eachindex(dx_trial, dx, x_hat, q_load)
-                if q_load[idx] > zero(T)
-                    val = dx[idx] - lam * x_hat[idx]
-                    dx_trial[idx] = val > zero(T) ? val : zero(T)
+            @inbounds for idx in eachindex(r_cg, s_scale, d_s_cur, rhs_rem)
+                vi = s_scale[idx]
+                rf = rhs_rem[idx]
+                if !iszero(vi) && !iszero(rf)
+                    di_s = ldexp(d_s_cur[idx], -k_d)
+                    e_vi = exponent(vi)
+                    e_di = exponent(di_s)
+                    vi_di = ldexp(ldexp(vi, -e_vi) * ldexp(di_s, -e_di), e_vi + e_di)
+                    r_cg[idx] = vi_di * rf
                 else
-                    dx_trial[idx] = zero(T)
+                    r_cg[idx] = zero(T)
                 end
             end
-            ok_t, _, rn_lin_t, merit_log_t, use_lin_t = _viscous_eval_heat_res!(
-                rlog_trial, glin_trial, d_s_trial, q_dTbar_trial, nothing,
-                dx_trial, model, k_m, k_q, q_norm_s)
-            if ok_t && ((isfinite(rn_lin_t) && rn_lin_t <= tol_rel) ||
-                (use_lin ? (isfinite(rn_lin_t) && rn_lin_t < rn_lin) :
-                 (merit_log_t < merit_log)))
-                accepted = true
-                break
+
+            fill!(x_hat, zero(T))
+            r_norm = convert(T, LinearAlgebra.norm(r_cg))
+            isfinite(r_norm) || return GeometricSolvers.NONFINITE, it
+            if r_norm > zero(T)
+                cg_tol = convert(T, 32) * eps(T) * r_norm
+                _viscous_normalize_scaled!(p_hat, r_cg, r_norm)
+                for _ in 1:cg_k_lim
+                    @inbounds for idx in eachindex(v_tmp, s_scale, p_hat)
+                        v_tmp[idx] = s_scale[idx] * p_hat[idx]
+                    end
+                    LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, v_tmp)
+                    LinearAlgebra.mul!(w.dm_q, w.tmp_qR_f, fs_f.Y0)
+                    @inbounds for q in eachindex(w.dm_q, q_dTbar_cur)
+                        w.dm_q[q] *= ldexp(q_dTbar_cur[q], -k_d)
+                    end
+                    LinearAlgebra.mul!(w.tmp_qR_f, w.dm_q, fs_f.Y0T)
+                    LinearAlgebra.mul!(Ap_cg, fs_f.X0, w.tmp_qR_f)
+                    @inbounds for idx in eachindex(Ap_cg, p_hat, s_scale, inv_h2)
+                        Ap_cg[idx] = inv_h2[idx] * p_hat[idx] + s_scale[idx] * Ap_cg[idx]
+                    end
+                    pAp = convert(T, LinearAlgebra.dot(p_hat, Ap_cg))
+                    (isfinite(pAp) && pAp > zero(T)) || break
+                    step_c = r_norm / pAp
+                    isfinite(step_c) || break
+                    @inbounds for idx in eachindex(x_hat, p_hat, r_cg, Ap_cg)
+                        x_hat[idx] += step_c * p_hat[idx]
+                        r_cg[idx] -= step_c * Ap_cg[idx]
+                    end
+                    r_new = convert(T, LinearAlgebra.norm(r_cg))
+                    isfinite(r_new) || break
+                    r_new <= cg_tol && break
+                    gamma_cg = r_new / r_norm
+                    kr = exponent(r_new)
+                    sr = ldexp(r_new, -kr)
+                    @inbounds for idx in eachindex(p_hat, r_cg)
+                        p_hat[idx] = ldexp(r_cg[idx], -kr) / sr + gamma_cg * p_hat[idx]
+                    end
+                    r_norm = r_new
+                end
             end
-            lam *= half
-            lam > zero(T) || break
+
+            # Accumulate Newton step into x_hat (and del_acc)
+            @inbounds for idx in eachindex(x_hat, del_acc, s_scale)
+                dd = s_scale[idx] * x_hat[idx]
+                isfinite(dd) || return GeometricSolvers.NONFINITE, it
+                del = del_acc[idx] + dd
+                isfinite(del) || return GeometricSolvers.NONFINITE, it
+                del_acc[idx] = del
+                x_hat[idx] = del
+            end
+
+            # Once latched in need_ir mode, complete iterative refinement before backtracking
+            if need_ir && ir_pass < 4
+                LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, del_acc)
+                LinearAlgebra.mul!(w.dm_q, w.tmp_qR_f, fs_f.Y0)
+                @inbounds for q in eachindex(w.dm_q, q_dTbar_cur)
+                    w.dm_q[q] *= ldexp(q_dTbar_cur[q], -k_d)
+                end
+                LinearAlgebra.mul!(w.tmp_qR_f, w.dm_q, fs_f.Y0T)
+                LinearAlgebra.mul!(d_s_trial, fs_f.X0, w.tmp_qR_f)
+                @inbounds for idx in eachindex(
+                    rhs_rem, rhs_orig, del_acc, dx, d_s_trial, d_s_cur, q_load)
+                    qi = q_load[idx]
+                    dxi = dx[idx]
+                    di = d_s_cur[idx]
+                    if qi > zero(T) && dxi > zero(T) && di > zero(T)
+                        di_s = ldexp(di, -k_d)
+                        rhs_rem[idx] = rhs_orig[idx] -
+                                       (del_acc[idx] / dxi + d_s_trial[idx] / di_s)
+                    else
+                        rhs_rem[idx] = zero(T)
+                    end
+                end
+                rem_norm = convert(T, LinearAlgebra.norm(rhs_rem))
+                if isfinite(rem_norm) && rem_norm > ir_tol
+                    continue
+                end
+            end
+
+            lam = one(T)
+            @inbounds for idx in eachindex(x_hat, dx, q_load)
+                del = x_hat[idx]
+                dxi = dx[idx]
+                if q_load[idx] > zero(T) && del > zero(T) &&
+                   dxi - lam * del <= ftb_keep * dxi
+                    lam = min(lam, ftb_step * (dxi / del))
+                end
+            end
+
+            # Cap initial lam so dx_trial = dx - lam * x_hat stays inside log_phys_max
+            LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, x_hat)
+            LinearAlgebra.mul!(w.dm_q, w.tmp_qR_f, fs_f.Y0)
+            @inbounds for q in eachindex(w.dm_q, m_s, log_T0_q, th_q_cur)
+                del_q = w.dm_q[q]
+                if del_q < zero(T)
+                    dth_q = gm1 * (-del_q / m_s[q])
+                    headroom_q = (log_phys_max - cap_margin) - (log_T0_q[q] + th_q_cur[q])
+                    if dth_q > zero(T) && headroom_q > zero(T) && lam * dth_q > headroom_q
+                        lam = min(lam, headroom_q / dth_q)
+                    end
+                end
+            end
+
+            # Save del_acc into v_tmp before backtracking reuses dx_trial / rlog_trial / glin_trial
+            copyto!(v_tmp, del_acc)
+            for _ in 1:31
+                @inbounds for idx in eachindex(dx_trial, dx, x_hat, q_load)
+                    if q_load[idx] > zero(T)
+                        val = dx[idx] - lam * x_hat[idx]
+                        dx_trial[idx] = val > zero(T) ? val : zero(T)
+                    else
+                        dx_trial[idx] = zero(T)
+                    end
+                end
+                ok_t, _, rn_lin_t, merit_log_t, use_lin_t = _viscous_eval_heat_res!(
+                    rlog_trial, glin_trial, d_s_trial, q_dTbar_trial, nothing,
+                    dx_trial, model, k_m, k_q, q_norm_s)
+                if ok_t && ((isfinite(rn_lin_t) && rn_lin_t <= tol_rel) ||
+                    (use_lin ? (isfinite(rn_lin_t) && rn_lin_t < rn_lin) :
+                     (merit_log_t < merit_log)))
+                    accepted = true
+                    break
+                end
+                lam *= half
+                lam > zero(T) || break
+            end
+            accepted && break
+            need_ir = true
+            # Restore del_acc and rhs_orig before next iterative-refinement pass
+            copyto!(del_acc, v_tmp)
+            @inbounds for idx in eachindex(
+                rhs_orig, rlog_cur, glin_cur, q_load, dx, d_s_cur)
+                if q_load[idx] > zero(T) && dx[idx] > zero(T) && d_s_cur[idx] > zero(T)
+                    rl = rlog_cur[idx]
+                    rhs_orig[idx] = if use_lin && abs(rl) <= half
+                        gl = glin_cur[idx]
+                        gl / (one(T) + gl)
+                    else
+                        rl
+                    end
+                else
+                    rhs_orig[idx] = zero(T)
+                end
+            end
         end
         accepted || return GeometricSolvers.MAXITERS, it
         copyto!(dx, dx_trial)

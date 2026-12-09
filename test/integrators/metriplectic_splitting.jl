@@ -1549,8 +1549,8 @@ end
         @test norm(field_view(u_low1, lay_v, :phi)) > zero(T)
         @test abs(r_low.cg_residual_norm - r_low_u.cg_residual_norm) <= 64 * eps(T)
 
-        # Subnormal m and eta in CG normalization and Rayleigh-Ritz Gram scaling
-        sub_me = T === Float64 ? 1e-310 : 1.0f-39
+        # Subnormal m and eta in CG normalization and Rayleigh-Ritz Gram scaling (inv(rn0) == Inf)
+        sub_me = T === Float64 ? 1e-312 : 1.0f-43
         mod_sub = MetriplecticMHDPotential(
             mR, mZ, 2; dissipation = JorekViscosity(sub_me))
         u_sme = _mt4_blob_state(mod_sub; phi0 = one(T))
@@ -1563,7 +1563,82 @@ end
             u_sme1, mod_sub, u_sme, convert(T, 0.05);
             cg_maxiter = 4, rayleigh_ritz = true)
         @test r_sme.converged && all(isfinite, u_sme1)
+        @test r_sme.cg_iterations == 4 && r_sme.rayleigh_ritz_dim == 2
         @test norm(field_view(u_sme1, layout(mod_sub), :phi)) > zero(T)
+
+        # Near-floatmax Rayleigh-Ritz a12 = half * dot(q1, w2) + half * dot(q2, w1) (dot1 + dot2 == Inf)
+        mod_rr_hi = MetriplecticMHDPotential(mR, mZ, 2; dissipation = JorekViscosity(zero(T)))
+        u_rr_hi = _mt4_blob_state(mod_rr_hi; phi0 = one(T))
+        lay_rr = layout(mod_rr_hi)
+        w_rr = mod_rr_hi.work
+        fs_rr = mod_rr_hi.space.dynamical.m
+        mul!(w_rr.tmp_qR_f, fs_rr.X0T, field_view(u_rr_hi, lay_rr, :m))
+        mul!(w_rr.m_q, w_rr.tmp_qR_f, fs_rr.Y0)
+        @. w_rr.coeff_q = w_rr.m_q * mod_rr_hi.RW_u
+        sz_rr = size(field_view(u_rr_hi, lay_rr, :phi))
+        n_rr = prod(sz_rr)
+        A_rr = zeros(Float64, n_rr, n_rr)
+        e_rr = zeros(T, sz_rr)
+        o_rr = zeros(T, sz_rr)
+        for j_rr in 1:n_rr
+            fill!(e_rr, zero(T))
+            e_rr[j_rr] = one(T)
+            Magnetohydrodynamics._viscous_apply_lhs!(o_rr, mod_rr_hi, e_rr, one(T))
+            A_rr[:, j_rr] .= Float64.(vec(o_rr))
+        end
+        F_rr = eigen(Symmetric(A_rr))
+        q1_rr = reshape(
+            convert.(T, (F_rr.vectors[:, end] .+ F_rr.vectors[:, 1]) ./ sqrt(2.0)), sz_rr)
+        q2_rr = reshape(
+            convert.(T, (F_rr.vectors[:, end] .- F_rr.vectors[:, 1]) ./ sqrt(2.0)), sz_rr)
+        scale_rr = (convert(T, 0.65) * floatmax(T)) /
+                   (convert(T, 0.5) * convert(T, F_rr.values[end]))
+        @. w_rr.coeff_q *= scale_rr
+        w1_rr = similar(q1_rr)
+        w2_rr = similar(q2_rr)
+        Magnetohydrodynamics._viscous_apply_lhs!(w1_rr, mod_rr_hi, q1_rr, one(T))
+        Magnetohydrodynamics._viscous_apply_lhs!(w2_rr, mod_rr_hi, q2_rr, one(T))
+        d1_rr = convert(T, dot(q1_rr, w2_rr))
+        d2_rr = convert(T, dot(q2_rr, w1_rr))
+        @test isinf(d1_rr + d2_rr)
+        @test isfinite(convert(T, 0.5) * d1_rr + convert(T, 0.5) * d2_rr)
+        phi_rr_hi = similar(q1_rr)
+        rr_dim_hi = Magnetohydrodynamics._viscous_rayleigh_ritz_project!(
+            phi_rr_hi, mod_rr_hi, q1_rr, q2_rr, copy(w1_rr), one(T))
+        @test rr_dim_hi == 2 && all(isfinite, phi_rr_hi)
+
+        # Subnormal 2x2 Gram matrix in _viscous_rayleigh_ritz_project! requires k_g rescaling
+        fill!(w_rr.coeff_q, zero(T))
+        w_rr.coeff_q[1:4, 1:4] .= convert(T, 2) * nextfloat(zero(T))
+        phi0_rr = copy(field_view(u_unit_base, lay_v, :phi))
+        phi_t_rr = copy(phi0_rr)
+        phi_t_rr[1, 2] += convert(T, 0.02) * norm(phi0_rr)
+        b_rr_sub = similar(phi0_rr)
+        Magnetohydrodynamics._viscous_apply_lhs!(
+            b_rr_sub, mod_rr_hi, phi_t_rr, convert(T, 0.05))
+        phi_rr_sub = similar(phi0_rr)
+        rr_dim_sub = Magnetohydrodynamics._viscous_rayleigh_ritz_project!(
+            phi_rr_sub, mod_rr_hi, phi0_rr, phi_t_rr, b_rr_sub, convert(T, 0.05))
+        @test rr_dim_sub == 2 && all(isfinite, phi_rr_sub)
+        q1_sub = phi0_rr ./ norm(phi0_rr)
+        q2_sub = phi_t_rr .- dot(q1_sub, phi_t_rr) .* q1_sub
+        q2_sub ./= norm(q2_sub)
+        w1_sub = similar(q1_sub)
+        w2_sub = similar(q2_sub)
+        Magnetohydrodynamics._viscous_apply_lhs!(w1_sub, mod_rr_hi, q1_sub, convert(T, 0.05))
+        Magnetohydrodynamics._viscous_apply_lhs!(w2_sub, mod_rr_hi, q2_sub, convert(T, 0.05))
+        a11_bf = BigFloat(dot(q1_sub, w1_sub))
+        a12_bf = BigFloat(convert(T, 0.5) * dot(q1_sub, w2_sub) +
+                          convert(T, 0.5) * dot(q2_sub, w1_sub))
+        a22_bf = BigFloat(dot(q2_sub, w2_sub))
+        b1_bf = BigFloat(dot(q1_sub, b_rr_sub))
+        b2_bf = BigFloat(dot(q2_sub, b_rr_sub))
+        det_bf = a11_bf * a22_bf - a12_bf * a12_bf
+        c1_bf = Float64((a22_bf * b1_bf - a12_bf * b2_bf) / det_bf)
+        c2_bf = Float64((a11_bf * b2_bf - a12_bf * b1_bf) / det_bf)
+        phi_rr_ex = convert.(T, c1_bf .* q1_sub .+ c2_bf .* q2_sub)
+        @test norm(phi_rr_sub .- phi_rr_ex) / norm(phi_rr_ex) <
+              (T === Float64 ? 1e-12 : convert(T, 1e-5))
 
         # Extreme viscous heating (uniform and non-uniform T0 profiles)
         p_ext = T === Float64 ? 1e140 : 1.0f16
@@ -1620,6 +1695,102 @@ end
             @test r_logT0.converged && all(isfinite, u_logT0_1)
         end
 
+        # Negative B-spline control coefficient with m_q > 0 everywhere, wide T0, and huge T0 + tiny phi0
+        mR6, mZ6 = _mt4_meshes(T, 6, 6)
+        mod_v6 = MetriplecticMHDPotential(
+            mR6, mZ6, 2; dissipation = JorekViscosity(convert(T, 0.08)))
+        lay_v6 = layout(mod_v6)
+        u_v6_base = _mt4_blob_state(mod_v6; phi0 = one(T))
+
+        u_nc = copy(u_v6_base)
+        m_nc = field_view(u_nc, lay_v6, :m)
+        m_nc .= one(T)
+        m_nc[1, 1] = convert(T, -0.05)
+        fill!(field_view(u_nc, lay_v6, :stilde), zero(T))
+        ps_nc = T === Float32 ? 1.0f16 : 1.0e140
+        field_view(u_nc, lay_v6, :phi) .*= ps_nc
+        field_view(u_nc, lay_v6, :varpi) .*= ps_nc
+        u_nc1 = similar(u_nc)
+        r_nc = viscous_substep!(
+            u_nc1, mod_v6, u_nc, convert(T, 0.05); cg_maxiter = 4, rayleigh_ritz = true)
+        @test r_nc.converged && r_nc.status == GeometricSolvers.SUCCESS
+        @test all(isfinite, u_nc1)
+        inv_nc0 = invariants(mod_v6, u_nc)
+        inv_nc1 = invariants(mod_v6, u_nc1)
+        @test abs(inv_nc1.energy - inv_nc0.energy) / abs(inv_nc0.energy) <
+              (T === Float64 ? 1e-13 : 2.0f-5)
+        @test inv_nc1.kinetic_energy < inv_nc0.kinetic_energy
+        @test inv_nc1.entropy > inv_nc0.entropy
+
+        u_wideT = copy(u_v6_base)
+        m_wT = field_view(u_wideT, lay_v6, :m)
+        st_wT = field_view(u_wideT, lay_v6, :stilde)
+        s_lo_w, s_hi_w = T === Float32 ? (-70.0f0, 105.0f0) : (-500.0, 550.0)
+        for j in axes(st_wT, 2), i in axes(st_wT, 1)
+
+            st_wT[i, j] = m_wT[i, j] * (i <= div(size(st_wT, 1), 2) ? s_lo_w : s_hi_w)
+        end
+        u_wideT1 = similar(u_wideT)
+        r_wideT = viscous_substep!(
+            u_wideT1, mod_v6, u_wideT, convert(T, 0.05); cg_maxiter = 4, rayleigh_ritz = true)
+        @test r_wideT.converged && r_wideT.status == GeometricSolvers.SUCCESS
+        @test all(isfinite, u_wideT1)
+        inv_w0 = invariants(mod_v6, u_wideT)
+        inv_w1 = invariants(mod_v6, u_wideT1)
+        @test abs(inv_w1.energy - inv_w0.energy) / abs(inv_w0.energy) <
+              (T === Float64 ? 1e-13 : 2.0f-5)
+        @test inv_w1.entropy > inv_w0.entropy
+
+        u_hugeT = copy(u_v6_base)
+        s_huge = T === Float32 ? 115.0f0 : 1000.0
+        field_view(u_hugeT, lay_v6, :stilde) .= field_view(u_hugeT, lay_v6, :m) .* s_huge
+        ps_tiny = T === Float32 ? 1.0f-20 : 1.0e-150
+        field_view(u_hugeT, lay_v6, :phi) .*= ps_tiny
+        field_view(u_hugeT, lay_v6, :varpi) .*= ps_tiny
+        u_hugeT1 = similar(u_hugeT)
+        r_hugeT = viscous_substep!(
+            u_hugeT1, mod_v6, u_hugeT, convert(T, 0.05); cg_maxiter = 4, rayleigh_ritz = true)
+        @test r_hugeT.converged && r_hugeT.status == GeometricSolvers.SUCCESS
+        @test r_hugeT.heat_iterations == 0 && all(isfinite, u_hugeT1)
+        @test field_view(u_hugeT1, lay_v6, :stilde) == field_view(u_hugeT, lay_v6, :stilde)
+
+        # Wide T0 (> 1074-bit span) with tiny heating requires midpoint k_bar centering,
+        # and a localized high-amplitude phi spike exercises the log_phys_max headroom cap.
+        if T === Float64
+            u_midk = copy(u_v6_base)
+            m_mk = field_view(u_midk, lay_v6, :m)
+            st_mk = field_view(u_midk, lay_v6, :stilde)
+            m_mk .= one(T)
+            gm1_mk = mod_v6.gamma - one(T)
+            for j in axes(m_mk, 2), i in axes(m_mk, 1)
+
+                Ti_mk = i <= div(size(m_mk, 1), 2) ? ldexp(one(T), -550) :
+                        ldexp(one(T), 560)
+                st_mk[i, j] = m_mk[i, j] * log(Ti_mk) / gm1_mk
+            end
+            field_view(u_midk, lay_v6, :phi) .*= ldexp(one(T), -300)
+            field_view(u_midk, lay_v6, :varpi) .*= ldexp(one(T), -300)
+            u_midk1 = similar(u_midk)
+            r_midk = viscous_substep!(
+                u_midk1, mod_v6, u_midk, convert(T, 0.05);
+                cg_maxiter = 4, rayleigh_ritz = true)
+            @test r_midk.converged && r_midk.status == GeometricSolvers.SUCCESS
+            @test all(isfinite, u_midk1)
+
+            u_sp = copy(u_v6_base)
+            pv_sp = field_view(u_sp, lay_v6, :phi)
+            pv_sp .= convert(T, 1e-10)
+            pv_sp[1, 1] = convert(T, 1e100)
+            field_view(u_sp, lay_v6, :m) .= one(T)
+            fill!(field_view(u_sp, lay_v6, :stilde), zero(T))
+            u_sp1 = similar(u_sp)
+            r_sp = viscous_substep!(
+                u_sp1, mod_v6, u_sp, convert(T, 0.05);
+                cg_maxiter = 4, rayleigh_ritz = true)
+            @test r_sp.converged && r_sp.status == GeometricSolvers.SUCCESS
+            @test r_sp.heat_iterations <= 50 && all(isfinite, u_sp1)
+        end
+
         # Non-power-of-2 3.7 * 1e+-8 on viscous_substep!
         for s_np2 in (convert(T, 3.7e8), convert(T, 3.7e-8))
             u_np2 = _mt4_blob_state(mod_v; phi0 = s_np2)
@@ -1664,6 +1835,8 @@ end
             floatmin(T) .* T[1, 2, 1, 1],
             nextfloat(zero(T)) .* T[1, 2, 1, 1],
             T[nextfloat(zero(T)), one(T), one(T), one(T)],
+            T[nextfloat(zero(T)), floatmax(T) / convert(T, 4),
+                floatmax(T) / convert(T, 4), one(T)],
             (floatmax(T) / convert(T, 4)) .* T[1, 2, 1, 1],
             T === Float64 ? T[1e-100, 1e200, 1e200, 1.0] : T[1.0f-5, 1.0f20, 1.0f20, 1.0f0]
         )
@@ -1685,7 +1858,7 @@ end
             end
         end
 
-        # Large cooling step in logmean_heat_step!
+        # Large cooling step in logmean_heat_step! (uniform and stiff non-uniform Laplacian)
         if T === Float64
             T_cool = [1e10, 1e-2, 1e-2, 1e-2]
             m_cool = [1e-2, 1.0, 1.0, 1.0]
@@ -1695,6 +1868,38 @@ end
             @test r_cool.converged && all(isfinite, T_cool_out) && all(T_cool_out .> 0.0)
             @test abs(dot(m_cool, T_cool_out) - dot(m_cool, T_cool)) / dot(m_cool, T_cool) <
                   1e-12
+
+            w_cool = 1e12
+            L_cool3 = [1.0 -1.0 0.0; -1.0 (1.0 + w_cool) -w_cool; 0.0 -w_cool w_cool]
+            T_cool3 = [1.0, 1e-30, 1e30]
+            m_cool3 = ones(Float64, 3)
+            T_cool3_out = similar(T_cool3)
+            r_cool3 = logmean_heat_step!(T_cool3_out, T_cool3, m_cool3, L_cool3, 100.0;
+                kappa = 1.0)
+            @test r_cool3.converged && r_cool3.status == GeometricSolvers.SUCCESS
+            @test all(isfinite, T_cool3_out) && all(T_cool3_out .> 0.0)
+            @test abs(sum(T_cool3_out) - sum(T_cool3)) / sum(T_cool3) < 1e-4
+        end
+
+        # Physical Ti_phys overflow guard inside _eval_logmean_heat_residual!
+        let
+            ws_lm2 = LogMeanHeatWorkspace{T}(2)
+            k_T_ov = 100
+            lmin_ov = log(nextfloat(zero(T)))
+            lmax_ov = log(floatmax(T))
+            ln2_ov = log(convert(T, 2))
+            lpad_ov = convert(T, 64) * eps(T) * abs(lmin_ov)
+            lsc_ov = convert(T, k_T_ov) * ln2_ov
+            ws_lm2.xi .= T[lmax_ov - lsc_ov + convert(T, 0.5) * lpad_ov, zero(T)]
+            ws_lm2.c .= one(T)
+            Tp_ov = T[ldexp(one(T), k_T_ov), ldexp(one(T), k_T_ov)]
+            L2_ov = T[1 -1; -1 1]
+            rn_ov = Magnetohydrodynamics._eval_logmean_heat_residual!(
+                ws_lm2.res, ws_lm2.T_cur, ws_lm2.T_bar, ws_lm2.dTbar_dxi,
+                ws_lm2.xi, Tp_ov, ws_lm2.c, L2_ov, one(T), k_T_ov, 0,
+                max(lmin_ov, lmin_ov - lsc_ov) - lpad_ov,
+                min(lmax_ov, lmax_ov - lsc_ov) + lpad_ov; need_deriv = false)
+            @test !isfinite(rn_ov)
         end
 
         # Non-power-of-2 3.7 * 1e+-8 on logmean_heat_step!
@@ -1741,7 +1946,11 @@ end
         dm_bound_cases = (
             ((5 * floatmin(T)) .* m_dm_base, T_dm_base),
             (m_dm_base, (floatmax(T) / convert(T, 4)) .* T[1, 2, 1, 1]),
-            (m_dm_base, (5 * floatmin(T)) .* T[1, 2, 1, 1])
+            (m_dm_base, (5 * floatmin(T)) .* T[1, 2, 1, 1]),
+            (
+                T[floatmax(T), floatmax(T) / convert(T, 2),
+                    floatmax(T) / convert(T, 2), floatmax(T) / convert(T, 4)],
+                T_dm_base)
         )
         for (mc, Tc) in dm_bound_cases
             mo = similar(mc)
@@ -1787,6 +1996,30 @@ end
                 @test abs(U1 - U0) / U0 < tol_c
             end
         end
+        # D = 0 extreme wide-range and subnormal-to-floatmax/4 dual_mass_heat_step!
+        # (cell-local specific-entropy shift + clamped k_T + pre-scaled scale_u Jacobian)
+        for T_ext_case in (
+            T === Float64 ? T[1e-300, 1e306, 1e306, 1.0] :
+            T[1.0f-35, 1.0f35, 1.0f35, 1.0f0],
+            T[nextfloat(zero(T)), floatmax(T) / convert(T, 4),
+            floatmax(T) / convert(T, 4), one(T)]
+        )
+            mo_e = similar(m4)
+            To_e = similar(T_ext_case)
+            r_ext_dm = dual_mass_heat_step!(
+                mo_e, To_e, m4, T_ext_case, L4, one(T);
+                D = zero(T), kappa = one(T), workspace = ws_dm4)
+            @test r_ext_dm.converged && r_ext_dm.status == GeometricSolvers.SUCCESS
+            @test all(isfinite, mo_e) && all(mo_e .> zero(T))
+            @test all(isfinite, To_e) && all(To_e .> zero(T))
+            kT_e = exponent(maximum(T_ext_case))
+            U0_e = sum(m4 .* ldexp.(T_ext_case, -kT_e))
+            U1_e = sum(mo_e .* ldexp.(To_e, -kT_e))
+            tol_e = T === Float64 ? 1e-11 : convert(T, 1e-3)
+            @test abs(sum(mo_e) - sum(m4)) / sum(m4) < tol_e
+            @test abs(U1_e - U0_e) / U0_e < tol_e
+        end
+
         # Stiff wide-range T_e with small m verifying T_hat_max inclusion in scale_u exponent
         m_su = fill(convert(T, 1e-4), 4)
         mo_su = similar(m_su)
@@ -1796,6 +2029,29 @@ end
             D = zero(T), kappa = one(T), workspace = ws_dm4)
         @test r_su.converged && all(isfinite, mo_su) && all(isfinite, To_su)
         @test all(mo_su .> zero(T)) && all(To_su .> zero(T))
+
+        # Physical Ti_phys/mi_phys overflow guard inside _dual_mh_eval!
+        let
+            ws_dm2 = DualMassHeatWorkspace{T}(2)
+            k_T_ov = 100
+            lmin_ov = log(nextfloat(zero(T)))
+            lmax_ov = log(floatmax(T))
+            ln2_ov = log(convert(T, 2))
+            lpad_ov = convert(T, 64) * eps(T) * abs(lmin_ov)
+            lsc_ov = convert(T, k_T_ov) * ln2_ov
+            th_ov = lmax_ov - lsc_ov + convert(T, 0.5) * lpad_ov
+            inv_gm1_ov = inv(gamma - one(T))
+            ws_dm2.y .= T[(th_ov - gamma) * inv_gm1_ov, -gamma * inv_gm1_ov, th_ov, zero(T)]
+            Tp_ov = T[ldexp(one(T), k_T_ov), ldexp(one(T), k_T_ov)]
+            L2_ov = T[1 -1; -1 1]
+            rn_ov, _, _ = Magnetohydrodynamics._dual_mh_eval!(
+                ws_dm2.res, nothing, ws_dm2.y, ones(T, 2), Tp_ov, zeros(T, 2),
+                ones(T, 2), ones(T, 2), ones(T, 2), L2_ov, one(T), one(T), gamma,
+                :fickian, ws_dm2, max(lmin_ov, lmin_ov - lsc_ov) - lpad_ov,
+                min(lmax_ov, lmax_ov - lsc_ov) + lpad_ov, lmin_ov - lpad_ov,
+                lmax_ov + lpad_ov; k_m = 0, k_T = k_T_ov)
+            @test !isfinite(rn_ov)
+        end
 
         # High-T ForwardDiff Jacobian <= 8 * eps(T) where T_e^2 overflows to Inf
         T_hi_scale = T === Float64 ? 1e160 : 2.0f19
