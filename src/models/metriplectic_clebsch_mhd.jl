@@ -4457,9 +4457,7 @@ function invariants(model::MetriplecticMHDAugmentedClebsch{T}, u::AbstractVector
         ab_ij = R_q[i] * (aR[i, j] * bZ[i, j] - aZ[i, j] * bR[i, j])
         int_ab += W_w[i, j] * ab_ij
         err_ij = abs(ab_ij - one(T))
-        if err_ij > max_err
-            max_err = err_ij
-        end
+        max_err = max(max_err, err_ij)
     end
     mu_exact = (model.Z_max - model.Z_min) * log(model.R_max / model.R_min)
     jac_mean = convert(T, int_ab / mu_exact)

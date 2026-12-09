@@ -6,8 +6,6 @@ using Random
 using SimpleSplines
 using Test
 
-const _MT6_ALLOC_RTOL = 0.0
-
 @noinline _mt6_alloc1(f::F, a::A) where {F, A} = (f(a); @allocated f(a))
 @noinline _mt6_alloc2(f::F, a::A, b::B) where {F, A, B} = (f(a, b); @allocated f(a, b))
 @noinline function _mt6_alloc3(f::F, a::A, b::B, c::C) where {F, A, B, C}

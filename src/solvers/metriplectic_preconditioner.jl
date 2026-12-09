@@ -573,8 +573,8 @@ end
 
 Coupled physics-based right preconditioner for [`MetriplecticMHDPotential`](@ref),
 [`MetriplecticMHDClebsch`](@ref), and [`MetriplecticMHDAugmentedClebsch`](@ref) under
-[`DiscreteGradient`](@ref), [`ImplicitMidpoint`](@ref), and [`GaussLegendreRK`](@ref)
-(Jacobian scaling ``c = \Delta t / 2``).
+[`DiscreteGradient`](@ref), [`ImplicitMidpoint`](@ref), and single-stage
+[`GaussLegendreRK`](@ref)`(1)` (Jacobian scaling ``c = \Delta t / 2``).
 
 Applies exact `SimpleSplines.KroneckerMass` inverses ``\mathbb{M}_{\mu,\mathrm{free}}^{-1}``
 to the `Free()` dynamical fields (or upper-triangular pinned-boundary mass+BC inverses on
@@ -683,11 +683,13 @@ function MetriplecticMHDPreconditioner(
     D = ones(T, nR_d, nZ_d)
     pin_wall_m = _metriplectic_pin_wall_m(model)
     pin_wall_stilde = _metriplectic_pin_wall_stilde(model)
-    jorek_terms = model isa MetriplecticMHDPotential ?
-                  _collect_mt_jorek_terms!(Tuple{T, Int}[], model.dissipation) :
-                  Tuple{T, Int}[]
-    visc_data = isempty(jorek_terms) ? nothing :
-                _build_mt_viscous_schur_data(model, jorek_terms)
+    visc_data = if model isa MetriplecticMHDPotential
+        jorek_terms = _collect_mt_jorek_terms!(Tuple{T, Int}[], model.dissipation)
+        isempty(jorek_terms) ? nothing :
+        _build_mt_viscous_schur_data(model, jorek_terms)
+    else
+        nothing
+    end
 
     return MetriplecticMHDPreconditioner{
         T, typeof(model), typeof(M_free_mu), typeof(M_dir_mu), typeof(ps),
