@@ -599,6 +599,11 @@ precomputes 1D ``R^3``-weighted generalized eigenpairs ``(K_{R,R^3}, M_{R,R^3})`
 ``(\mathbb{S}_m + c\,\mathbb{B}_\eta)`` via ``\tilde{D}_{ij} = (n_{ij} / n_{\mathrm{bg}})^{-\gamma_p}``
 wrapping the spectral inverse, followed by exact back-substitution
 ``z_\varpi = \mathbb{M}_{\mu,\mathrm{dir}}^{-1}(r_\varpi - c\,\mathbb{B}_\eta z_\Phi)``.
+On [`MetriplecticMHDClebsch`](@ref) and [`MetriplecticMHDAugmentedClebsch`](@ref), no viscous
+Schur complement is built (`visc_data === nothing`), so the elliptic block uses the diagonal
+congruent operator ``-P_\Phi (r_\Phi / c)``; stiff higher-order [`JorekViscosity`](@ref)
+(`order >= 2`) on [`MetriplecticMHDAugmentedClebsch`](@ref) may therefore require direct
+`LUFactorization()` or smaller ``\Delta t``.
 
 Implements three-argument `GeometricSolvers.refresh!(P, u, c)`, five-argument
 `GeometricSolvers.refresh!(P, prob, x, Fx, p)`, and zero-allocation
@@ -894,6 +899,27 @@ function _apply_metriplectic_precond!(
     return z
 end
 
+# Diagonal congruent elliptic block for Clebsch models:
+# -c * S_m * z_phi = r_phi => z_phi = -D * K0^(-1) * D * (r_phi / c).
+@inline function _mt_apply_clebsch_elliptic_block!(
+        z_p::AbstractMatrix{T},
+        r_p::AbstractMatrix{T},
+        D::Matrix{T},
+        inv_c::T,
+        tmp_d::Matrix{T},
+        phi_sol::Matrix{T},
+        ps
+) where {T}
+    @inbounds for idx in eachindex(tmp_d, D, r_p)
+        tmp_d[idx] = -D[idx] * (inv_c * r_p[idx])
+    end
+    PoissonSolvers.solve!(phi_sol, ps, tmp_d)
+    @inbounds for idx in eachindex(z_p, D, phi_sol)
+        z_p[idx] = D[idx] * phi_sol[idx]
+    end
+    return z_p
+end
+
 function _apply_metriplectic_precond!(
         z::AbstractVector{T},
         pc::MetriplecticMHDPreconditioner{T, <:MetriplecticMHDClebsch{T}},
@@ -912,19 +938,9 @@ function _apply_metriplectic_precond!(
     SimpleSplines.mass_solve!(
         field_view(z, lay, :lambda), pc.M_free_mu, field_view(r, lay, :lambda), w.work_free)
 
-    # Diagonal elliptic block: -c * S_m * z_phi = r_phi => z_phi = -D * K0^(-1) * D * (r_phi / c).
-    r_p = field_view(r, lay, :phi)
-    z_p = field_view(z, lay, :phi)
-    D = pc.D
-    tmp_d = w.tmp_d
-    phi_sol = w.phi_sol
-    @inbounds for idx in eachindex(tmp_d, D, r_p)
-        tmp_d[idx] = -D[idx] * (inv_c * r_p[idx])
-    end
-    PoissonSolvers.solve!(phi_sol, pc.poisson_solver, tmp_d)
-    @inbounds for idx in eachindex(z_p, D, phi_sol)
-        z_p[idx] = D[idx] * phi_sol[idx]
-    end
+    _mt_apply_clebsch_elliptic_block!(
+        field_view(z, lay, :phi), field_view(r, lay, :phi),
+        pc.D, inv_c, w.tmp_d, w.phi_sol, pc.poisson_solver)
     return z
 end
 
@@ -968,18 +984,9 @@ function _apply_metriplectic_precond!(
     SimpleSplines.mass_solve!(
         field_view(z, lay, :pi_b), pc.M_free_mu, field_view(r, lay, :pi_b), w.work_free)
 
-    r_p = field_view(r, lay, :phi)
-    z_p = field_view(z, lay, :phi)
-    D = pc.D
-    tmp_d = w.tmp_d
-    phi_sol = w.phi_sol
-    @inbounds for idx in eachindex(tmp_d, D, r_p)
-        tmp_d[idx] = -D[idx] * (inv_c * r_p[idx])
-    end
-    PoissonSolvers.solve!(phi_sol, pc.poisson_solver, tmp_d)
-    @inbounds for idx in eachindex(z_p, D, phi_sol)
-        z_p[idx] = D[idx] * phi_sol[idx]
-    end
+    _mt_apply_clebsch_elliptic_block!(
+        field_view(z, lay, :phi), field_view(r, lay, :phi),
+        pc.D, inv_c, w.tmp_d, w.phi_sol, pc.poisson_solver)
     return z
 end
 

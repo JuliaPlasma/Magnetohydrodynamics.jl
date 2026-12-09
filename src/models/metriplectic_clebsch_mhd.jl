@@ -21,17 +21,32 @@ struct _ClebschKRData{T}
     VZT::Matrix{T}
 end
 
-function _build_clebsch_kr_data(fs_d::FieldSpace{T}) where {T}
+# Build the discrete projected stiffness eigenpairs (K_R_proj, M_R_1) and (K_Z_proj, M_Z_1)
+# where K_R_proj = D_R' M_{R,free,mu}^{-1} D_R and K_Z_proj = D_Z' M_{Z,free}^{-1} D_Z match
+# the exact discrete composition (T_bar(a, M_free_mu^{-1} r_pia) + T_bar(b, M_free_mu^{-1} r_pib))
+# on canonical Lin labels (a, b) = (ln R, Z).
+function _build_clebsch_kr_data(fs_f::FieldSpace{T}, fs_d::FieldSpace{T}) where {T}
+    qR_f, qZ_f = SimpleSplines.quadratures(fs_f.quadrature)
     qR_d, qZ_d = SimpleSplines.quadratures(fs_d.quadrature)
+    wR = collect(Float64, SimpleSplines.quadrature_weights(qR_f))
+    wZ = collect(Float64, SimpleSplines.quadrature_weights(qZ_f))
+
+    M_R_f_mu = Matrix{Float64}(SimpleSplines.weighted_matrix(qR_f, inv, 0, 0))
+    M_Z_f = Matrix{Float64}(SimpleSplines.mass_matrix(qZ_f))
     M_R_1 = Matrix{Float64}(SimpleSplines.weighted_matrix(qR_d, identity, 0, 0))
-    K_R_1 = Matrix{Float64}(SimpleSplines.weighted_matrix(qR_d, identity, 1, 1))
     M_Z_1 = Matrix{Float64}(SimpleSplines.mass_matrix(qZ_d))
-    K_Z_1 = Matrix{Float64}(SimpleSplines.weighted_matrix(qZ_d, z -> one(T), 1, 1))
+
+    D_R = Matrix{Float64}(fs_f.X0) *
+          (LinearAlgebra.Diagonal(wR) * Matrix{Float64}(fs_d.X1)')
+    D_Z = Matrix{Float64}(fs_f.Y0T)' *
+          (LinearAlgebra.Diagonal(wZ) * Matrix{Float64}(fs_d.Y1T))
+    K_R_proj = D_R' * (M_R_f_mu \ D_R)
+    K_Z_proj = D_Z' * (M_Z_f \ D_Z)
 
     egR = LinearAlgebra.eigen(
-        LinearAlgebra.Symmetric(K_R_1), LinearAlgebra.Symmetric(M_R_1))
+        LinearAlgebra.Symmetric(K_R_proj), LinearAlgebra.Symmetric(M_R_1))
     egZ = LinearAlgebra.eigen(
-        LinearAlgebra.Symmetric(K_Z_1), LinearAlgebra.Symmetric(M_Z_1))
+        LinearAlgebra.Symmetric(K_Z_proj), LinearAlgebra.Symmetric(M_Z_1))
     lamR = T[convert(T, v) for v in egR.values]
     lamZ = T[convert(T, v) for v in egZ.values]
     if !(all(v -> isfinite(v) && v > zero(T), lamR) &&
@@ -232,12 +247,10 @@ function _build_canonical_lin_labels(
     a_1d = Vector{Float64}(undef, nR_f)
     a_1d[1] = log(Float64(R_min))
     a_1d[nR_f] = log(Float64(R_max))
-    if nR_f > 2
-        rhs_int = rhs_R[2:(nR_f - 1)] .-
-                  M_R_mu[2:(nR_f - 1), 1] .* a_1d[1] .-
-                  M_R_mu[2:(nR_f - 1), nR_f] .* a_1d[nR_f]
-        a_1d[2:(nR_f - 1)] .= M_R_mu[2:(nR_f - 1), 2:(nR_f - 1)] \ rhs_int
-    end
+    rhs_int = rhs_R[2:(nR_f - 1)] .-
+              M_R_mu[2:(nR_f - 1), 1] .* a_1d[1] .-
+              M_R_mu[2:(nR_f - 1), nR_f] .* a_1d[nR_f]
+    a_1d[2:(nR_f - 1)] .= M_R_mu[2:(nR_f - 1), 2:(nR_f - 1)] \ rhs_int
     a_init = Matrix{T}(undef, nR_f, nZ_f)
     @inbounds for j in 1:nZ_f, i in 1:nR_f
 
@@ -839,7 +852,7 @@ function MetriplecticMHDAugmentedClebsch(
     qR_f, qZ_f = SimpleSplines.quadratures(c.fs_free.quadrature)
     Q_R_int = _build_cumint_1d_matrix(qR_f, T)
     Q_Z_int = _build_cumint_1d_matrix(qZ_f, T)
-    kr_data = _build_clebsch_kr_data(c.fs_dir)
+    kr_data = _build_clebsch_kr_data(c.fs_free, c.fs_dir)
 
     cwork = _MetriplecticClebschWorkspace(
         T, c.nR_f, c.nZ_f, c.nR_d, c.nZ_d, c.Q_R, c.Q_Z, c.M_free_mu, c.M_dir_mu)
@@ -2253,12 +2266,48 @@ end
     return nothing
 end
 
+# Solve for effective dissipative rate (mdot_hat or sdot_hat) consistent with wall pinning:
+# when boundary DOFs are pinned (dm/dt|_wall = 0 or dstilde/dt|_wall = 0), solve only on the
+# interior Dirichlet block M_dir_mu and zero boundary tendencies so G_diss matches the actual
+# pinned evolution.
+@inline function _clebsch_solve_diss_rate!(
+        out_hat::Matrix{R},
+        rhs_free::Matrix{R},
+        M_free_mu::SimpleSplines.KroneckerMass{T, 2},
+        M_dir_mu::SimpleSplines.KroneckerMass{T, 2},
+        work_free,
+        work_dir,
+        tmp_d::Matrix{R},
+        tmp_d2::Matrix{R},
+        pin_wall::Bool
+) where {T, R}
+    if pin_wall
+        nR_f, nZ_f = size(out_hat)
+        nR_d = nR_f - 2
+        nZ_d = nZ_f - 2
+        @inbounds for j in 1:nZ_d, i in 1:nR_d
+
+            tmp_d[i, j] = rhs_free[i + 1, j + 1]
+        end
+        SimpleSplines.mass_solve!(tmp_d2, M_dir_mu, tmp_d, work_dir)
+        fill!(out_hat, zero(R))
+        @inbounds for j in 1:nZ_d, i in 1:nR_d
+
+            out_hat[i + 1, j + 1] = tmp_d2[i, j]
+        end
+    else
+        SimpleSplines.mass_solve!(out_hat, M_free_mu, rhs_free, work_free)
+    end
+    return out_hat
+end
+
 @noinline function _lift_aug_clebsch_dissipation_res!(
         r_m::AbstractMatrix,
         r_st::AbstractMatrix,
         r_pia::AbstractMatrix,
         r_pib::AbstractMatrix,
         g::_ClebschGeom{T},
+        M_dir_mu::SimpleSplines.KroneckerMass{T, 2},
         kr::_ClebschKRData{T},
         a_eval::AbstractMatrix,
         b_eval::AbstractMatrix,
@@ -2266,6 +2315,8 @@ end
         la_eval::AbstractMatrix,
         cw::_MetriplecticClebschWorkspace{R},
         scale::R,
+        pin_m::Bool,
+        pin_st::Bool,
         ::Type{R}
 ) where {T, R}
     w = cw.base
@@ -2279,8 +2330,12 @@ end
         r_st[idx] += scale * cw.rst_diss[idx]
     end
 
-    SimpleSplines.mass_solve!(cw.mdot_hat, g.M_free_mu, cw.rm_diss, cw.work_free)
-    SimpleSplines.mass_solve!(cw.sdot_hat, g.M_free_mu, cw.rst_diss, cw.work_free)
+    _clebsch_solve_diss_rate!(
+        cw.mdot_hat, cw.rm_diss, g.M_free_mu, M_dir_mu,
+        cw.work_free, cw.work_dir, w.tmp_d, w.tmp_d2, pin_m)
+    _clebsch_solve_diss_rate!(
+        cw.sdot_hat, cw.rst_diss, g.M_free_mu, M_dir_mu,
+        cw.work_free, cw.work_dir, w.tmp_d, w.tmp_d2, pin_st)
     _clebsch_solve_KR!(cw.chi_hat, kr, cw.rvp_diss, cw.kr_tmp, cw.kr_hat)
 
     LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, cw.mdot_hat)
@@ -2367,8 +2422,9 @@ function _add_aug_clebsch_dissipation_res!(
         cw.rm_diss, cw.rst_diss, cw.rvp_diss, model.geom, model.dissipation, model.diss_work,
         m_eval, phi_eval, Hm_hat, T_hat, R)
     return _lift_aug_clebsch_dissipation_res!(
-        r_m, r_st, r_pia, r_pib, model.geom, model.kr_data,
-        a_eval, b_eval, al_eval, la_eval, cw, scale, R)
+        r_m, r_st, r_pia, r_pib, model.geom, model.M_dir_mu, model.kr_data,
+        a_eval, b_eval, al_eval, la_eval, cw, scale,
+        _metriplectic_pin_wall_m(model), _metriplectic_pin_wall_stilde(model), R)
 end
 
 @noinline function _lift_aug_clebsch_dissipation_jvp!(
@@ -2377,6 +2433,7 @@ end
         Jv_pia::AbstractMatrix,
         Jv_pib::AbstractMatrix,
         g::_ClebschGeom{T},
+        M_dir_mu::SimpleSplines.KroneckerMass{T, 2},
         kr::_ClebschKRData{T},
         a_eval::AbstractMatrix,
         b_eval::AbstractMatrix,
@@ -2389,6 +2446,8 @@ end
         cw::_MetriplecticClebschWorkspace{R},
         scale::R,
         mid_scale::R,
+        pin_m::Bool,
+        pin_st::Bool,
         ::Type{R}
 ) where {T, R}
     w = cw.base
@@ -2402,10 +2461,18 @@ end
         Jv_st[idx] += scale * cw.drst_diss[idx]
     end
 
-    SimpleSplines.mass_solve!(cw.mdot_hat, g.M_free_mu, cw.rm_diss, cw.work_free)
-    SimpleSplines.mass_solve!(cw.sdot_hat, g.M_free_mu, cw.rst_diss, cw.work_free)
-    SimpleSplines.mass_solve!(cw.dmdot_hat, g.M_free_mu, cw.drm_diss, cw.work_free)
-    SimpleSplines.mass_solve!(cw.dsdot_hat, g.M_free_mu, cw.drst_diss, cw.work_free)
+    _clebsch_solve_diss_rate!(
+        cw.mdot_hat, cw.rm_diss, g.M_free_mu, M_dir_mu,
+        cw.work_free, cw.work_dir, w.tmp_d, w.tmp_d2, pin_m)
+    _clebsch_solve_diss_rate!(
+        cw.sdot_hat, cw.rst_diss, g.M_free_mu, M_dir_mu,
+        cw.work_free, cw.work_dir, w.tmp_d, w.tmp_d2, pin_st)
+    _clebsch_solve_diss_rate!(
+        cw.dmdot_hat, cw.drm_diss, g.M_free_mu, M_dir_mu,
+        cw.work_free, cw.work_dir, w.tmp_d, w.tmp_d2, pin_m)
+    _clebsch_solve_diss_rate!(
+        cw.dsdot_hat, cw.drst_diss, g.M_free_mu, M_dir_mu,
+        cw.work_free, cw.work_dir, w.tmp_d, w.tmp_d2, pin_st)
     _clebsch_solve_KR!(cw.chi_hat, kr, cw.rvp_diss, cw.kr_tmp, cw.kr_hat)
     _clebsch_solve_KR!(cw.dchi_hat, kr, cw.drvp_diss, cw.kr_tmp, cw.kr_hat)
 
@@ -2544,9 +2611,10 @@ function _add_aug_clebsch_dissipation_jvp!(
         dm_in, dphi_in, dHm_hat, dT_hat, mid_scale, mid_scale, R)
 
     return _lift_aug_clebsch_dissipation_jvp!(
-        Jv_m, Jv_st, Jv_pia, Jv_pib, model.geom, model.kr_data,
+        Jv_m, Jv_st, Jv_pia, Jv_pib, model.geom, model.M_dir_mu, model.kr_data,
         a_eval, b_eval, al_eval, la_eval, da_in, db_in, dal_in, dla_in,
-        cw, scale, mid_scale, R)
+        cw, scale, mid_scale,
+        _metriplectic_pin_wall_m(model), _metriplectic_pin_wall_stilde(model), R)
 end
 
 # ---------------------------------------------------------------------------
@@ -2679,55 +2747,10 @@ function _clebsch_project_and_grad(
     return fR, fZ
 end
 
-# Evaluate the lifted symmetric PSD metric bracket (F, G)_Clebsch
-# from precomputed lifted tuples lift_F, lift_G = (; w_R, w_Z, Fhat_m, Fhat_st).
-function _clebsch_metric_bracket_from_lifts(
-        model::MetriplecticMHDAugmentedClebsch{T}, u::AbstractVector, lift_F, lift_G
+function _clebsch_metric_bracket_newtonian(
+        eta_v::T, zb_v::T, model::MetriplecticMHDAugmentedClebsch{T},
+        T_q::Matrix{T}, vR_q::Matrix{T}, vZ_q::Matrix{T}, lift_F, lift_G
 ) where {T}
-    lay = model.layout
-    fs_f = model.space.dynamical.m
-    fs_d = model.space.algebraic.phi
-
-    m_c = field_view(u, lay, :m)
-    st_c = field_view(u, lay, :stilde)
-    phi_c = field_view(u, lay, :phi)
-
-    m_q = fs_f.X0T * m_c * fs_f.Y0
-    st_q = fs_f.X0T * st_c * fs_f.Y0
-    p_R = fs_d.X1T * phi_c * fs_d.Y0
-    p_Z = fs_d.X0T * phi_c * fs_d.Y1
-    R_q = model.R_q
-    V_q = model.V_q
-    RW_u = model.RW_u
-    gamma = model.gamma
-    gm1 = gamma - one(T)
-    g_over_gm1 = gamma / gm1
-    half = inv(convert(T, 2))
-    third = inv(convert(T, 3))
-    two = convert(T, 2)
-    Q_R, Q_Z = size(m_q)
-
-    # Background thermodynamic fields T_q, H_m_q = mu_ch - k, and velocity v = (R*p_Z, -R*p_R)
-    T_q = Matrix{T}(undef, Q_R, Q_Z)
-    Hm_q = Matrix{T}(undef, Q_R, Q_Z)
-    vR_q = Matrix{T}(undef, Q_R, Q_Z)
-    vZ_q = Matrix{T}(undef, Q_R, Q_Z)
-    @inbounds for j in 1:Q_Z, i in 1:Q_R
-
-        r = R_q[i]
-        mv = m_q[i, j]
-        stv = st_q[i, j]
-        pr = p_R[i, j]
-        pz = p_Z[i, j]
-        s = stv / mv
-        Tv = gm1 * V_q[i] * (mv^gm1) * exp(gm1 * s)
-        T_q[i, j] = Tv
-        Hm_q[i, j] = (g_over_gm1 - s) * Tv - half * (r * r) * (pr * pr + pz * pz)
-        vR_q[i, j] = r * pz
-        vZ_q[i, j] = -r * pr
-    end
-
-    # Strain rates of v, w_F, w_G via B-spline projection onto V^0_Free
     vR_R, vR_Z = _clebsch_project_and_grad(model, vR_q)
     vZ_R, vZ_Z = _clebsch_project_and_grad(model, vZ_q)
     wFR_R, wFR_Z = _clebsch_project_and_grad(model, lift_F.w_R)
@@ -2735,56 +2758,21 @@ function _clebsch_metric_bracket_from_lifts(
     wGR_R, wGR_Z = _clebsch_project_and_grad(model, lift_G.w_R)
     wGZ_R, wGZ_Z = _clebsch_project_and_grad(model, lift_G.w_Z)
 
-    # Diffusive affinities
-    AF_q = lift_F.Fhat_m .- (Hm_q ./ T_q) .* lift_F.Fhat_st
-    BF_q = lift_F.Fhat_st ./ T_q
-    AG_q = lift_G.Fhat_m .- (Hm_q ./ T_q) .* lift_G.Fhat_st
-    BG_q = lift_G.Fhat_st ./ T_q
-    AF_R, AF_Z = _clebsch_project_and_grad(model, AF_q)
-    BF_R, BF_Z = _clebsch_project_and_grad(model, BF_q)
-    AG_R, AG_Z = _clebsch_project_and_grad(model, AG_q)
-    BG_R, BG_Z = _clebsch_project_and_grad(model, BG_q)
-
-    # Extract viscosity and Onsager coefficients (default unit coefficients if ideal)
-    eta_v = zero(T)
-    zb_v = zero(T)
-    D_v = zero(T)
-    kap_v = zero(T)
-    is_fick = true
-    function _accum_coeffs(d)
-        if d isa NewtonianViscosity
-            eta_v += convert(T, d.eta)
-            zb_v += convert(T, d.zeta_b)
-        elseif d isa JorekViscosity
-            eta_v += convert(T, d.eta)
-        elseif d isa OnsagerDiffusion
-            D_v += convert(T, d.D)
-            kap_v += convert(T, d.kappa)
-            is_fick = d.cross_coupling === :fickian
-        elseif d isa CompositeDissipation
-            for op in d.operators
-                _accum_coeffs(op)
-            end
-        end
-    end
-    model.dissipation === nothing || _accum_coeffs(model.dissipation)
-    if iszero(eta_v) && iszero(zb_v) && iszero(D_v) && iszero(kap_v)
-        eta_v = convert(T, 0.01)
-        D_v = convert(T, 0.01)
-        kap_v = convert(T, 0.01)
-    end
+    R_q = model.R_q
+    RW_u = model.RW_u
+    half = inv(convert(T, 2))
+    third = inv(convert(T, 3))
+    two = convert(T, 2)
     two_eta = two * eta_v
     c_iso_c = zb_v - two_eta * third
-    inv_gm1 = inv(gm1)
+    Q_R, Q_Z = size(T_q)
 
     acc = zero(T)
     @inbounds for j in 1:Q_Z, i in 1:Q_R
 
-        r = R_q[i]
-        inv_r = inv(r)
+        inv_r = inv(R_q[i])
         Tv = T_q[i, j]
         wV = RW_u[i, j]
-        # Viscous affinities: E(w_F) - (Fhat_st / T) * E(v)
         cF = lift_F.Fhat_st[i, j] / Tv
         cG = lift_G.Fhat_st[i, j] / Tv
 
@@ -2809,10 +2797,111 @@ function _clebsch_metric_bracket_from_lifts(
         tGZZ = two_eta * eGZZ + isoG
         tGph = two_eta * eGph + isoG
         tGRZ = two_eta * eGRZ
-        visc_pt = Tv * (eFRR * tGRR + eFZZ * tGZZ + eFph * tGph + two * eFRZ * tGRZ)
+        acc += wV * Tv * (eFRR * tGRR + eFZZ * tGZZ + eFph * tGph + two * eFRZ * tGRZ)
+    end
+    return convert(T, acc)
+end
 
-        # Onsager mass-heat term
-        nv = m_q[i, j] * model.inv_R2_q[i]
+function _clebsch_lift_streamfunction(
+        model::MetriplecticMHDAugmentedClebsch{T}, w_R::Matrix{T}, w_Z::Matrix{T}
+) where {T}
+    fs_d = model.space.algebraic.phi
+    qR_d, qZ_d = SimpleSplines.quadratures(fs_d.quadrature)
+    M_R_1 = Matrix{Float64}(SimpleSplines.weighted_matrix(qR_d, identity, 0, 0))
+    K_R_1 = Matrix{Float64}(SimpleSplines.weighted_matrix(qR_d, identity, 1, 1))
+    M_Z_1 = Matrix{Float64}(SimpleSplines.mass_matrix(qZ_d))
+    K_Z_1 = Matrix{Float64}(SimpleSplines.weighted_matrix(qZ_d, z -> one(T), 1, 1))
+    egR = LinearAlgebra.eigen(
+        LinearAlgebra.Symmetric(K_R_1), LinearAlgebra.Symmetric(M_R_1))
+    egZ = LinearAlgebra.eigen(
+        LinearAlgebra.Symmetric(K_Z_1), LinearAlgebra.Symmetric(M_Z_1))
+
+    W_u = fs_d.W_unweighted
+    rhs = Matrix{Float64}(
+        fs_d.X0 * (w_R .* W_u) * fs_d.Y1T .- fs_d.X1 * (w_Z .* W_u) * fs_d.Y0T)
+    hat = transpose(egR.vectors) * rhs * egZ.vectors
+    @inbounds for j in axes(hat, 2), i in axes(hat, 1)
+
+        hat[i, j] /= (egR.values[i] + egZ.values[j])
+    end
+    return Matrix{T}(egR.vectors * hat * transpose(egZ.vectors))
+end
+
+function _clebsch_metric_bracket_jorek(
+        d::JorekViscosity{T}, dw::_JorekViscosityWorkspace{T},
+        model::MetriplecticMHDAugmentedClebsch{T}, phi_c::AbstractMatrix,
+        T_q::Matrix{T}, lift_F, lift_G
+) where {T}
+    fs_d = model.space.algebraic.phi
+    nR_f, nZ_f = size(model.space.dynamical.m)
+    nR_d, nZ_d = size(fs_d)
+    Q_R, Q_Z = size(T_q)
+    ds = _get_jorek_scratch(dw, T, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z)
+
+    psi_F = _clebsch_lift_streamfunction(model, lift_F.w_R, lift_F.w_Z)
+    psi_G = _clebsch_lift_streamfunction(model, lift_G.w_R, lift_G.w_Z)
+    k = d.order
+    u_phi = Matrix{T}(undef, nR_d, nZ_d)
+    u_F = Matrix{T}(undef, nR_d, nZ_d)
+    u_G = Matrix{T}(undef, nR_d, nZ_d)
+    _mt_apply_A1_power!(u_phi, phi_c, k, dw, model.M_Z_dir_T, ds)
+    _mt_apply_A1_power!(u_F, psi_F, k, dw, model.M_Z_dir_T, ds)
+    _mt_apply_A1_power!(u_G, psi_G, k, dw, model.M_Z_dir_T, ds)
+
+    u_phi_q = fs_d.X0T * u_phi * fs_d.Y0
+    u_F_q = fs_d.X0T * u_F * fs_d.Y0
+    u_G_q = fs_d.X0T * u_G * fs_d.Y0
+    W_w = model.space.dynamical.m.W_weighted
+    eta_v = d.eta
+
+    acc = zero(T)
+    @inbounds for j in 1:Q_Z, i in 1:Q_R
+
+        Tv = T_q[i, j]
+        up = u_phi_q[i, j]
+        jF = u_F_q[i, j] - (lift_F.Fhat_st[i, j] / Tv) * up
+        jG = u_G_q[i, j] - (lift_G.Fhat_st[i, j] / Tv) * up
+        acc += (eta_v * W_w[i, j]) * Tv * (jF * jG)
+    end
+    return convert(T, acc)
+end
+
+function _clebsch_metric_bracket_onsager(
+        D_v::T, kap_v::T, is_type_b::Bool, is_fick::Bool,
+        model::MetriplecticMHDAugmentedClebsch{T},
+        m_q::Matrix{T}, T_q::Matrix{T}, Hm_A_q::Matrix{T},
+        vR_q::Matrix{T}, vZ_q::Matrix{T}, lift_F, lift_G
+) where {T}
+    if is_type_b
+        v2_q = vR_q .* vR_q .+ vZ_q .* vZ_q
+        Hm_use = Hm_A_q .+ v2_q
+        Fm_use = lift_F.Fhat_m .+ (lift_F.w_R .* vR_q .+ lift_F.w_Z .* vZ_q)
+        Gm_use = lift_G.Fhat_m .+ (lift_G.w_R .* vR_q .+ lift_G.w_Z .* vZ_q)
+    else
+        Hm_use = Hm_A_q
+        Fm_use = lift_F.Fhat_m
+        Gm_use = lift_G.Fhat_m
+    end
+
+    AF_q = Fm_use .- (Hm_use ./ T_q) .* lift_F.Fhat_st
+    BF_q = lift_F.Fhat_st ./ T_q
+    AG_q = Gm_use .- (Hm_use ./ T_q) .* lift_G.Fhat_st
+    BG_q = lift_G.Fhat_st ./ T_q
+    AF_R, AF_Z = _clebsch_project_and_grad(model, AF_q)
+    BF_R, BF_Z = _clebsch_project_and_grad(model, BF_q)
+    AG_R, AG_Z = _clebsch_project_and_grad(model, AG_q)
+    BG_R, BG_Z = _clebsch_project_and_grad(model, BG_q)
+
+    RW_u = model.RW_u
+    inv_R2_q = model.inv_R2_q
+    inv_gm1 = inv(model.gamma - one(T))
+    Q_R, Q_Z = size(T_q)
+
+    acc = zero(T)
+    @inbounds for j in 1:Q_Z, i in 1:Q_R
+
+        Tv = T_q[i, j]
+        nv = m_q[i, j] * inv_R2_q[i]
         Lmm, Lmq_s, Lqq_s = _onsager_scaled_mobility_pt(D_v, kap_v, nv, inv_gm1, is_fick)
         Lmq = Lmq_s * Tv
         Lqq = Lqq_s * (Tv * Tv)
@@ -2820,10 +2909,121 @@ function _clebsch_metric_bracket_from_lifts(
                  Lmq * (AF_R[i, j] * BG_R[i, j] + AF_Z[i, j] * BG_Z[i, j] +
                   BF_R[i, j] * AG_R[i, j] + BF_Z[i, j] * AG_Z[i, j]) +
                  Lqq * (BF_R[i, j] * BG_R[i, j] + BF_Z[i, j] * BG_Z[i, j])
-
-        acc += wV * (visc_pt + ons_pt)
+        acc += RW_u[i, j] * ons_pt
     end
     return convert(T, acc)
+end
+
+function _clebsch_metric_bracket_op(
+        d::NewtonianViscosity{T}, dw, model::MetriplecticMHDAugmentedClebsch{T},
+        m_q::Matrix{T}, phi_c::AbstractMatrix, T_q::Matrix{T}, Hm_A_q::Matrix{T},
+        vR_q::Matrix{T}, vZ_q::Matrix{T}, lift_F, lift_G
+) where {T}
+    return _clebsch_metric_bracket_newtonian(
+        d.eta, d.zeta_b, model, T_q, vR_q, vZ_q, lift_F, lift_G)
+end
+function _clebsch_metric_bracket_op(
+        d::JorekViscosity{T}, dw, model::MetriplecticMHDAugmentedClebsch{T},
+        m_q::Matrix{T}, phi_c::AbstractMatrix, T_q::Matrix{T}, Hm_A_q::Matrix{T},
+        vR_q::Matrix{T}, vZ_q::Matrix{T}, lift_F, lift_G
+) where {T}
+    return _clebsch_metric_bracket_jorek(d, dw, model, phi_c, T_q, lift_F, lift_G)
+end
+function _clebsch_metric_bracket_op(
+        d::OnsagerDiffusion{T}, dw, model::MetriplecticMHDAugmentedClebsch{T},
+        m_q::Matrix{T}, phi_c::AbstractMatrix, T_q::Matrix{T}, Hm_A_q::Matrix{T},
+        vR_q::Matrix{T}, vZ_q::Matrix{T}, lift_F, lift_G
+) where {T}
+    return _clebsch_metric_bracket_onsager(
+        d.D, d.kappa, d.coupling === :type_b, d.cross_coupling === :fickian,
+        model, m_q, T_q, Hm_A_q, vR_q, vZ_q, lift_F, lift_G)
+end
+function _clebsch_metric_bracket_tuple(
+        ::Tuple{}, ::Tuple{}, model::MetriplecticMHDAugmentedClebsch{T},
+        m_q::Matrix{T}, phi_c::AbstractMatrix, T_q::Matrix{T}, Hm_A_q::Matrix{T},
+        vR_q::Matrix{T}, vZ_q::Matrix{T}, lift_F, lift_G
+) where {T}
+    return zero(T)
+end
+function _clebsch_metric_bracket_tuple(
+        ops::Tuple, works::Tuple, model::MetriplecticMHDAugmentedClebsch{T},
+        m_q::Matrix{T}, phi_c::AbstractMatrix, T_q::Matrix{T}, Hm_A_q::Matrix{T},
+        vR_q::Matrix{T}, vZ_q::Matrix{T}, lift_F, lift_G
+) where {T}
+    first_val = _clebsch_metric_bracket_op(
+        first(ops), first(works), model, m_q, phi_c, T_q, Hm_A_q,
+        vR_q, vZ_q, lift_F, lift_G)
+    rest_val = _clebsch_metric_bracket_tuple(
+        Base.tail(ops), Base.tail(works), model, m_q, phi_c, T_q, Hm_A_q,
+        vR_q, vZ_q, lift_F, lift_G)
+    return convert(T, first_val + rest_val)
+end
+function _clebsch_metric_bracket_op(
+        c::CompositeDissipation, works::Tuple, model::MetriplecticMHDAugmentedClebsch{T},
+        m_q::Matrix{T}, phi_c::AbstractMatrix, T_q::Matrix{T}, Hm_A_q::Matrix{T},
+        vR_q::Matrix{T}, vZ_q::Matrix{T}, lift_F, lift_G
+) where {T}
+    return _clebsch_metric_bracket_tuple(
+        c.operators, works, model, m_q, phi_c, T_q, Hm_A_q, vR_q, vZ_q, lift_F, lift_G)
+end
+
+# Evaluate the lifted symmetric PSD metric bracket (F, G)_Clebsch
+# from precomputed lifted tuples lift_F, lift_G = (; w_R, w_Z, Fhat_m, Fhat_st).
+function _clebsch_metric_bracket_from_lifts(
+        model::MetriplecticMHDAugmentedClebsch{T}, u::AbstractVector, lift_F, lift_G
+) where {T}
+    lay = model.layout
+    fs_f = model.space.dynamical.m
+    fs_d = model.space.algebraic.phi
+
+    m_c = field_view(u, lay, :m)
+    st_c = field_view(u, lay, :stilde)
+    phi_c = field_view(u, lay, :phi)
+
+    m_q = fs_f.X0T * m_c * fs_f.Y0
+    st_q = fs_f.X0T * st_c * fs_f.Y0
+    p_R = fs_d.X1T * phi_c * fs_d.Y0
+    p_Z = fs_d.X0T * phi_c * fs_d.Y1
+    R_q = model.R_q
+    V_q = model.V_q
+    gamma = model.gamma
+    gm1 = gamma - one(T)
+    g_over_gm1 = gamma / gm1
+    half = inv(convert(T, 2))
+    Q_R, Q_Z = size(m_q)
+
+    # Background thermodynamic fields T_q, H_m_A_q = mu_ch - k, and velocity v = (R*p_Z, -R*p_R)
+    T_q = Matrix{T}(undef, Q_R, Q_Z)
+    Hm_A_q = Matrix{T}(undef, Q_R, Q_Z)
+    vR_q = Matrix{T}(undef, Q_R, Q_Z)
+    vZ_q = Matrix{T}(undef, Q_R, Q_Z)
+    @inbounds for j in 1:Q_Z, i in 1:Q_R
+
+        r = R_q[i]
+        mv = m_q[i, j]
+        stv = st_q[i, j]
+        pr = p_R[i, j]
+        pz = p_Z[i, j]
+        s = stv / mv
+        Tv = gm1 * V_q[i] * (mv^gm1) * exp(gm1 * s)
+        T_q[i, j] = Tv
+        Hm_A_q[i, j] = (g_over_gm1 - s) * Tv - half * (r * r) * (pr * pr + pz * pz)
+        vR_q[i, j] = r * pz
+        vZ_q[i, j] = -r * pr
+    end
+
+    if model.dissipation === nothing
+        c_def = convert(T, 0.01)
+        visc_val = _clebsch_metric_bracket_newtonian(
+            c_def, zero(T), model, T_q, vR_q, vZ_q, lift_F, lift_G)
+        ons_val = _clebsch_metric_bracket_onsager(
+            c_def, c_def, false, true, model, m_q, T_q, Hm_A_q,
+            vR_q, vZ_q, lift_F, lift_G)
+        return convert(T, visc_val + ons_val)
+    end
+    return _clebsch_metric_bracket_op(
+        model.dissipation, model.diss_work, model, m_q, phi_c, T_q, Hm_A_q,
+        vR_q, vZ_q, lift_F, lift_G)
 end
 
 function _clebsch_metric_bracket(
@@ -4164,7 +4364,7 @@ end
 @doc raw"""
     reinitialize_labels!(u::AbstractVector,
                          model::MetriplecticMHDAugmentedClebsch{T};
-                         axis::Symbol = :Z) -> AbstractVector
+                         axis = :Z) -> AbstractVector
 
 Reset the advected Lin labels ``(a, b) \leftarrow (\ln R, Z)`` in place on `u` while
 reconstructing the conjugate label momenta ``(\pi_a, \pi_b)`` from the residual vorticity
@@ -4185,7 +4385,7 @@ without mutating `u`.
 function reinitialize_labels!(
         u::AbstractVector,
         model::MetriplecticMHDAugmentedClebsch{T};
-        axis::Symbol = :Z
+        axis = :Z
 ) where {T}
     if axis !== :Z && axis !== :R
         throw(ArgumentError(
@@ -4214,10 +4414,16 @@ function reinitialize_labels!(
                 "reinitialize_labels!: $fname contains non-finite entries"))
         end
     end
-    _prepare_mt_elliptic!(model, m)
+    w = model.work
+    if _metriplectic_pin_wall_m(model)
+        copyto!(w.tmp_f, m)
+        _mt_pin_boundary!(w.tmp_f, model.space.dynamical.m.lift)
+        _prepare_mt_elliptic!(model, w.tmp_f)
+    else
+        _prepare_mt_elliptic!(model, m)
+    end
 
     # Residual vorticity varpi_res = M_dir_mu^{-1} R_dir' (T_bar(a, pi_a) + T_bar(b, pi_b))
-    w = model.work
     br = model.bracket
     bracket!(w.br_acc, br, a, pi_a)
     bracket!(w.br_out, br, b, pi_b)
@@ -4569,7 +4775,7 @@ function _verify_jvp(
 
     u_norm = convert(T, LinearAlgebra.norm(u))
     r_target = min(convert(T, 0.05), sqrt(sqrt(eps(T))))
-    h_base = r_target * (iszero(u_norm) ? one(T) : u_norm)
+    h_base = iszero(u_norm) ? r_target : r_target * min(one(T), u_norm)
     gm1 = model.gamma - one(T)
 
     max_rel = zero(T)
@@ -4643,25 +4849,162 @@ function _verify_invariants(
 ) where {T}
     lay = model.layout
     fs_f = model.space.dynamical.m
+    fs_d = model.space.algebraic.phi
     n = state_length(model)
     w = model.work
     sz_f = size(fs_f)
 
-    r = Vector{T}(undef, n)
-    residual!(r, model, u)
-    r_m = field_view(r, lay, :m)
-    r_st = field_view(r, lay, :stilde)
+    m = field_view(u, lay, :m)
+    stilde = field_view(u, lay, :stilde)
+    phi = field_view(u, lay, :phi)
 
+    # 1. Quadrature consistency of invariants
+    iu = invariants(model, u)
+    m_q = fs_f.X0T * m * fs_f.Y0
+    st_q = fs_f.X0T * stilde * fs_f.Y0
+    p_R = fs_d.X1T * phi * fs_d.Y0
+    p_Z = fs_d.X0T * phi * fs_d.Y1
+    W_w = fs_f.W_weighted
+
+    mass_quad = convert(T, sum(W_w .* m_q))
+    ent_quad = convert(T, sum(W_w .* st_q))
+    ml2_quad = convert(T, sum(W_w .* (m_q .* m_q)))
+    sl2_quad = convert(T, sum(W_w .* (st_q .* st_q)))
+    ms_quad = convert(T, sum(W_w .* (m_q .* st_q)))
+    ke_quad = convert(
+        T, inv(convert(T, 2)) * sum(m_q .* model.RW_u .* (p_R .* p_R .+ p_Z .* p_Z)))
+
+    ke_abs = abs(iu.kinetic_energy - ke_quad)
+    ke_scale = max(abs(iu.kinetic_energy), abs(ke_quad))
+    ke_ok = iszero(ke_scale) ? iszero(ke_abs) : _check_tol(ke_abs, ke_scale, atol, rtol)
+    ke_rel = iszero(ke_scale) ? ke_abs : ke_abs / ke_scale
+
+    m_q_abs = abs(iu.mass - mass_quad)
+    m_q_scale = max(abs(iu.mass), abs(mass_quad), one(T))
+    s_q_abs = abs(iu.entropy - ent_quad)
+    s_q_scale = max(abs(iu.entropy), abs(ent_quad), one(T))
+    ml2_q_abs = abs(iu.m_l2 - ml2_quad)
+    ml2_q_scale = max(abs(iu.m_l2), abs(ml2_quad), one(T))
+    sl2_q_abs = abs(iu.stilde_l2 - sl2_quad)
+    sl2_q_scale = max(abs(iu.stilde_l2), abs(sl2_quad), one(T))
+    ms_q_abs = abs(iu.m_stilde_cross - ms_quad)
+    ms_q_scale = max(abs(iu.m_stilde_cross), abs(ms_quad), one(T))
+
+    ab_q_ok = true
+    if model isa MetriplecticMHDAugmentedClebsch
+        a_c = field_view(u, lay, :a)
+        b_c = field_view(u, lay, :b)
+        a_R = fs_f.X1T * a_c * fs_f.Y0
+        a_Z = fs_f.X0T * a_c * fs_f.Y1
+        b_R = fs_f.X1T * b_c * fs_f.Y0
+        b_Z = fs_f.X0T * b_c * fs_f.Y1
+        ab_quad = zero(T)
+        Q_R, Q_Z = size(a_R)
+        @inbounds for j in 1:Q_Z, i in 1:Q_R
+
+            ab_quad += W_w[i, j] * model.R_q[i] *
+                       (a_R[i, j] * b_Z[i, j] - a_Z[i, j] * b_R[i, j])
+        end
+        mu_exact = (model.Z_max - model.Z_min) * log(model.R_max / model.R_min)
+        jac_quad = convert(T, ab_quad / mu_exact)
+        ab_abs = abs(iu.label_jacobian_mean - jac_quad)
+        ab_scale = max(abs(iu.label_jacobian_mean), abs(jac_quad), one(T))
+        ab_q_ok = _check_tol(ab_abs, ab_scale, atol, rtol)
+    end
+
+    quad_ok = ke_ok && ab_q_ok &&
+              _check_tol(m_q_abs, m_q_scale, atol, rtol) &&
+              _check_tol(s_q_abs, s_q_scale, atol, rtol) &&
+              _check_tol(ml2_q_abs, ml2_q_scale, atol, rtol) &&
+              _check_tol(sl2_q_abs, sl2_q_scale, atol, rtol) &&
+              _check_tol(ms_q_abs, ms_q_scale, atol, rtol)
+
+    # 2. Semi-discrete residuals (full and pure reversible) and T-parity
     is_ideal = !(model isa MetriplecticMHDAugmentedClebsch) || model.dissipation === nothing
     unpinned = !(model isa MetriplecticMHDAugmentedClebsch) ||
                !_metriplectic_pin_wall(model)
+
+    r = Vector{T}(undef, n)
+    residual!(r, model, u)
+    r_rev = if is_ideal
+        r
+    else
+        rv = Vector{T}(undef, n)
+        _aug_rev_residual!(rv, model.geom, lay, model.bracket, u, w, false, T)
+        rv
+    end
+
+    u_rev = time_reversal(model, u)
+    r_rev_u = Vector{T}(undef, n)
+    if is_ideal
+        residual!(r_rev_u, model, u_rev)
+    else
+        _aug_rev_residual!(r_rev_u, model.geom, lay, model.bracket, u_rev, w, false, T)
+    end
+    Tr_rev = Vector{T}(undef, n)
+    time_reversal!(Tr_rev, model, r_rev)
+    n_dyn = n - length(phi)
+    tp_abs = convert(T, LinearAlgebra.norm(view(Tr_rev, 1:n_dyn) .+ view(r_rev_u, 1:n_dyn)))
+    tp_scale = max(
+        convert(T, LinearAlgebra.norm(view(r_rev, 1:n_dyn))),
+        convert(T, LinearAlgebra.norm(view(r_rev_u, 1:n_dyn))),
+        one(T))
+    tp_ok = _check_tol(tp_abs, tp_scale, atol, rtol)
+    tp_rel = tp_abs / tp_scale
+
+    if !is_ideal && unpinned
+        r_full_u = Vector{T}(undef, n)
+        residual!(r_full_u, model, u_rev)
+        r_diss = r .- r_rev
+        r_diss_u = r_full_u .- r_rev_u
+        Tr_diss = Vector{T}(undef, n)
+        time_reversal!(Tr_diss, model, r_diss)
+        tpd_abs = convert(
+            T, LinearAlgebra.norm(view(Tr_diss, 1:n_dyn) .- view(r_diss_u, 1:n_dyn)))
+        tpd_scale = max(
+            convert(T, LinearAlgebra.norm(view(r_diss, 1:n_dyn))),
+            convert(T, LinearAlgebra.norm(view(r_diss_u, 1:n_dyn))),
+            one(T))
+        tp_ok &= _check_tol(tpd_abs, tpd_scale, atol, rtol)
+        tp_rel = max(tp_rel, tpd_abs / tpd_scale)
+    end
+
+    # 3. Semi-discrete canonical energy rate dH_rev/dt = 0 (exact for all states; full dH/dt
+    #    when ideal), plus mass conservation, entropy law, and ideal Casimir rates.
+    udot_q = Matrix{T}(undef, sz_f...)
+    udot_p = Matrix{T}(undef, sz_f...)
+    e_sum = zero(T)
+    e_scale = zero(T)
+    pairs = model isa MetriplecticMHDAugmentedClebsch ?
+            ((:m, :alpha), (:stilde, :lambda), (:a, :pi_a), (:b, :pi_b)) :
+            ((:m, :alpha), (:stilde, :lambda))
+    for (qn, pn) in pairs
+        rq = field_view(r_rev, lay, qn)
+        rp = field_view(r_rev, lay, pn)
+        SimpleSplines.mass_solve!(udot_q, model.M_free_mu, rq, w.work_free)
+        SimpleSplines.mass_solve!(udot_p, model.M_free_mu, rp, w.work_free)
+        t1 = -convert(T, LinearAlgebra.dot(rp, udot_q))
+        t2 = convert(T, LinearAlgebra.dot(rq, udot_p))
+        e_sum += t1 + t2
+        e_scale += abs(t1) + abs(t2)
+    end
+    e_rate = abs(e_sum)
+    e_ok = iszero(e_scale) ? iszero(e_rate) : _check_tol(e_rate, e_scale, atol, rtol)
+    e_rel = iszero(e_scale) ? e_rate : e_rate / e_scale
+
+    r_m = field_view(r, lay, :m)
+    r_st = field_view(r, lay, :stilde)
 
     m_ok = true
     m_rel = zero(T)
     s_ok = true
     s_rel = zero(T)
-    tp_ok = true
-    tp_rel = zero(T)
+    ml2_ok = true
+    ml2_rel = zero(T)
+    sl2_ok = true
+    sl2_rel = zero(T)
+    ms_ok = true
+    ms_rel = zero(T)
 
     if unpinned
         m_dot = Matrix{T}(undef, sz_f...)
@@ -4672,35 +5015,66 @@ function _verify_invariants(
             convert(T, LinearAlgebra.norm(r_m)))
         m_ok = iszero(m_scale) ? iszero(m_rate) : _check_tol(m_rate, m_scale, atol, rtol)
         m_rel = iszero(m_scale) ? m_rate : m_rate / m_scale
-    end
 
-    if is_ideal && unpinned
         st_dot = Matrix{T}(undef, sz_f...)
         SimpleSplines.mass_solve!(st_dot, model.M_free_mu, r_st, w.work_free)
-        s_rate = abs(convert(T, LinearAlgebra.dot(model.iota_free_mu, st_dot)))
+        s_signed = convert(T, LinearAlgebra.dot(model.iota_free_mu, st_dot))
         s_scale = max(
             convert(T, LinearAlgebra.norm(model.iota_free_mu) * LinearAlgebra.norm(st_dot)),
             convert(T, LinearAlgebra.norm(r_st)))
-        s_ok = iszero(s_scale) ? iszero(s_rate) : _check_tol(s_rate, s_scale, atol, rtol)
-        s_rel = iszero(s_scale) ? s_rate : s_rate / s_scale
+        if is_ideal
+            s_rate = abs(s_signed)
+            s_ok = iszero(s_scale) ? iszero(s_rate) :
+                   _check_tol(s_rate, s_scale, atol, rtol)
+            s_rel = iszero(s_scale) ? s_rate : s_rate / s_scale
 
-        u_rev = time_reversal(model, u)
-        r_rev = Vector{T}(undef, n)
-        Tr = Vector{T}(undef, n)
-        residual!(r_rev, model, u_rev)
-        time_reversal!(Tr, model, r)
-        n_dyn = n - length(field_view(u, lay, :phi))
-        tp_abs = convert(T, LinearAlgebra.norm(view(Tr, 1:n_dyn) .+ view(r_rev, 1:n_dyn)))
-        tp_scale = max(
-            convert(T, LinearAlgebra.norm(view(r, 1:n_dyn))),
-            convert(T, LinearAlgebra.norm(view(r_rev, 1:n_dyn))),
-            one(T))
-        tp_ok = _check_tol(tp_abs, tp_scale, atol, rtol)
-        tp_rel = tp_abs / tp_scale
+            two = convert(T, 2)
+            ml2_rate = two * abs(convert(T, LinearAlgebra.dot(m, r_m)))
+            ml2_scale = two * convert(T, LinearAlgebra.norm(m) * LinearAlgebra.norm(r_m))
+            ml2_ok = iszero(ml2_scale) ? iszero(ml2_rate) :
+                     _check_tol(ml2_rate, ml2_scale, atol, rtol)
+            ml2_rel = iszero(ml2_scale) ? ml2_rate : ml2_rate / ml2_scale
+
+            sl2_rate = two * abs(convert(T, LinearAlgebra.dot(stilde, r_st)))
+            sl2_scale = two *
+                        convert(T, LinearAlgebra.norm(stilde) * LinearAlgebra.norm(r_st))
+            sl2_ok = iszero(sl2_scale) ? iszero(sl2_rate) :
+                     _check_tol(sl2_rate, sl2_scale, atol, rtol)
+            sl2_rel = iszero(sl2_scale) ? sl2_rate : sl2_rate / sl2_scale
+
+            ms_rate = abs(convert(
+                T, LinearAlgebra.dot(stilde, r_m) + LinearAlgebra.dot(m, r_st)))
+            ms_scale = convert(T,
+                LinearAlgebra.norm(stilde) * LinearAlgebra.norm(r_m) +
+                LinearAlgebra.norm(m) * LinearAlgebra.norm(r_st))
+            ms_ok = iszero(ms_scale) ? iszero(ms_rate) :
+                    _check_tol(ms_rate, ms_scale, atol, rtol)
+            ms_rel = iszero(ms_scale) ? ms_rate : ms_rate / ms_scale
+        else
+            # Second Law: instantaneous entropy production dS/dt >= 0 (within tolerance)
+            if !isfinite(s_signed)
+                s_ok = false
+                s_rel = convert(T, NaN)
+            elseif s_signed < zero(T)
+                s_neg = -s_signed
+                s_ok = iszero(s_scale) ? iszero(s_neg) :
+                       _check_tol(s_neg, s_scale, atol, rtol)
+                s_rel = iszero(s_scale) ? s_neg : s_neg / s_scale
+            end
+        end
     end
 
-    return m_ok && s_ok && tp_ok,
-    (; mass = convert(T, m_rel), entropy = convert(T, s_rel), t_parity = convert(T, tp_rel))
+    all_ok = quad_ok && tp_ok && e_ok && m_ok && s_ok && ml2_ok && sl2_ok && ms_ok
+    errs = (;
+        energy = convert(T, max(ke_rel, e_rel)),
+        mass = convert(T, max(m_q_abs / m_q_scale, m_rel)),
+        entropy = convert(T, max(s_q_abs / s_q_scale, s_rel)),
+        m_l2 = convert(T, max(ml2_q_abs / ml2_q_scale, ml2_rel)),
+        stilde_l2 = convert(T, max(sl2_q_abs / sl2_q_scale, sl2_rel)),
+        m_stilde_cross = convert(T, max(ms_q_abs / ms_q_scale, ms_rel)),
+        t_parity = convert(T, tp_rel)
+    )
+    return all_ok, errs
 end
 
 # ---------------------------------------------------------------------------
@@ -4822,6 +5196,18 @@ function _project_smooth_clebsch_mode!(
     return dst
 end
 
+@doc raw"""
+    blob_metriplectic_mhd(model::MetriplecticMHDClebsch{T};
+                          blobs = ((convert(T, 9.85), zero(T), convert(T, 0.08), one(T), convert(T, 20.0)),),
+                          alpha0 = zero(T),
+                          lambda0 = zero(T)) -> Vector{T}
+
+Construct a flat initial state vector `(m, stilde, alpha, lambda, phi)` for
+[`MetriplecticMHDClebsch`](@ref) with Gaussian density and temperature blobs above
+`(n_bg, T_bg)`, smooth Clebsch momentum amplitudes `alpha0` and `lambda0`, and exact
+streamfunction projection via [`project_constraints!`](@ref). Starting from rest
+(`alpha0 = lambda0 = 0`) yields exact ``\Phi = 0``.
+"""
 function blob_metriplectic_mhd(
         model::MetriplecticMHDClebsch{T};
         blobs = ((
@@ -4844,6 +5230,32 @@ function blob_metriplectic_mhd(
     return u
 end
 
+@doc raw"""
+    blob_metriplectic_mhd(model::MetriplecticMHDAugmentedClebsch{T};
+                          blobs = ((convert(T, 9.85), zero(T), convert(T, 0.08), one(T), convert(T, 20.0)),),
+                          phi0 = zero(T),
+                          alpha0 = zero(T),
+                          lambda0 = zero(T),
+                          pi_a0 = zero(T),
+                          pi_b0 = zero(T),
+                          axis = nothing) -> Vector{T}
+
+Construct a flat initial state vector `(m, stilde, a, b, alpha, lambda, pi_a, pi_b, phi)` for
+[`MetriplecticMHDAugmentedClebsch`](@ref) initialized with canonical Lin labels
+``(a, b) = (\ln R, Z)`` (``\{a, b\} \equiv 1``) and Gaussian density and temperature blobs
+above `(n_bg, T_bg)`, enforcing wall pinning under `wall_bc === :dirichlet` and projecting
+``\Phi`` via [`project_constraints!`](@ref).
+
+Two mutually exclusive modes initialize the Lin-label momenta ``(\pi_a, \pi_b)``:
+
+- `phi0 == 0` (default): projects smooth modes with amplitudes `pi_a0` and `pi_b0`; passing a
+  non-`nothing` `axis` throws `ArgumentError`. Starting from rest (`phi0 = alpha0 = lambda0 =
+  pi_a0 = pi_b0 = 0`) yields exact ``\Phi = 0``.
+- `phi0 != 0`: reconstructs ``(\pi_a, \pi_b)`` along `axis` (`:Z` when `axis === nothing`,
+  or `:R`) so that the total canonical vorticity matches the target streamfunction mode of
+  amplitude `phi0`; passing nonzero `pi_a0` or `pi_b0` alongside nonzero `phi0` throws
+  `ArgumentError`.
+"""
 function blob_metriplectic_mhd(
         model::MetriplecticMHDAugmentedClebsch{T};
         blobs = ((
@@ -4853,11 +5265,11 @@ function blob_metriplectic_mhd(
         lambda0 = zero(T),
         pi_a0 = zero(T),
         pi_b0 = zero(T),
-        axis::Symbol = :Z
+        axis = nothing
 ) where {T}
-    if axis !== :Z && axis !== :R
+    if axis !== nothing && axis !== :Z && axis !== :R
         throw(ArgumentError(
-            "blob_metriplectic_mhd: axis must be :Z or :R, got $(repr(axis))"))
+            "blob_metriplectic_mhd: axis must be nothing, :Z, or :R, got $(repr(axis))"))
     end
     parsed = _parse_mt_blobs(blobs, T; fn = "blob_metriplectic_mhd")
     p0 = _validate_mt_clebsch_amp("blob_metriplectic_mhd", "phi0", phi0, T)
@@ -4865,6 +5277,16 @@ function blob_metriplectic_mhd(
     la0 = _validate_mt_clebsch_amp("blob_metriplectic_mhd", "lambda0", lambda0, T)
     pa0 = _validate_mt_clebsch_amp("blob_metriplectic_mhd", "pi_a0", pi_a0, T)
     pb0 = _validate_mt_clebsch_amp("blob_metriplectic_mhd", "pi_b0", pi_b0, T)
+
+    if !iszero(p0) && (!iszero(pa0) || !iszero(pb0))
+        throw(ArgumentError(
+            "blob_metriplectic_mhd: phi0 cannot be combined with nonzero pi_a0 or pi_b0, " *
+            "got phi0 = $p0, pi_a0 = $pa0, pi_b0 = $pb0"))
+    end
+    if iszero(p0) && axis !== nothing
+        throw(ArgumentError(
+            "blob_metriplectic_mhd: axis applies only when phi0 != 0, got phi0 = $p0 and axis = $(repr(axis))"))
+    end
 
     lay = model.layout
     u = zeros(T, state_length(model))
@@ -4920,7 +5342,8 @@ function blob_metriplectic_mhd(
         end
         vp_res = w.tmp_d2
         SimpleSplines.mass_solve!(vp_res, model.M_dir_mu, w.tmp_d, w.work_dir)
-        _reconstruct_label_momenta_from_varpi_res!(pia_c, pib_c, vp_res, model, axis)
+        axis_eff = axis === nothing ? :Z : axis
+        _reconstruct_label_momenta_from_varpi_res!(pia_c, pib_c, vp_res, model, axis_eff)
     else
         _project_smooth_clebsch_mode!(pia_c, model, pa0, 3)
         _project_smooth_clebsch_mode!(pib_c, model, pb0, 4)

@@ -787,7 +787,9 @@ end
             for m in Any[
                 MetriplecticMHDClebsch(mR, mZ, 2),
                 MetriplecticMHDAugmentedClebsch(mR, mZ, 2),
-                MetriplecticMHDAugmentedClebsch(mR, mZ, 2; dissipation = diss)
+                MetriplecticMHDAugmentedClebsch(mR, mZ, 2; dissipation = diss),
+                MetriplecticMHDAugmentedClebsch(
+                    mR, mZ, 2; dissipation = diss, wall_bc = :dirichlet)
             ]
                 pc = MetriplecticMHDPreconditioner(m)
                 n = state_length(m)

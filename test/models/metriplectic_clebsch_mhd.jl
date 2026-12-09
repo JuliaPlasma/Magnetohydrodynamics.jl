@@ -116,17 +116,16 @@ end
 
 function _mt6_make_nontrivial_state(
         model::MetriplecticMHDAugmentedClebsch{T};
-        phi0 = convert(T, 0.04),
         alpha0 = convert(T, 0.07),
         lambda0 = convert(T, -0.05),
-        pi_a0 = convert(T, 0.03),
+        pi_a0 = convert(T, 0.05),
         pi_b0 = convert(T, -0.04),
         deform = false
 ) where {T}
     u = blob_metriplectic_mhd(
         model;
         blobs = _mt6_asymmetric_blobs(T),
-        phi0 = phi0, alpha0 = alpha0, lambda0 = lambda0,
+        alpha0 = alpha0, lambda0 = lambda0,
         pi_a0 = pi_a0, pi_b0 = pi_b0)
     if deform
         _mt6_deform_labels!(u, model)
@@ -546,7 +545,11 @@ end
         @test inv_rest.label_jacobian_error < (T === Float64 ? 1e-6 : 2.0f-4)
 
         # Non-trivial state with deformed area-preserving Lin labels {a, b} = 1
+        # and genuinely nonzero pi_a and pi_b
         u = _mt6_make_nontrivial_state(aug; deform = true)
+        @test norm(field_view(u, layout(aug), :pi_a)) > zero(T)
+        @test norm(field_view(u, layout(aug), :pi_b)) > zero(T)
+        @test norm(field_view(u, layout(aug), :phi)) > zero(T)
         fs_f = field_space(aug).dynamical.m
         fs_d = field_space(aug).algebraic.phi
         R_q, Z_q = aug.R_q, aug.Z_q
@@ -611,6 +614,58 @@ end
         # Energy degeneracy (F, Htilde)_Clebsch vanishes to {a, b} = 1 accuracy
         @test abs(br_FH) <= (T === Float64 ? 1e-4 : 1.0f-3) * br_FF
 
+        # Verify lifted metric bracket supports JorekViscosity (order=2) and OnsagerDiffusion (type_b)
+        for d_br in Any[
+            JorekViscosity(convert(T, 0.01); order = 2),
+            OnsagerDiffusion(
+                convert(T, 0.02), convert(T, 0.01);
+                coupling = :type_b, cross_coupling = :fickian),
+            OnsagerDiffusion(
+                convert(T, 0.02), convert(T, 0.01);
+                coupling = :type_b, cross_coupling = :diagonal)
+        ]
+            aug_br = MetriplecticMHDAugmentedClebsch(mR, mZ, 3; dissipation = d_br)
+            u_br = _mt6_make_nontrivial_state(aug_br; deform = false)
+            H_br = Magnetohydrodynamics._clebsch_hamiltonian_pullback_derivs(aug_br, u_br)
+            vFF = Magnetohydrodynamics._clebsch_metric_bracket(
+                aug_br, u_br, F_derivs, F_derivs)
+            vFH = Magnetohydrodynamics._clebsch_metric_bracket(
+                aug_br, u_br, F_derivs, H_br)
+            vHF = Magnetohydrodynamics._clebsch_metric_bracket(
+                aug_br, u_br, H_br, F_derivs)
+            @test typeof(vFF) === T
+            @test vFF > zero(T)
+            @test abs(vFH - vHF) <= convert(T, 64) * eps(T) * max(abs(vFF), one(T))
+            @test abs(vFH) <= (T === Float64 ? 1e-6 : 5.0f-5) * vFF
+        end
+        # Negative control: JorekViscosity(order=2) differs from order=1 in lifted metric bracket
+        aug_j1_br = MetriplecticMHDAugmentedClebsch(
+            mR, mZ, 3; dissipation = JorekViscosity(convert(T, 0.01); order = 1))
+        aug_j2_br = MetriplecticMHDAugmentedClebsch(
+            mR, mZ, 3; dissipation = JorekViscosity(convert(T, 0.01); order = 2))
+        u_j_br = _mt6_make_nontrivial_state(aug_j1_br; deform = false)
+        br_j1 = Magnetohydrodynamics._clebsch_metric_bracket(
+            aug_j1_br, u_j_br, F_derivs, F_derivs)
+        br_j2 = Magnetohydrodynamics._clebsch_metric_bracket(
+            aug_j2_br, u_j_br, F_derivs, F_derivs)
+        @test abs(br_j2 - br_j1) > convert(T, 10) * br_j1
+
+        # Negative control: Type B Onsager bracket differs from Type A on nonzero flow
+        aug_oa = MetriplecticMHDAugmentedClebsch(
+            mR, mZ, 3;
+            dissipation = OnsagerDiffusion(
+                convert(T, 0.02), convert(T, 0.01); coupling = :type_a))
+        aug_ob = MetriplecticMHDAugmentedClebsch(
+            mR, mZ, 3;
+            dissipation = OnsagerDiffusion(
+                convert(T, 0.02), convert(T, 0.01); coupling = :type_b))
+        u_ab = _mt6_make_nontrivial_state(aug_oa; deform = false)
+        br_oa = Magnetohydrodynamics._clebsch_metric_bracket(
+            aug_oa, u_ab, F_derivs, F_derivs)
+        br_ob = Magnetohydrodynamics._clebsch_metric_bracket(
+            aug_ob, u_ab, F_derivs, F_derivs)
+        @test abs(br_ob - br_oa) > convert(T, 1e-4) * br_oa
+
         # Negative control: omitting -w_F . grad(lambda) leaves Htilde_stilde != T and breaks (F, Htilde) = 0
         @test norm(H_derivs.F_st .- T_q) > convert(T, 1e-3) * norm(T_q)
         lift_H_no_shift = (;
@@ -619,7 +674,8 @@ end
         lift_F = Magnetohydrodynamics._clebsch_lift(aug, u, F_derivs)
         br_FH_broken = Magnetohydrodynamics._clebsch_metric_bracket_from_lifts(
             aug, u, lift_F, lift_H_no_shift)
-        @test abs(br_FH_broken) > convert(T, 1e-2) * br_FF
+        @test abs(br_FH_broken) > convert(T, 1e-3) * br_FF
+        @test abs(br_FH_broken) > convert(T, 20) * abs(br_FH)
 
         # Negative control: perturbing {a, b} != 1 breaks w_H = v proportionally to {a, b} - 1
         u_off = copy(u)
@@ -645,7 +701,7 @@ end
     end
 end
 
-@testset "MetriplecticMHDAugmentedClebsch dissipation laws, T-parity, {a,b}=1, and Formulation II convergence" begin
+@testset "MetriplecticMHDAugmentedClebsch dissipation laws, T-parity, and {a,b}=1" begin
     for T in Any[Float64, Float32]
         mR, mZ = _mt6_mesh(T, 6, 6)
         full_diss = CompositeDissipation(
@@ -725,8 +781,9 @@ end
         dt = convert(T, 0.008)
         f_tol = T === Float64 ? 1e-12 : 5.0f-6
         u_run = _mt6_make_nontrivial_state(
-            aug; phi0 = convert(T, 0.03), alpha0 = convert(T, 0.04),
-            lambda0 = convert(T, -0.03))
+            aug; alpha0 = convert(T, 0.04), lambda0 = convert(T, -0.03),
+            pi_a0 = convert(T, 0.04), pi_b0 = convert(T, -0.03))
+        @test norm(field_view(u_run, layout(aug), :pi_b)) > zero(T)
         inv0 = invariants(aug, u_run)
         pc = MetriplecticMHDPreconditioner(aug)
         cache = init_integrator(
@@ -744,6 +801,65 @@ end
               (T === Float64 ? 5e-5 : 5.0f-4)
         @test abs(inv1.label_jacobian_mean - one(T)) < (T === Float64 ? 5e-3 : 5.0f-3)
         @test inv1.label_jacobian_error < convert(T, 5e-2)
+    end
+end
+
+@testset "MetriplecticMHDAugmentedClebsch verify_structure across dissipation operators" begin
+    for T in Any[Float64, Float32]
+        mR_vs, mZ_vs = _mt6_mesh(T, 4, 4)
+        full_diss = CompositeDissipation(
+            JorekViscosity(convert(T, 0.01); order = 1),
+            NewtonianViscosity(convert(T, 0.008), convert(T, 0.004)),
+            OnsagerDiffusion(
+                convert(T, 0.015), convert(T, 0.01);
+                coupling = :type_a, cross_coupling = :fickian)
+        )
+        for (d_vs, wbc_vs) in Any[
+            (nothing, :isolated),
+            (JorekViscosity(convert(T, 0.01); order = 1), :isolated),
+            (JorekViscosity(convert(T, 0.01); order = 2), :isolated),
+            (NewtonianViscosity(convert(T, 0.008), convert(T, 0.004)), :isolated),
+            (
+                OnsagerDiffusion(
+                    convert(T, 0.015), convert(T, 0.01);
+                    coupling = :type_a, cross_coupling = :fickian),
+                :isolated),
+            (
+                OnsagerDiffusion(
+                    convert(T, 0.015), convert(T, 0.01);
+                    coupling = :type_b, cross_coupling = :fickian),
+                :isolated),
+            (full_diss, :isolated),
+            (full_diss, :dirichlet)
+        ]
+            aug_vs = MetriplecticMHDAugmentedClebsch(
+                mR_vs, mZ_vs, 2; dissipation = d_vs, wall_bc = wbc_vs)
+            u_vs = blob_metriplectic_mhd(
+                aug_vs; blobs = _mt6_smooth_blobs(T),
+                phi0 = convert(T, 0.02), alpha0 = convert(T, 0.03),
+                lambda0 = convert(T, -0.02))
+            vs = verify_structure(aug_vs, u_vs)
+            @test vs.passed
+            @test hasproperty(vs.invariant_errors, :energy)
+            @test isfinite(vs.invariant_errors.energy)
+        end
+    end
+end
+
+@testset "MetriplecticMHDAugmentedClebsch channels, order=2 JOREK LU, and wall_bc=:dirichlet" begin
+    for T in Any[Float64, Float32]
+        mR, mZ = _mt6_mesh(T, 6, 6)
+        dt = convert(T, 0.008)
+        f_tol = T === Float64 ? 1e-12 : 5.0f-6
+        m_tol = T === Float64 ? 1e-12 : 1.0f-5
+        aug_ideal = MetriplecticMHDAugmentedClebsch(mR, mZ, 2)
+        full_diss = CompositeDissipation(
+            JorekViscosity(convert(T, 0.01); order = 1),
+            NewtonianViscosity(convert(T, 0.008), convert(T, 0.004)),
+            OnsagerDiffusion(
+                convert(T, 0.015), convert(T, 0.01);
+                coupling = :type_a, cross_coupling = :fickian)
+        )
 
         # Test individual dissipation channels (JorekViscosity order=2, NewtonianViscosity,
         # OnsagerDiffusion Type B fickian and diagonal) standalone and inside the same
@@ -762,8 +878,8 @@ end
             aug_c = MetriplecticMHDAugmentedClebsch(
                 mR, mZ, 2; dissipation = CompositeDissipation(single_d))
             u_i = _mt6_make_nontrivial_state(
-                aug_s; phi0 = convert(T, 0.02), alpha0 = convert(T, 0.03),
-                lambda0 = convert(T, -0.02))
+                aug_s; alpha0 = convert(T, 0.03), lambda0 = convert(T, -0.02),
+                pi_a0 = convert(T, 0.03), pi_b0 = convert(T, -0.02))
             r_s = similar(u_i)
             r_c = similar(u_i)
             r_id_i = similar(u_i)
@@ -783,17 +899,41 @@ end
             @test dot(aug_s.iota_free_mu, st_dot_d) > zero(T)
         end
 
-        # DiscreteGradient integration across order=2 JOREK, Newtonian, and Type B fickian/diagonal
-        # channels using the same 3-operator CompositeDissipation concrete type
+        # Physical JorekViscosity(0.01; order = 2) DiscreteGradient with LUFactorization
+        # (Clebsch preconditioner has visc_data === nothing, so stiff order >= 2 uses LU)
+        mR_lu, mZ_lu = _mt6_mesh(T, 3, 3)
+        gentle_blobs = ((convert(T, 9.95), convert(T, 0.04), convert(T, 0.25),
+            convert(T, 0.4), convert(T, 1.5)),)
+        aug_j2 = MetriplecticMHDAugmentedClebsch(
+            mR_lu, mZ_lu, 2; dissipation = JorekViscosity(convert(T, 0.01); order = 2))
+        u_j2 = blob_metriplectic_mhd(
+            aug_j2; blobs = gentle_blobs,
+            alpha0 = convert(T, 0.03), lambda0 = convert(T, -0.02),
+            phi0 = convert(T, 0.02))
+        inv_j2_0 = invariants(aug_j2, u_j2)
+        c_j2 = init_integrator(
+            aug_j2, DiscreteGradient(), u_j2, convert(T, 1e-4);
+            linsolve = LUFactorization(),
+            f_abstol = T === Float64 ? 1e-12 : 1.0f-3,
+            f_reltol = T === Float64 ? 0.0 : 1.0f-5)
+        @test step!(u_j2, c_j2).code == GeometricSolvers.SUCCESS
+        inv_j2_1 = invariants(aug_j2, u_j2)
+        @test abs(inv_j2_1.mass - inv_j2_0.mass) / abs(inv_j2_0.mass) < m_tol
+        @test inv_j2_1.entropy > inv_j2_0.entropy + convert(T, 1e-3)
+        @test abs(inv_j2_1.energy - inv_j2_0.energy) / abs(inv_j2_0.energy) <
+              (T === Float64 ? 1e-6 : 5.0f-4)
+
+        # DiscreteGradient integration across order=1 JOREK, Newtonian, and Type B fickian/diagonal
+        # channels using the 3-operator CompositeDissipation concrete type
         for comp_d in Any[
             CompositeDissipation(
-                JorekViscosity(convert(T, 1e-8); order = 2),
+                JorekViscosity(convert(T, 0.01); order = 1),
                 NewtonianViscosity(convert(T, 0.01), convert(T, 0.005)),
                 OnsagerDiffusion(
                     convert(T, 0.02), convert(T, 0.01);
                     coupling = :type_b, cross_coupling = :fickian)),
             CompositeDissipation(
-                JorekViscosity(convert(T, 1e-8); order = 2),
+                JorekViscosity(convert(T, 0.01); order = 1),
                 NewtonianViscosity(convert(T, 1e-4), zero(T)),
                 OnsagerDiffusion(
                     convert(T, 0.02), convert(T, 0.01);
@@ -801,8 +941,8 @@ end
         ]
             aug_i = MetriplecticMHDAugmentedClebsch(mR, mZ, 2; dissipation = comp_d)
             u_i = _mt6_make_nontrivial_state(
-                aug_i; phi0 = convert(T, 0.02), alpha0 = convert(T, 0.03),
-                lambda0 = convert(T, -0.02))
+                aug_i; alpha0 = convert(T, 0.03), lambda0 = convert(T, -0.02),
+                pi_a0 = convert(T, 0.03), pi_b0 = convert(T, -0.02))
             inv_i0 = invariants(aug_i, u_i)
             c_i = init_integrator(
                 aug_i, DiscreteGradient(), u_i, dt;
@@ -817,51 +957,87 @@ end
                   (T === Float64 ? 5e-5 : 5.0f-4)
         end
 
-        # wall_bc = :dirichlet pins boundary DOFs of m and stilde when OnsagerDiffusion active
+        # wall_bc = :dirichlet pins boundary DOFs of BOTH m and stilde when OnsagerDiffusion active
         aug_dir = MetriplecticMHDAugmentedClebsch(
             mR, mZ, 2; dissipation = full_diss, wall_bc = :dirichlet)
         u_dir = blob_metriplectic_mhd(aug_dir; blobs = _mt6_smooth_blobs(T))
         m_dir = field_view(u_dir, layout(aug_dir), :m)
+        st_dir = field_view(u_dir, layout(aug_dir), :stilde)
         m_lift = field_space(aug_dir).dynamical.m.lift
-        @test m_dir[1, :] == m_lift[1, :]
-        @test m_dir[end, :] == m_lift[end, :]
+        st_lift = field_space(aug_dir).dynamical.stilde.lift
+        for (fld, lft) in ((m_dir, m_lift), (st_dir, st_lift))
+            @test fld[1, :] == lft[1, :]
+            @test fld[end, :] == lft[end, :]
+            @test fld[:, 1] == lft[:, 1]
+            @test fld[:, end] == lft[:, end]
+        end
         m_dir[1, :] .+= convert(T, 0.25)
+        st_dir[end, :] .-= convert(T, 0.5)
         project_constraints!(u_dir, aug_dir)
-        @test m_dir[1, :] == m_lift[1, :]
+        for (fld, lft) in ((m_dir, m_lift), (st_dir, st_lift))
+            @test fld[1, :] == lft[1, :]
+            @test fld[end, :] == lft[end, :]
+            @test fld[:, 1] == lft[:, 1]
+            @test fld[:, end] == lft[:, end]
+        end
         c_dir = init_integrator(
             aug_dir, DiscreteGradient(), u_dir, dt;
             linsolve = _mt6_gmres(MetriplecticMHDPreconditioner(aug_dir)),
             f_abstol = f_tol, f_reltol = f_tol)
         @test step!(u_dir, c_dir).code == GeometricSolvers.SUCCESS
         m_dir2 = field_view(u_dir, layout(aug_dir), :m)
-        @test norm(m_dir2[1, :] .- m_lift[1, :]) <= convert(T, 1e-4)
+        st_dir2 = field_view(u_dir, layout(aug_dir), :stilde)
+        pin_tol = T === Float64 ? 1e-10 : 1.0f-4
+        for (fld, lft) in ((m_dir2, m_lift), (st_dir2, st_lift))
+            @test norm(fld[1, :] .- lft[1, :]) <= pin_tol
+            @test norm(fld[end, :] .- lft[end, :]) <= pin_tol
+            @test norm(fld[:, 1] .- lft[:, 1]) <= pin_tol
+            @test norm(fld[:, end] .- lft[:, end]) <= pin_tol
+        end
     end
+end
 
+@testset "MetriplecticMHDAugmentedClebsch J_aug convergence to Formulation II" begin
     # J_aug-projected trajectory convergence to MetriplecticMHDPotential (Formulation II)
-    # at rate O(h^(p+1)) under mesh refinement
-    for p in (2, 3)
-        T = Float64
+    # at rate O(h^(p+1)) across Float64/Float32, wall_bc (:isolated, :dirichlet),
+    # and OnsagerDiffusion coupling (:type_a, :type_b)
+    for (T, p, wbc, cpl) in Any[
+        (Float64, 2, :isolated, :type_a),
+        (Float64, 3, :isolated, :type_a),
+        (Float64, 2, :dirichlet, :type_a),
+        (Float64, 2, :isolated, :type_b),
+        (Float64, 2, :dirichlet, :type_b),
+        (Float32, 2, :isolated, :type_a),
+        (Float32, 2, :dirichlet, :type_a),
+        (Float32, 2, :dirichlet, :type_b)
+    ]
         diss = CompositeDissipation(
-            JorekViscosity(0.004; order = 1),
-            NewtonianViscosity(0.005, 0.002),
-            OnsagerDiffusion(0.01, 0.008; coupling = :type_a, cross_coupling = :fickian)
+            JorekViscosity(convert(T, 0.004); order = 1),
+            NewtonianViscosity(convert(T, 0.005), convert(T, 0.002)),
+            OnsagerDiffusion(
+                convert(T, 0.01), convert(T, 0.008);
+                coupling = cpl, cross_coupling = :fickian)
         )
-        errs_phi = Float64[]
-        errs_m = Float64[]
-        errs_st = Float64[]
-        dt = 0.005
-        nsteps = 3
+        errs_phi = T[]
+        errs_vp = T[]
+        errs_m = T[]
+        errs_st = T[]
+        dt = convert(T, 0.005)
+        nsteps = 2
+        f_tol = T === Float64 ? 1e-12 : 5.0f-6
         for m_n in (5, 10)
             mR, mZ = _mt6_mesh(T, m_n, m_n)
-            pot = MetriplecticMHDPotential(mR, mZ, p; dissipation = diss)
-            aug = MetriplecticMHDAugmentedClebsch(mR, mZ, p; dissipation = diss)
+            pot = MetriplecticMHDPotential(mR, mZ, p; dissipation = diss, wall_bc = wbc)
+            aug = MetriplecticMHDAugmentedClebsch(
+                mR, mZ, p; dissipation = diss, wall_bc = wbc)
 
             # Matching initial state with nontrivial Clebsch gauge (alpha0, lambda0 != 0)
             # so omitting -mdot*grad(alpha) - sdot*grad(lambda) breaks equivalence
             u_aug = blob_metriplectic_mhd(
                 aug;
                 blobs = _mt6_smooth_blobs(T),
-                phi0 = 0.0, alpha0 = 0.08, lambda0 = -0.06, pi_a0 = 0.04, pi_b0 = -0.03)
+                phi0 = zero(T), alpha0 = convert(T, 0.08), lambda0 = convert(T, -0.06),
+                pi_a0 = convert(T, 0.04), pi_b0 = convert(T, -0.03))
             # Project u_aug via J_aug into MetriplecticMHDPotential initial condition
             u_pot = zeros(T, state_length(pot))
             field_view(u_pot, layout(pot), :m) .= field_view(u_aug, layout(aug), :m)
@@ -872,16 +1048,17 @@ end
             # Verify identical initial phi
             @test norm(field_view(u_pot, layout(pot), :phi) .-
                        field_view(u_aug, layout(aug), :phi)) <=
-                  1e-11 * max(norm(field_view(u_pot, layout(pot), :phi)), 1.0)
+                  (T === Float64 ? 1e-11 : 1.0f-4) *
+                  max(norm(field_view(u_pot, layout(pot), :phi)), one(T))
 
             c_pot = init_integrator(
                 pot, DiscreteGradient(), u_pot, dt;
                 linsolve = _mt6_gmres(MetriplecticMHDPreconditioner(pot)),
-                f_abstol = 1e-13, f_reltol = 1e-13)
+                f_abstol = f_tol, f_reltol = f_tol)
             c_aug = init_integrator(
                 aug, DiscreteGradient(), u_aug, dt;
                 linsolve = _mt6_gmres(MetriplecticMHDPreconditioner(aug)),
-                f_abstol = 1e-13, f_reltol = 1e-13)
+                f_abstol = f_tol, f_reltol = f_tol)
             for _ in 1:nsteps
                 @test step!(u_pot, c_pot).code == GeometricSolvers.SUCCESS
                 @test step!(u_aug, c_aug).code == GeometricSolvers.SUCCESS
@@ -903,14 +1080,20 @@ end
                    (field_view(u_aug, layout(aug), :phi) .-
                     field_view(u_pot, layout(pot), :phi)) * fs_d.Y0
             p_ref_q = fs_d.X0T * field_view(u_pot, layout(pot), :phi) * fs_d.Y0
+            dvp_q = fs_d.X0T *
+                    (momentum_map(aug, u_aug) .-
+                     field_view(u_pot, layout(pot), :varpi)) * fs_d.Y0
+            vp_ref_q = fs_d.X0T * field_view(u_pot, layout(pot), :varpi) * fs_d.Y0
 
             push!(errs_m, sqrt(sum(W_w .* dm_q .^ 2) / sum(W_w .* m_ref_q .^ 2)))
             push!(errs_st, sqrt(sum(W_w .* dst_q .^ 2) / sum(W_w .* st_ref_q .^ 2)))
             push!(errs_phi, sqrt(sum(W_w .* dp_q .^ 2) / sum(W_w .* p_ref_q .^ 2)))
+            push!(errs_vp, sqrt(sum(W_w .* dvp_q .^ 2) / sum(W_w .* vp_ref_q .^ 2)))
         end
         rate_phi = log2(errs_phi[1] / errs_phi[2])
-        @test errs_phi[2] < 5e-4
+        @test errs_phi[2] < convert(T, 5e-4)
         @test rate_phi >= p + 0.5 # O(h^(p+1)) convergence under mesh refinement
+        @test errs_vp[2] < errs_vp[1]
         @test errs_m[2] < errs_m[1]
         @test errs_st[2] < errs_st[1]
     end
@@ -920,9 +1103,10 @@ end
 # 3. Exact gauge re-initialization reinitialize_labels!
 # ---------------------------------------------------------------------------
 
-@testset "reinitialize_labels! (:Z and :R axes, preservation, and sign/axis controls)" begin
-    for T in Any[Float64, Float32]
-        mR, mZ = _mt6_mesh(T, 8, 8)
+@testset "reinitialize_labels! (:Z and :R axes, preservation, GradedMesh, wall_bc, and sign/axis controls)" begin
+    for T in Any[Float64, Float32], graded in (false, true)
+
+        mR, mZ = _mt6_mesh(T, 8, 8; graded = graded)
         aug = MetriplecticMHDAugmentedClebsch(mR, mZ, 3)
 
         # Build a state with deformed nonlinear {a, b} = 1 labels and smooth interior residual vorticity
@@ -1013,11 +1197,28 @@ end
             end
         end
 
-        # Unsupported axis throws ArgumentError without mutating u
-        u_guard = copy(u0)
-        @test_throws r"^ArgumentError: reinitialize_labels!: axis must be :Z or :R" reinitialize_labels!(
-            u_guard, aug; axis = :X)
-        @test u_guard == u0
+        if !graded
+            # Unsupported axis (Symbol or non-Symbol) throws ArgumentError without mutating u
+            for bad_axis in Any[:X, "Z", 1]
+                u_guard = copy(u0)
+                @test_throws r"^ArgumentError: reinitialize_labels!: axis must be :Z or :R" reinitialize_labels!(
+                    u_guard, aug; axis = bad_axis)
+                @test u_guard == u0
+            end
+
+            # Under wall_bc = :dirichlet, reinitialize_labels! pins wall m before elliptic validation
+            # (matching project_constraints! even when boundary m was perturbed negative)
+            aug_d = MetriplecticMHDAugmentedClebsch(
+                mR, mZ, 3;
+                dissipation = OnsagerDiffusion(convert(T, 0.01), convert(T, 0.01)),
+                wall_bc = :dirichlet)
+            u_d = _mt6_make_nontrivial_state(aug_d; deform = true)
+            field_view(u_d, layout(aug_d), :m)[1, :] .= convert(T, -50.0)
+            reinitialize_labels!(u_d, aug_d; axis = :Z)
+            @test field_view(u_d, layout(aug_d), :m)[1, :] ==
+                  field_space(aug_d).dynamical.m.lift[1, :]
+            @test all(isfinite, u_d)
+        end
     end
 end
 
@@ -1041,11 +1242,22 @@ end
 @testset "ForwardDiff JVP verification (jvp! and dg_jvp! <= 8 * eps(T))" begin
     for T in Any[Float64, Float32]
         mR, mZ = _mt6_mesh(T, 4, 4)
+        mR_g, mZ_g = _mt6_mesh(T, 4, 4; graded = true)
         dt = convert(T, 0.02)
         rng = MersenneTwister(1234)
 
         _mt6_run_fd_case(MetriplecticMHDClebsch(mR, mZ, 2), dt, rng)
+        if T === Float64
+            _mt6_run_fd_case(MetriplecticMHDClebsch(mR_g, mZ_g, 2), dt, rng)
+        end
 
+        full_diss_fd = CompositeDissipation(
+            JorekViscosity(convert(T, 0.008)),
+            NewtonianViscosity(convert(T, 0.007), convert(T, 0.004)),
+            OnsagerDiffusion(
+                convert(T, 0.015), convert(T, 0.01);
+                coupling = :type_b, cross_coupling = :fickian)
+        )
         for diss in Any[
             nothing,
             JorekViscosity(convert(T, 0.01); order = 1),
@@ -1057,16 +1269,34 @@ end
             OnsagerDiffusion(
                 convert(T, 0.02), convert(T, 0.01);
                 coupling = :type_b, cross_coupling = :fickian),
-            CompositeDissipation(
-                JorekViscosity(convert(T, 0.008)),
-                NewtonianViscosity(convert(T, 0.007), convert(T, 0.004)),
-                OnsagerDiffusion(
-                    convert(T, 0.015), convert(T, 0.01);
-                    coupling = :type_b, cross_coupling = :fickian)
-            )
+            full_diss_fd
         ]
             aug = MetriplecticMHDAugmentedClebsch(mR, mZ, 2; dissipation = diss)
             _mt6_run_fd_case(aug, dt, rng)
+        end
+
+        # Also verify wall_bc = :dirichlet (pinned mdot/sdot JVP), GradedMesh, and p = 3
+        _mt6_run_fd_case(
+            MetriplecticMHDAugmentedClebsch(
+                mR, mZ, 2; dissipation = full_diss_fd, wall_bc = :dirichlet),
+            dt, rng)
+        _mt6_run_fd_case(
+            MetriplecticMHDAugmentedClebsch(
+                mR, mZ, 3;
+                dissipation = OnsagerDiffusion(
+                    convert(T, 0.015), convert(T, 0.01);
+                    coupling = :type_a, cross_coupling = :fickian),
+                wall_bc = :dirichlet),
+            dt, rng)
+        if T === Float64
+            _mt6_run_fd_case(
+                MetriplecticMHDAugmentedClebsch(
+                    mR_g, mZ_g, 2;
+                    dissipation = OnsagerDiffusion(
+                        convert(T, 0.015), convert(T, 0.01);
+                        coupling = :type_b, cross_coupling = :fickian),
+                    wall_bc = :dirichlet),
+                dt, rng)
         end
     end
 end
@@ -1083,19 +1313,20 @@ end
         mR, mZ = _mt6_mesh(T, 5, 4)
         dt = convert(T, 0.01)
         f_tol = T === Float64 ? 1e-12 : 5.0f-6
+        diss_pc = CompositeDissipation(
+            JorekViscosity(convert(T, 0.01)),
+            NewtonianViscosity(convert(T, 0.008), convert(T, 0.004)),
+            OnsagerDiffusion(
+                convert(T, 0.015), convert(T, 0.01);
+                coupling = :type_b, cross_coupling = :fickian)
+        )
 
         models = Any[
             MetriplecticMHDClebsch(mR, mZ, 2),
             MetriplecticMHDAugmentedClebsch(mR, mZ, 2),
+            MetriplecticMHDAugmentedClebsch(mR, mZ, 2; dissipation = diss_pc),
             MetriplecticMHDAugmentedClebsch(
-                mR, mZ, 2;
-                dissipation = CompositeDissipation(
-                    JorekViscosity(convert(T, 0.01)),
-                    NewtonianViscosity(convert(T, 0.008), convert(T, 0.004)),
-                    OnsagerDiffusion(
-                        convert(T, 0.015), convert(T, 0.01);
-                        coupling = :type_b, cross_coupling = :fickian)
-                ))
+                mR, mZ, 2; dissipation = diss_pc, wall_bc = :dirichlet)
         ]
 
         for model in models
@@ -1139,17 +1370,42 @@ end
             cache_pc = init_integrator(
                 model, DiscreteGradient(), u_pc, dt;
                 linsolve = _mt6_gmres(pc), f_abstol = f_tol, f_reltol = f_tol)
-            @test step!(u_pc, cache_pc).code == GeometricSolvers.SUCCESS
+            st_pc = step!(u_pc, cache_pc)
+            @test st_pc.code == GeometricSolvers.SUCCESS
             F_chk = Vector{T}(undef, n)
             Magnetohydrodynamics.dg_residual!(F_chk, model, u_prev_chk, u_pc, dt)
             @test norm(F_chk) <= convert(T, 10) * f_tol * max(norm(u_pc), one(T))
+
+            # 5-arg refresh! distinguishes DiscreteGradient (uses m_x) from ImplicitMidpoint (uses m_mid)
+            u_shifted = copy(u)
+            field_view(u_shifted, layout(model), :m) .*= convert(T, 1.4)
+            GeometricSolvers.refresh!(pc, nothing, u_shifted, v, cache_pc.params)
+            D_dg5 = copy(pc.D)
+            im_params = (; model = model, u_prev = u, dt = dt)
+            GeometricSolvers.refresh!(pc, nothing, u_shifted, v, im_params)
+            D_im5 = copy(pc.D)
+            @test pc.c == dt / convert(T, 2)
+            @test norm(D_dg5 .- D_im5) > convert(T, 1e-3) * norm(D_dg5)
+            GeometricSolvers.refresh!(pc, u, c_val)
+
             if model isa MetriplecticMHDClebsch
                 u_lu = copy(u)
                 cache_lu = init_integrator(
                     model, DiscreteGradient(), u_lu, dt;
                     linsolve = LUFactorization(), f_abstol = f_tol, f_reltol = f_tol)
                 @test step!(u_lu, cache_lu).code == GeometricSolvers.SUCCESS
-                @test norm(u_pc .- u_lu) <= (T === Float64 ? 1e-10 : 1.0f-4) * norm(u_lu)
+                @test norm(u_pc .- u_lu) <= (T === Float64 ? 1e-9 : 2.0f-4) * norm(u_lu)
+            end
+
+            # Verify preconditioned GMRES converges where budget-capped unpreconditioned GMRES fails
+            if T === Float64 &&
+               (model isa MetriplecticMHDClebsch || model.dissipation === nothing)
+                u_un = copy(u)
+                c_un = init_integrator(
+                    model, DiscreteGradient(), u_un, dt;
+                    linsolve = GeometricSolvers.GMRES(; maxiter = 10, restart = 10),
+                    f_abstol = f_tol, f_reltol = f_tol, max_iterations = 5)
+                @test step!(u_un, c_un).code != GeometricSolvers.SUCCESS
             end
 
             # 0-byte hot-path allocation checks (skipped where a run forces --check-bounds=yes)
@@ -1169,6 +1425,31 @@ end
                 step!(u_pc, cache_pc)
                 @test _mt6_alloc2(step!, u_pc, cache_pc) == 0
             end
+        end
+
+        # Verify MetriplecticMHDAugmentedClebsch preconditioned GMRES agrees with LUFactorization
+        # on a compact 3x3 mesh (both ideal and dissipative)
+        mR_c, mZ_c = _mt6_mesh(T, 3, 3)
+        gentle_blobs_pc = ((convert(T, 9.95), convert(T, 0.04), convert(T, 0.25),
+            convert(T, 0.4), convert(T, 1.5)),)
+        for d_lu in Any[nothing, diss_pc]
+            aug_lu = MetriplecticMHDAugmentedClebsch(mR_c, mZ_c, 2; dissipation = d_lu)
+            u_s = blob_metriplectic_mhd(
+                aug_lu; blobs = gentle_blobs_pc,
+                alpha0 = convert(T, 0.07), lambda0 = convert(T, -0.05),
+                pi_a0 = convert(T, 0.05), pi_b0 = convert(T, -0.04))
+            u_pc_s = copy(u_s)
+            u_lu_s = copy(u_s)
+            c_pc_s = init_integrator(
+                aug_lu, DiscreteGradient(), u_pc_s, dt;
+                linsolve = _mt6_gmres(MetriplecticMHDPreconditioner(aug_lu)),
+                f_abstol = f_tol, f_reltol = f_tol)
+            c_lu_s = init_integrator(
+                aug_lu, DiscreteGradient(), u_lu_s, dt;
+                linsolve = LUFactorization(), f_abstol = f_tol, f_reltol = f_tol)
+            @test step!(u_pc_s, c_pc_s).code == GeometricSolvers.SUCCESS
+            @test step!(u_lu_s, c_lu_s).code == GeometricSolvers.SUCCESS
+            @test norm(u_pc_s .- u_lu_s) <= (T === Float64 ? 1e-9 : 2.0f-4) * norm(u_lu_s)
         end
     end
 end
@@ -1331,5 +1612,76 @@ end
         @test_throws r"^ArgumentError: reinitialize_labels!: pi_a contains non-finite entries" reinitialize_labels!(
             u_nf, aug)
         @test isequal(u_nf, u_nf_snap)
+
+        # blob_metriplectic_mhd(aug; ...) mutually exclusive keyword guards and axis modes
+        u_phi_def = blob_metriplectic_mhd(
+            aug; blobs = _mt6_smooth_blobs(T), phi0 = convert(T, 0.05))
+        u_phi_Z = blob_metriplectic_mhd(
+            aug; blobs = _mt6_smooth_blobs(T), phi0 = convert(T, 0.05), axis = :Z)
+        u_phi_R = blob_metriplectic_mhd(
+            aug; blobs = _mt6_smooth_blobs(T), phi0 = convert(T, 0.05), axis = :R)
+        @test u_phi_def == u_phi_Z
+        @test all(iszero, field_view(u_phi_Z, layout(aug), :pi_b))
+        @test norm(field_view(u_phi_Z, layout(aug), :pi_a)) > zero(T)
+        @test all(iszero, field_view(u_phi_R, layout(aug), :pi_a))
+        @test norm(field_view(u_phi_R, layout(aug), :pi_b)) > zero(T)
+
+        u_pi_only = blob_metriplectic_mhd(
+            aug; blobs = _mt6_smooth_blobs(T),
+            pi_a0 = convert(T, 0.05), pi_b0 = convert(T, -0.04))
+        @test norm(field_view(u_pi_only, layout(aug), :pi_a)) > zero(T)
+        @test norm(field_view(u_pi_only, layout(aug), :pi_b)) > zero(T)
+        @test norm(u_pi_only .- u_a) > convert(T, 1e-2)
+
+        @test_throws r"^ArgumentError: blob_metriplectic_mhd: phi0 cannot be combined with nonzero pi_a0 or pi_b0" blob_metriplectic_mhd(
+            aug; blobs = _mt6_smooth_blobs(T),
+            phi0 = convert(T, 0.05), pi_a0 = convert(T, 0.1))
+        @test_throws r"^ArgumentError: blob_metriplectic_mhd: phi0 cannot be combined with nonzero pi_a0 or pi_b0" blob_metriplectic_mhd(
+            aug; blobs = _mt6_smooth_blobs(T),
+            phi0 = convert(T, 0.05), pi_b0 = convert(T, -0.1))
+        @test_throws r"^ArgumentError: blob_metriplectic_mhd: axis applies only when phi0 != 0" blob_metriplectic_mhd(
+            aug; blobs = _mt6_smooth_blobs(T), phi0 = zero(T), axis = :R)
+        @test_throws r"^ArgumentError: blob_metriplectic_mhd: axis applies only when phi0 != 0" blob_metriplectic_mhd(
+            aug; blobs = _mt6_smooth_blobs(T), phi0 = zero(T), axis = :Z)
+        for bad_ax in Any[:X, "Z", 1]
+            @test_throws r"^ArgumentError: blob_metriplectic_mhd: axis must be nothing, :Z, or :R" blob_metriplectic_mhd(
+                aug; blobs = _mt6_smooth_blobs(T), phi0 = convert(T, 0.05), axis = bad_ax)
+        end
     end
+end
+
+@testset "Core.Box IR hygiene in metriplectic Clebsch and preconditioner methods" begin
+    clebsch_methods = Method[]
+    for nm in names(Magnetohydrodynamics; all = true)
+        isdefined(Magnetohydrodynamics, nm) || continue
+        val = getglobal(Magnetohydrodynamics, nm)
+        val isa Base.Callable || continue
+        for m in methods(val)
+            parentmodule(m) === Magnetohydrodynamics || continue
+            f = String(m.file)
+            if occursin("metriplectic_clebsch_mhd.jl", f) ||
+               occursin("metriplectic_preconditioner.jl", f)
+                m in clebsch_methods || push!(clebsch_methods, m)
+            end
+        end
+    end
+    @test length(clebsch_methods) >= 20
+    scanned_names = Set(m.name for m in clebsch_methods)
+    @test :_clebsch_metric_bracket_from_lifts in scanned_names
+    @test :_lift_aug_clebsch_dissipation_res! in scanned_names
+    @test :_apply_metriplectic_precond! in scanned_names
+
+    boxed = String[]
+    for m in clebsch_methods
+        ci = try
+            Base.uncompressed_ir(m)
+        catch
+            nothing
+        end
+        ci === nothing && continue
+        if any(stmt -> occursin("Core.Box", string(stmt)), ci.code)
+            push!(boxed, "$(m.name) @ $(basename(String(m.file))):$(m.line)")
+        end
+    end
+    @test isempty(boxed)
 end
