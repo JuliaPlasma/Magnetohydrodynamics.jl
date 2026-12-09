@@ -20,6 +20,7 @@ export AbstractFieldModel, ReducedMHD, IdealMHD, InertialMHD, ToroidalMHDPotenti
        ToroidalMHDClebsch, MetriplecticMHDPotential
 export AbstractDissipation, DoubleBracketDissipation, ToroidalMHDDissipation,
        AbstractMetriplecticDissipation, CompositeDissipation,
+       JorekViscosity, NewtonianViscosity, OnsagerDiffusion,
        MetriplecticDoubleBracket, GlobalRelaxation, StateDependentClosure,
        ConvexDissipationPotential
 export field_space, layout, state_length, has_gauge
@@ -60,6 +61,7 @@ include("models/toroidal_mhd.jl")
 include("solvers/toroidal_preconditioner.jl")
 include("models/thermodynamics.jl")
 include("models/metriplectic_mhd.jl")
+include("models/metriplectic_dissipation.jl")
 include("models/metriplectic_relaxation.jl")
 include("solvers/metriplectic_preconditioner.jl")
 include("io.jl")

@@ -1,5 +1,6 @@
 # Coupled physics-based right preconditioner (MetriplecticMHDPreconditioner) backed by
-# PoissonSolvers.PoissonSolverSpline with overflow-safe congruent diagonal density scaling,
+# PoissonSolvers.PoissonSolverSpline with overflow-safe congruent diagonal density scaling
+# and 1D R^3-weighted generalized-eigenpair viscous Schur preconditioning for JorekViscosity,
 # plus allocation-free matrix-free PCG helper for MetriplecticMHDPotential project_constraints!.
 
 # ---------------------------------------------------------------------------
@@ -337,6 +338,117 @@ end
     return z_f
 end
 
+struct _MetriplecticViscousSchurData{T, MV <: SimpleSplines.KroneckerMass{T, 2}, WV}
+    lamR::Vector{T}
+    lamZ::Vector{T}
+    VR::Matrix{T}
+    VRT::Matrix{T}
+    VZ::Matrix{T}
+    VZT::Matrix{T}
+    M_R_r3::SparseArrays.SparseMatrixCSC{T, Int}
+    K_R_r3::SparseArrays.SparseMatrixCSC{T, Int}
+    K_Z_dir_T::SparseArrays.SparseMatrixCSC{T, Int}
+    M_V_dir::MV
+    jorek_terms::Vector{Tuple{T, Int}}
+    R0::T
+    tmp_spec::Matrix{T}
+    hat::Matrix{T}
+    B_phi::Matrix{T}
+    u_cur::Matrix{T}
+    u_next::Matrix{T}
+    tmp_d1::Matrix{T}
+    tmp_d2::Matrix{T}
+    tmp_d3::Matrix{T}
+    work_V::WV
+end
+
+function _collect_mt_jorek_terms!(terms::Vector{Tuple{T, Int}}, d::JorekViscosity{T}) where {T}
+    iszero(d.eta) || push!(terms, (d.eta, d.order))
+    return terms
+end
+
+function _collect_mt_jorek_terms!(
+        terms::Vector{Tuple{T, Int}}, c::CompositeDissipation
+) where {T}
+    for op in c.operators
+        _collect_mt_jorek_terms!(terms, op)
+    end
+    return terms
+end
+
+_collect_mt_jorek_terms!(terms::Vector{Tuple{T, Int}}, ::Any) where {T} = terms
+
+function _build_mt_viscous_schur_data(
+        model::MetriplecticMHDPotential{T}, jorek_terms::Vector{Tuple{T, Int}}
+) where {T}
+    fs_d = model.space.algebraic.phi
+    _, qZ_d = SimpleSplines.quadratures(fs_d.quadrature)
+    M_R_r3, K_R_r3, K_Z_dir, K_Z_dir_T, M_V_dir = _build_mt_r3_dir_operators(fs_d)
+
+    M_R_r3_d = Matrix{Float64}(M_R_r3)
+    K_R_r3_d = Matrix{Float64}(K_R_r3)
+    M_Z_d = Matrix{Float64}(SimpleSplines.mass_matrix(qZ_d))
+    K_Z_d = Matrix{Float64}(K_Z_dir)
+
+    egR = LinearAlgebra.eigen(
+        LinearAlgebra.Symmetric(K_R_r3_d), LinearAlgebra.Symmetric(M_R_r3_d))
+    egZ = LinearAlgebra.eigen(
+        LinearAlgebra.Symmetric(K_Z_d), LinearAlgebra.Symmetric(M_Z_d))
+    lamR = T[convert(T, v) for v in egR.values]
+    lamZ = T[convert(T, v) for v in egZ.values]
+    if !(all(v -> isfinite(v) && v > zero(T), lamR) &&
+         all(v -> isfinite(v) && v > zero(T), lamZ))
+        throw(ArgumentError(
+            "MetriplecticMHDPreconditioner: 1D R^3-weighted viscous Schur eigenpairs are not strictly positive"))
+    end
+
+    VR = Matrix{T}(egR.vectors)
+    VRT = Matrix{T}(transpose(VR))
+    VZ = Matrix{T}(egZ.vectors)
+    VZT = Matrix{T}(transpose(VZ))
+
+    nR_d, nZ_d = size(fs_d)
+    wv = SimpleSplines.mass_workspace(M_V_dir, T)
+    return _MetriplecticViscousSchurData{T, typeof(M_V_dir), typeof(wv)}(
+        lamR, lamZ, VR, VRT, VZ, VZT,
+        M_R_r3, K_R_r3, K_Z_dir_T, M_V_dir, jorek_terms, model.R0,
+        Matrix{T}(undef, nR_d, nZ_d),
+        Matrix{T}(undef, nR_d, nZ_d),
+        Matrix{T}(undef, nR_d, nZ_d),
+        Matrix{T}(undef, nR_d, nZ_d),
+        Matrix{T}(undef, nR_d, nZ_d),
+        Matrix{T}(undef, nR_d, nZ_d),
+        Matrix{T}(undef, nR_d, nZ_d),
+        Matrix{T}(undef, nR_d, nZ_d),
+        wv
+    )
+end
+
+function _mt_apply_viscous_schur_B!(
+        out::Matrix{T},
+        vd::_MetriplecticViscousSchurData{T},
+        M_R_dir_mu::SparseArrays.SparseMatrixCSC{T, Int},
+        M_Z_dir_T::SparseArrays.SparseMatrixCSC{T, Int},
+        phi::AbstractMatrix{T},
+        c::T
+) where {T}
+    fill!(out, zero(T))
+    for (eta_m, k_m) in vd.jorek_terms
+        _mt_apply_A1_power!(
+            vd.u_cur, phi, k_m, vd.M_R_r3, vd.K_R_r3, M_Z_dir_T, vd.K_Z_dir_T,
+            vd.M_V_dir, vd.tmp_d1, vd.tmp_d2, vd.work_V)
+        _apply_mass!(vd.u_next, vd.tmp_d1, M_R_dir_mu, M_Z_dir_T, vd.u_cur)
+        _mt_apply_A1T_power!(
+            vd.tmp_d2, vd.u_next, k_m, vd.M_R_r3, vd.K_R_r3, M_Z_dir_T, vd.K_Z_dir_T,
+            vd.M_V_dir, vd.tmp_d1, vd.tmp_d3, vd.work_V)
+        c_eta = c * eta_m
+        @inbounds for idx in eachindex(out, vd.tmp_d2)
+            out[idx] += c_eta * vd.tmp_d2[idx]
+        end
+    end
+    return out
+end
+
 @doc raw"""
     MetriplecticMHDPreconditioner(model::MetriplecticMHDPotential{T};
                                   density_exponent = convert(T, 0.15))
@@ -347,8 +459,8 @@ Coupled physics-based right preconditioner for [`MetriplecticMHDPotential`](@ref
 Applies exact `SimpleSplines.KroneckerMass` inverses ``\mathbb{M}_{\mu,\mathrm{free}}^{-1}``
 to ``(m, \tilde{s})`` (or upper-triangular pinned-boundary mass+BC inverses on any field
 whose diffusive or conductive channel activates boundary pinning under
-`wall_bc === :dirichlet`) and ``\mathbb{M}_{\mu,\mathrm{dir}}^{-1}`` to ``\varpi``, and
-inverts the coupled ``(\varpi, \Phi)`` elliptic block
+`wall_bc === :dirichlet`) and ``\mathbb{M}_{\mu,\mathrm{dir}}^{-1}`` to ``\varpi``. In the
+inviscid or non-JOREK regime, inverts the coupled ``(\varpi, \Phi)`` elliptic block
 ``\mathbb{S}_m \hat{\Phi} - \mathbb{M}_{\mu,\mathrm{dir}} \hat{\varpi} = 0`` via the
 symmetric positive definite congruent density-scaled operator
 
@@ -358,7 +470,13 @@ D_{ij} = \Bigl(\frac{n_{ij}}{n_{\mathrm{bg}}}\Bigr)^{-\gamma_p} (n_{\mathrm{bg}}
 ```
 
 backed by `PoissonSolvers.PoissonSolverSpline` on `b_dir`, yielding
-``z_\Phi = P_\Phi (r_\varpi - r_\Phi / c)``.
+``z_\Phi = P_\Phi (r_\varpi - r_\Phi / c)``. When [`JorekViscosity`](@ref) is active
+(standalone or inside [`CompositeDissipation`](@ref)), precomputes 1D ``R^3``-weighted
+generalized eigenpairs ``(K_{R,R^3}, M_{R,R^3})`` and ``(K_Z, M_Z)`` on `b_dir` and inverts
+the viscous Schur complement ``(\mathbb{S}_m + c\,\mathbb{B}_\eta)`` via
+``\tilde{D}_{ij} = (n_{ij} / n_{\mathrm{bg}})^{-\gamma_p}`` wrapping the spectral inverse,
+followed by exact back-substitution
+``z_\varpi = \mathbb{M}_{\mu,\mathrm{dir}}^{-1}(r_\varpi - c\,\mathbb{B}_\eta z_\Phi)``.
 
 Implements three-argument `GeometricSolvers.refresh!(P, u, c)`, five-argument
 `GeometricSolvers.refresh!(P, prob, x, Fx, p)`, and zero-allocation
@@ -371,7 +489,8 @@ mutable struct MetriplecticMHDPreconditioner{
     MF <: SimpleSplines.KroneckerMass{T, 2},
     MD <: SimpleSplines.KroneckerMass{T, 2},
     PS,
-    WK <: _MetriplecticPrecondWorkspace{T}
+    WK <: _MetriplecticPrecondWorkspace{T},
+    VD <: Union{Nothing, _MetriplecticViscousSchurData{T}}
 }
     model::M
     density_exponent::T
@@ -388,6 +507,7 @@ mutable struct MetriplecticMHDPreconditioner{
     pin_wall_m::Bool
     pin_wall_stilde::Bool
     work::WK
+    visc_data::VD
 end
 
 function MetriplecticMHDPreconditioner(
@@ -441,12 +561,17 @@ function MetriplecticMHDPreconditioner(
     D = ones(T, nR_d, nZ_d)
     pin_wall_m = _metriplectic_pin_wall_m(model)
     pin_wall_stilde = _metriplectic_pin_wall_stilde(model)
+    jorek_terms = _collect_mt_jorek_terms!(Tuple{T, Int}[], model.dissipation)
+    visc_data = isempty(jorek_terms) ? nothing :
+                _build_mt_viscous_schur_data(model, jorek_terms)
 
     return MetriplecticMHDPreconditioner{
-        T, typeof(model), typeof(M_free_mu), typeof(M_dir_mu), typeof(ps), typeof(work)
+        T, typeof(model), typeof(M_free_mu), typeof(M_dir_mu), typeof(ps),
+        typeof(work), typeof(visc_data)
     }(
         model, gamma_p, inv_sqrt_nR3, M_free_mu, M_dir_mu, ps,
-        E_R, E_Z_T, inv_R2_nodes, D, zero(T), false, pin_wall_m, pin_wall_stilde, work
+        E_R, E_Z_T, inv_R2_nodes, D, zero(T), false, pin_wall_m, pin_wall_stilde,
+        work, visc_data
     )
 end
 
@@ -477,9 +602,10 @@ function GeometricSolvers.refresh!(
 
     m_mat = field_view(u, pc.model.layout, :m)
     w = pc.work
+    scale_D = pc.visc_data === nothing ? pc.inv_sqrt_nR3 : one(T)
     _mt_eval_congruent_scaling!(
         w.D_trial, w.tmp_nodes, w.m_nodes, pc.E_R, pc.E_Z_T, pc.inv_R2_nodes,
-        m_mat, pc.model.n_bg, pc.density_exponent, pc.inv_sqrt_nR3, "refresh!"
+        m_mat, pc.model.n_bg, pc.density_exponent, scale_D, "refresh!"
     )
     copyto!(pc.D, w.D_trial)
     pc.c = c_T
@@ -515,10 +641,11 @@ function GeometricSolvers.refresh!(
     lay = pc.model.layout
     w = pc.work
     m_x = field_view(x, lay, :m)
+    scale_D = pc.visc_data === nothing ? pc.inv_sqrt_nR3 : one(T)
     if p isa _DiscreteGradientParams || p isa _GaussRKParams{1}
         _mt_eval_congruent_scaling!(
             w.D_trial, w.tmp_nodes, w.m_nodes, pc.E_R, pc.E_Z_T, pc.inv_R2_nodes,
-            m_x, pc.model.n_bg, pc.density_exponent, pc.inv_sqrt_nR3, "refresh!"
+            m_x, pc.model.n_bg, pc.density_exponent, scale_D, "refresh!"
         )
     else
         m_prev = field_view(u_prev, lay, :m)
@@ -528,7 +655,7 @@ function GeometricSolvers.refresh!(
         end
         _mt_eval_congruent_scaling!(
             w.D_trial, w.tmp_nodes, w.m_nodes, pc.E_R, pc.E_Z_T, pc.inv_R2_nodes,
-            m_mid, pc.model.n_bg, pc.density_exponent, pc.inv_sqrt_nR3, "refresh!"
+            m_mid, pc.model.n_bg, pc.density_exponent, scale_D, "refresh!"
         )
     end
 
@@ -571,20 +698,72 @@ function _apply_metriplectic_precond!(
         SimpleSplines.mass_solve!(z_st, pc.M_free_mu, r_st, w.work_free)
     end
 
-    SimpleSplines.mass_solve!(z_vp, pc.M_dir_mu, r_vp, w.work_dir)
-
-    # Coupled (varpi, phi) block elimination with canonical sign:
-    # M_dir_mu * z_vp = r_vp,  -c * (S_m * z_phi - M_dir_mu * z_vp) = r_phi
-    # => S_m * z_phi = r_vp - r_phi / c => z_phi = D * K0^(-1) * D * (r_vp - r_phi / c).
     D = pc.D
     tmp_d = w.tmp_d
     phi_sol = w.phi_sol
-    @inbounds for idx in eachindex(tmp_d, D, r_vp, r_p)
-        tmp_d[idx] = D[idx] * (r_vp[idx] - inv_c * r_p[idx])
-    end
-    PoissonSolvers.solve!(phi_sol, pc.poisson_solver, tmp_d)
-    @inbounds for idx in eachindex(z_p, D, phi_sol)
-        z_p[idx] = D[idx] * phi_sol[idx]
+    vd = pc.visc_data
+    if vd === nothing
+        SimpleSplines.mass_solve!(z_vp, pc.M_dir_mu, r_vp, w.work_dir)
+
+        # Coupled (varpi, phi) block elimination with canonical sign:
+        # M_dir_mu * z_vp = r_vp,  -c * (S_m * z_phi - M_dir_mu * z_vp) = r_phi
+        # => S_m * z_phi = r_vp - r_phi / c => z_phi = D * K0^(-1) * D * (r_vp - r_phi / c).
+        @inbounds for idx in eachindex(tmp_d, D, r_vp, r_p)
+            tmp_d[idx] = D[idx] * (r_vp[idx] - inv_c * r_p[idx])
+        end
+        PoissonSolvers.solve!(phi_sol, pc.poisson_solver, tmp_d)
+        @inbounds for idx in eachindex(z_p, D, phi_sol)
+            z_p[idx] = D[idx] * phi_sol[idx]
+        end
+    else
+        # Viscous Schur block elimination for active JorekViscosity:
+        # (S_m + c * B_eta) * z_phi = r_vp - r_phi / c,
+        # z_vp = M_dir_mu^{-1} * (r_vp - c * B_eta * z_phi).
+        c = pc.c
+        @inbounds for idx in eachindex(tmp_d, D, r_vp, r_p)
+            tmp_d[idx] = D[idx] * (r_vp[idx] - inv_c * r_p[idx])
+        end
+        LinearAlgebra.mul!(vd.tmp_spec, vd.VRT, tmp_d)
+        LinearAlgebra.mul!(vd.hat, vd.tmp_spec, vd.VZ)
+
+        n_bg_64 = Float64(model.n_bg)
+        c_64 = Float64(c)
+        R0_2 = Float64(vd.R0) * Float64(vd.R0)
+        lamR = vd.lamR
+        lamZ = vd.lamZ
+        hat = vd.hat
+        terms = vd.jorek_terms
+        nR_d, nZ_d = size(hat)
+        @inbounds for j in 1:nZ_d
+            lz = Float64(lamZ[j])
+            for i in 1:nR_d
+                mu = Float64(lamR[i]) + lz
+                denom = n_bg_64 * mu
+                mu2 = mu * mu
+                r2_mu = R0_2 * mu
+                r4_mu2 = r2_mu * r2_mu
+                for (eta_m, k_m) in terms
+                    term = (c_64 * Float64(eta_m)) * mu2
+                    for _ in 2:k_m
+                        term *= r4_mu2
+                    end
+                    denom += term
+                end
+                hat[i, j] = convert(T, Float64(hat[i, j]) / denom)
+            end
+        end
+        LinearAlgebra.mul!(vd.tmp_spec, vd.VR, hat)
+        LinearAlgebra.mul!(phi_sol, vd.tmp_spec, vd.VZT)
+        @inbounds for idx in eachindex(z_p, D, phi_sol)
+            z_p[idx] = D[idx] * phi_sol[idx]
+        end
+
+        _mt_apply_viscous_schur_B!(
+            vd.B_phi, vd, model.M_R_dir_mu, model.M_Z_dir_T, z_p, c)
+        @inbounds for idx in eachindex(tmp_d, r_vp, vd.B_phi)
+            tmp_d[idx] = r_vp[idx] - vd.B_phi[idx]
+        end
+        SimpleSplines.mass_solve!(z_vp, pc.M_dir_mu, tmp_d, w.work_dir)
     end
     return z
 end

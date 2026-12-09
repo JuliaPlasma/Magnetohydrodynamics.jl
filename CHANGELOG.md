@@ -47,6 +47,27 @@ so that a compat-only bump can be told apart from an interface change.
   $\mathcal{T}$-even symmetrization; and `ConvexDissipationPotential` implementing non-quadratic
   GENERIC dissipation potentials including a smooth free-streaming SOL heat-flux limiter
   saturating at $q_{\mathrm{fs}} = \alpha_{\mathrm{fs}} n T^{3/2}$.
+- **Local physical metriplectic dissipation brackets and viscous Schur preconditioning
+  (`JorekViscosity`, `NewtonianViscosity`, `OnsagerDiffusion`, and `MetriplecticMHDPreconditioner`).**
+  Added `JorekViscosity(eta; order = 1)` implementing the metriplectic completion of JOREK
+  $A_1$-viscosity and positive-semidefinite hyperviscosity $A_1^k$ ($k \ge 1$) with exact
+  nonnegative viscous heating into $\tilde{s}$; `NewtonianViscosity(eta, zeta_b)` implementing
+  the full 3D axisymmetric cylindrical strain-rate tensor ($E_{RR}$, $E_{ZZ}$,
+  $E_{\varphi\varphi} = \partial_Z\Phi$, $E_{RZ}$) with shear viscosity $\eta \ge 0$ and active
+  bulk viscosity $\zeta_b \ge 0$ for spline degrees $p \ge 2$ (`ArgumentError` at $p = 1$); and
+  `OnsagerDiffusion(D, kappa; coupling, cross_coupling)` implementing the $2 \times 2$ PSD
+  Onsager mass–heat four-bracket with $L_{mm} = Dn$, $L_{mq} = DnT/(\gamma - 1)$, and
+  $L_{qq} = \kappa T^2 + L_{mq}^2/L_{mm}$ (when `cross_coupling = :fickian`, guaranteed PSD
+  including the dense-blob regime $\kappa < Dn/(\gamma - 1)^2$) in both momentum-conserving
+  Type A (`:type_a`) and velocity-conserving Type B (`:type_b`) variants. All operators compose
+  via `CompositeDissipation`, satisfy exact First Law ($\Delta H_h = 0$), mass conservation
+  ($\Delta M_h = 0$), and Second Law ($\Delta S_h \ge 0$) under `DiscreteGradient()` with
+  `wall_bc = :isolated`, preserve $\mathcal{T}$-even parity, provide exact analytic
+  `jvp!`/`dg_jvp!`, propagate non-positive density or temperature without clamping, and
+  short-circuit bit-for-bit to ideal `MetriplecticMHDPotential` at zero parameters. Extended
+  `MetriplecticMHDPreconditioner` to active `JorekViscosity` via 1D $R^3$-weighted generalized
+  eigenpairs for $(\mathbb{S}_m + c\,\mathbb{B}_\eta)$ with zero-allocation
+  `apply_preconditioner!` in `Float64` and `Float32`.
 - **Metriplectic reduced MHD foundation (`MetriplecticMHDPotential`,
   `AbstractMetriplecticDissipation`, `CompositeDissipation`, `MetriplecticMHDPreconditioner`,
   `time_reversal`, `time_reversal!`, `logmean`, `dg_internal_energy`,

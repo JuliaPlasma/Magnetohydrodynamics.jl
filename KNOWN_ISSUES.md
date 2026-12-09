@@ -532,7 +532,61 @@
 - **kind:** missing test
 - **found:** 2026-12-07 (`dg_internal_energy` extreme-scale clause)
 
-### K51 · `_ScalarDual2` `sqrt`, `cbrt`, and `log`/`log1p` return `d12 = NaN` on `(1, Inf, 0, 0)` (aligned with `ForwardDiff`)
+### K51 · Consistent `L^2(Ω, μ)` projection `T_bar_hat` can undershoot negative on `p = 1` sharp-gradient grids, propagating `NaN` into dissipative `dg_residual!` and `dg_jvp!`
+
+- **location:** `src/models/metriplectic_dissipation.jl:1390, 1569`
+- **evidence:** On a `p = 1` tight-aspect uniform grid (`5×4` on `[0.3, 1.7] × [-0.5, 0.5]`,
+  `blob_metriplectic_mhd(m; blobs = ((0.85, 0.05, 0.18, 0.7, 3.0),), phi0 = 0.04)`,
+  `min_m = 0.0130`), shifting `stilde .+= 0.2` creates a large boundary temperature spike whose
+  consistent `L^2(Ω, μ)` projection `T_bar_hat` (from `src/models/metriplectic_mhd.jl:1408`)
+  undershoots negative (`extrema(T_bar_q) = (-376.96, 2770.34)`) even though both endpoint
+  states have strictly positive quadrature temperature (`min_temperature = 0.952` and `1.640`).
+  Because dissipative brackets never silently clamp `T <= 0`, `dg_residual!` and `dg_jvp!`
+  propagate `NaN` (`NONFINITE` solver status).
+- **kind:** found late
+- **found:** 2026-12-07 (`OnsagerDiffusion` discrete-gradient and non-positive temperature clauses)
+
+### K52 · High-degree `p = 4` `OnsagerDiffusion` Type B `jvp!` and `dg_jvp!` exceed `8 * eps(T)` relative to `ForwardDiff` due to `M_free_mu` conditioning
+
+- **location:** `src/models/metriplectic_dissipation.jl:1239-1266, 1494-1520`
+- **evidence:** On a tight-aspect `5×4` `p = 4` uniform mesh (`[0.4, 1.9] × [-0.5, 0.5]`) with
+  `OnsagerDiffusion(0.05, 0.02; coupling = :type_b, cross_coupling = :fickian)` and
+  `blob_metriplectic_mhd(m; blobs = ((1.0, 0.05, 0.22, 0.7, 3.0),), phi0 = 0.04)`, the consistent
+  mass operator `M_free_mu` has condition number `κ ≈ 7915.6`, amplifying round-off in
+  `jvp!` versus `ForwardDiff` to `80.1 * eps(Float64)` / `122.6 * eps(Float32)` relative to
+  `norm(jv_ad)` (`~16 * eps(T)` scaled by `opnorm(J) * norm(v)`). On `[9.5, 10.5]` `4×4` `p = 4`
+  domains, `cross_coupling = :fickian` stays within `8 * eps(T)` (`<= 7.11 * eps(T)` in
+  `test/models/metriplectic_dissipation.jl:1238-1292`), whereas `cross_coupling = :diagonal`
+  Type B `dg_jvp!` versus `ForwardDiff` scaled by `opnorm(J_dg) * norm(v)` measures
+  `10.72 * eps(Float64)` and `11.73 * eps(Float32)` from `κ(M_free_mu) ≈ 6800.16`
+  (`f32_dgj_vs_ref64_ulps = 14.28`, `f32_ad_vs_ref64_ulps = 14.08`).
+- **kind:** found late
+- **found:** 2026-12-07 (`Analytic JVP verification` clause)
+
+### K53 · Zero-flow non-finite tangent tests for `NewtonianViscosity` do not isolate single-component `deRZ` finite overflow
+
+- **location:** `src/models/metriplectic_dissipation.jl:921-923`
+- **evidence:** `test/models/metriplectic_dissipation.jl:1410-1433` fills `dphi` with `NaN`/`Inf`,
+  making all four cylindrical strain tangents non-finite simultaneously, so dropping
+  `&& isfinite(deRZ)` alone (or `isfinite(deRR)` alone) at
+  `src/models/metriplectic_dissipation.jl:922` leaves all `1476/1476` tests in
+  `test/models/metriplectic_dissipation.jl` passing. A finite extreme-scale tangent
+  `dphi_rz = (floatmax(T) / convert(T, 500)) .* ([convert(T, (-1)^i) for i in 1:sz_d[1]] * convert.(T, [0.5, 1.0, 1.0, 0.5])')`
+  overflows `deRZ` alone (`nRR = 0`, `nZZ = 0`, `nphi = 0`, `nRZ = 120`) and turns `jvst` from
+  `NaN` to `0.0` when `&& isfinite(deRZ)` is deleted.
+- **kind:** missing test
+- **found:** 2026-12-08 (zero-flow non-finite tangent guard clause)
+
+### K54 · `JorekViscosity` `R^3` overflow/underflow guard test matches `(Float64|Float32)` instead of the active loop precision
+
+- **location:** `test/models/metriplectic_dissipation.jl:370`
+- **evidence:** The `@test_throws` regex at `test/models/metriplectic_dissipation.jl:370` matches
+  `(Float64|Float32)` instead of interpolating the active loop type `$T`, so an error message
+  naming the other floating-point precision still passes the assertion.
+- **kind:** missing test
+- **found:** 2026-12-08 (`JorekViscosity` `R^3` domain-guard clause)
+
+### K55 · `_ScalarDual2` `sqrt`, `cbrt`, and `log`/`log1p` return `d12 = NaN` on `(1, Inf, 0, 0)` (aligned with `ForwardDiff`)
 
 - **location:** `src/models/metriplectic_relaxation.jl:720, 747, 856`
 - **evidence:** Calling `sqrt(SD2{T}(one(T), T(Inf), zero(T), zero(T)))`, `cbrt(...)`, or
@@ -542,7 +596,7 @@
 - **kind:** defect
 - **found:** 2026-12-08 (`ConvexDissipationPotential` custom-AD clause)
 
-### K52 · Literal negative integer powers on `_ScalarDual`/`_ScalarDual2` lower via `Base.literal_pow` to `inv(a)^k`, overflowing intermediate `inv(a).d12`
+### K56 · Literal negative integer powers on `_ScalarDual`/`_ScalarDual2` lower via `Base.literal_pow` to `inv(a)^k`, overflowing intermediate `inv(a).d12`
 
 - **location:** `src/models/metriplectic_relaxation.jl:410-425, 918-949`
 - **evidence:** Evaluating `SD2{Float32}(1.0f10, 1.0f35, 1.0f35, 0.0f0)^(-2)` with a literal
@@ -553,3 +607,25 @@
   `ExplicitImports.check_all_qualified_accesses_are_public`.
 - **kind:** defect
 - **found:** 2026-12-08 (`ConvexDissipationPotential` custom-AD clause)
+
+### K57 · `_ScalarDual2` division `/` tests do not isolate direct scaled quotient from `a * inv(b)`
+
+- **location:** `src/models/metriplectic_relaxation.jl:655-657`
+- **evidence:** Replacing lines 655–657 of `Base.:/(a::_ScalarDual2{R}, b::_ScalarDual2{R})` with
+  `return a * inv(b)` leaves all `1,584/1,584` tests in `test/models/metriplectic_relaxation.jl`
+  passing, because the test suite does not exercise an extreme-scale quotient `a / b` where
+  `inv(b)` overflows or underflows intermediate derivatives while the direct scaled 5-term
+  quotient remains finite.
+- **kind:** missing test
+- **found:** 2026-12-09 (`ConvexDissipationPotential` custom-AD clause)
+
+### K58 · `_ScalarDual2` constant-exponent power `^` tests do not catch dropping the `iszero(m_a1a2)` guard
+
+- **location:** `src/models/metriplectic_relaxation.jl:994-1003`
+- **evidence:** Replacing `if iszero(m_a1a2)` with `if false` at
+  `src/models/metriplectic_relaxation.jl:994` leaves all `1,584/1,584` tests in
+  `test/models/metriplectic_relaxation.jl` passing, because no test exercises a constant-exponent
+  `_ScalarDual2` power `a^b` with `iszero(m_a1a2)` where the unguarded `m_p2` / `m_d2f` path
+  differs from the early zero return.
+- **kind:** missing test
+- **found:** 2026-12-09 (`ConvexDissipationPotential` custom-AD clause)
