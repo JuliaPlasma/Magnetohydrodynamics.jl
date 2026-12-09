@@ -282,11 +282,11 @@ end
 
 # Evaluate lumped positive discrete-gradient heating residual:
 #   res_I(dx) = dx_I * (load_mu(T_bar_q(dx)))_I - q_load_I,  dx >= 0.
-# Reads w.m_q, w.st2_q (T0_q), w.load_hm (q_load). Writes d_out, dp_out, res_out.
+# Reads w.m_q, w.st2_q (T0_q), w.load_hm (q_load). Writes d_out, q_dTbar_out, res_out.
 function _viscous_eval_heat_res!(
         res_out::Matrix{T},
         d_out::Matrix{T},
-        dp_out::Matrix{T},
+        q_dTbar_out::Matrix{T},
         dx::Matrix{T},
         model::MetriplecticMHDPotential{T}
 ) where {T}
@@ -296,63 +296,81 @@ function _viscous_eval_heat_res!(
     LinearAlgebra.mul!(w.dst_q, w.tmp_qR_f, fs_f.Y0)
 
     gm1 = model.gamma - one(T)
-    half = inv(convert(T, 2))
-    max_half_th = log(floatmax(T)) * convert(T, 0.4)
+    two = convert(T, 2)
+    half = inv(two)
+    log_fmax = log(floatmax(T)) - two
     m_q = w.m_q
     T0_q = w.st2_q
     dst_q = w.dst_q
     W_w = fs_f.W_weighted
     q_Tbar = w.q_buf3
-    q_dTbar = w.q_buf4
 
-    @inbounds for idx in eachindex(q_Tbar, q_dTbar, m_q, T0_q, dst_q, W_w)
+    @inbounds for idx in eachindex(q_Tbar, q_dTbar_out, m_q, T0_q, dst_q, W_w)
         alpha = gm1 / m_q[idx]
         half_th = half * alpha * dst_q[idx]
-        if !(isfinite(half_th) && half_th <= max_half_th && half_th >= -max_half_th)
-            return convert(T, Inf)
+        isfinite(half_th) || return convert(T, Inf)
+        T0 = T0_q[idx]
+        ww = W_w[idx]
+        if abs(half_th) <= one(T)
+            sc, dsc = _sinhc_and_deriv(half_th)
+            ef = exp(half_th)
+            wT = T0 * ef * ww
+            tb_w = wT * sc
+            dtb_w = wT * (half * alpha) * (sc + dsc)
+        elseif half_th > one(T)
+            th = two * half_th
+            log_T1 = log(T0) + th
+            if !(isfinite(log_T1) && log_T1 <= log_fmax)
+                return convert(T, Inf)
+            end
+            T1 = exp(log_T1)
+            inv_th = inv(th)
+            tb_w = ((T1 - T0) * inv_th) * ww
+            dtb_w = (alpha * (((th - one(T)) * T1 + T0) * (inv_th * inv_th))) * ww
+        else
+            th = two * half_th
+            e_th = exp(th)
+            inv_th = inv(th)
+            tb_w = (T0 * ((e_th - one(T)) * inv_th)) * ww
+            dtb_w = (alpha * T0 * (((th - one(T)) * e_th + one(T)) * (inv_th * inv_th))) *
+                    ww
         end
-        sc, dsc = _sinhc_and_deriv(half_th)
-        ef = exp(half_th)
-        wT = T0_q[idx] * ef * W_w[idx]
-        tb_w = wT * sc
-        dtb_w = wT * (half * alpha) * (sc + dsc)
         if !(isfinite(tb_w) && isfinite(dtb_w))
             return convert(T, Inf)
         end
         q_Tbar[idx] = tb_w
-        q_dTbar[idx] = dtb_w
+        q_dTbar_out[idx] = dtb_w
     end
 
     LinearAlgebra.mul!(w.tmp_qR_f, q_Tbar, fs_f.Y0T)
     LinearAlgebra.mul!(d_out, fs_f.X0, w.tmp_qR_f)
-    LinearAlgebra.mul!(w.tmp_qR_f, q_dTbar, fs_f.Y0T)
-    LinearAlgebra.mul!(dp_out, fs_f.X0, w.tmp_qR_f)
 
     q_load = w.load_hm
-    sum_sq = zero(T)
     @inbounds for idx in eachindex(res_out, dx, d_out, q_load)
         ri = dx[idx] * d_out[idx] - q_load[idx]
         isfinite(ri) || return convert(T, Inf)
         res_out[idx] = ri
-        sum_sq += ri * ri
     end
-    return sqrt(sum_sq)
+    return convert(T, LinearAlgebra.norm(res_out))
 end
 
-# Solve dx_I * d_I(dx) = q_load_I for dx >= 0 into w.H_m_hat with 0 allocations.
+# Solve dx_I * d_I(dx) = q_load_I for dx >= 0 into w.H_m_hat with 0 allocations using
+# exact coupled SPD Newton-CG: (I + S * M(q_dTbar) * S) * delta_hat = (res / d) / S.
 function _viscous_solve_heating!(model::MetriplecticMHDPotential{T}) where {T}
     fs_f = model.space.dynamical.m
     w = model.work
     q_load = w.load_hm
     q_norm = convert(T, LinearAlgebra.norm(q_load))
     dx = w.H_m_hat
+    isfinite(q_norm) || return false, 0
     if iszero(q_norm)
         fill!(dx, zero(T))
         return true, 0
     end
 
-    # Initial guess via exact 1D log inversion at each DOF
+    # Initial guess via overflow-safe 1D log inversion at each DOF
     gm1 = model.gamma - one(T)
+    two = convert(T, 2)
     m_q = w.m_q
     T0_q = w.st2_q
     W_w = fs_f.W_weighted
@@ -377,9 +395,17 @@ function _viscous_solve_heating!(model::MetriplecticMHDPotential{T}) where {T}
         else
             di = d0[idx]
             ai = a0[idx]
-            arg = (ai * qi) / (di * di)
-            if isfinite(arg) && arg >= zero(T) && ai > zero(T)
-                dx[idx] = log1p(arg) * (di / ai)
+            if ai > zero(T) && di > zero(T)
+                r1 = ai / di
+                r2 = qi / di
+                arg = r1 * r2
+                if isfinite(arg) && arg >= zero(T)
+                    dx[idx] = log1p(arg) * (di / ai)
+                else
+                    l_arg = log(ai) + log(qi) - two * log(di)
+                    dx[idx] = (isfinite(l_arg) && l_arg > zero(T)) ? (l_arg * (di / ai)) :
+                              (qi / di)
+                end
             else
                 dx[idx] = qi / di
             end
@@ -387,46 +413,161 @@ function _viscous_solve_heating!(model::MetriplecticMHDPotential{T}) where {T}
     end
 
     d_load = w.load_T
-    dp_load = w.load_dhm
+    q_dTbar_cur = w.q_buf1
     d_trial = w.load_dT
-    dp_trial = w.tmp_f
+    q_dTbar_trial = w.q_buf4
     dx_trial = w.T_hat
     res = w.dH_m_hat
     res_trial = w.dT_hat
 
-    rn = _viscous_eval_heat_res!(res, d_load, dp_load, dx, model)
+    # CG scratch buffers (all preallocated nR_f x nZ_f in model.work)
+    s_scale = w.m_mid
+    v_tmp = w.st_mid
+    x_hat = w.phi_pad
+    r_cg = w.dphi_pad
+    p_hat = w.varpi_pad
+    Ap_cg = w.dvarpi_pad
+
+    rn = _viscous_eval_heat_res!(res, d_load, q_dTbar_cur, dx, model)
+    half = inv(two)
+    for _ in 1:31
+        isfinite(rn) && break
+        @inbounds for idx in eachindex(dx)
+            dx[idx] *= half
+        end
+        rn = _viscous_eval_heat_res!(res, d_load, q_dTbar_cur, dx, model)
+    end
     tol = convert(T, 32) * eps(T) * q_norm
     isfinite(rn) || return false, 0
     rn <= tol && return true, 0
 
-    half = inv(convert(T, 2))
-    lam_min = ldexp(one(T), -24)
+    ftb_keep = convert(T, 0.05)
+    ftb_step = convert(T, 0.95)
+    cg_k_lim = max(64, 4 * length(dx))
+
     for it in 1:200
+        # Rescale d_load and q_dTbar_cur by exact power of two 2^(-k_d) so SPD operator
+        # I + S_scaled * M_scaled * S_scaled stays O(1) across extreme T0 and q scales.
+        d_max = zero(T)
+        @inbounds for idx in eachindex(d_load)
+            dv = d_load[idx]
+            if dv > d_max
+                d_max = dv
+            end
+        end
+        (isfinite(d_max) && d_max > zero(T)) || return false, it
+        k_d = exponent(d_max)
+
+        @inbounds for idx in eachindex(s_scale, r_cg, dx, d_load, res, q_load)
+            qi = q_load[idx]
+            dxi = dx[idx]
+            di = d_load[idx]
+            if qi > zero(T) && dxi > zero(T) && di > zero(T)
+                di_s = ldexp(di, -k_d)
+                si = sqrt(dxi / di_s)
+                s_scale[idx] = si
+                r_cg[idx] = (res[idx] / di) / si
+            else
+                s_scale[idx] = zero(T)
+                r_cg[idx] = zero(T)
+            end
+        end
+
+        fill!(x_hat, zero(T))
+        r_norm = convert(T, LinearAlgebra.norm(r_cg))
+        isfinite(r_norm) || return false, it
+        if r_norm > zero(T)
+            cg_tol = convert(T, 32) * eps(T) * r_norm
+            inv_r0 = inv(r_norm)
+            @inbounds for idx in eachindex(p_hat, r_cg)
+                p_hat[idx] = r_cg[idx] * inv_r0
+            end
+            for _ in 1:cg_k_lim
+                @inbounds for idx in eachindex(v_tmp, s_scale, p_hat)
+                    v_tmp[idx] = s_scale[idx] * p_hat[idx]
+                end
+                LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, v_tmp)
+                LinearAlgebra.mul!(w.dm_q, w.tmp_qR_f, fs_f.Y0)
+                @inbounds for q in eachindex(w.dm_q, q_dTbar_cur)
+                    w.dm_q[q] *= ldexp(q_dTbar_cur[q], -k_d)
+                end
+                LinearAlgebra.mul!(w.tmp_qR_f, w.dm_q, fs_f.Y0T)
+                LinearAlgebra.mul!(Ap_cg, fs_f.X0, w.tmp_qR_f)
+                @inbounds for idx in eachindex(Ap_cg, p_hat, s_scale)
+                    Ap_cg[idx] = p_hat[idx] + s_scale[idx] * Ap_cg[idx]
+                end
+                pAp = convert(T, LinearAlgebra.dot(p_hat, Ap_cg))
+                (isfinite(pAp) && pAp > zero(T)) || break
+                step_c = r_norm / pAp
+                isfinite(step_c) || break
+                @inbounds for idx in eachindex(x_hat, p_hat, r_cg, Ap_cg)
+                    x_hat[idx] += step_c * p_hat[idx]
+                    r_cg[idx] -= step_c * Ap_cg[idx]
+                end
+                r_new = convert(T, LinearAlgebra.norm(r_cg))
+                isfinite(r_new) || break
+                r_new <= cg_tol && break
+                gamma_cg = r_new / r_norm
+                inv_rn = inv(r_new)
+                @inbounds for idx in eachindex(p_hat, r_cg)
+                    p_hat[idx] = r_cg[idx] * inv_rn + gamma_cg * p_hat[idx]
+                end
+                r_norm = r_new
+            end
+        end
+
+        # Recover Newton step delta = S_scaled * x_hat in place into x_hat
         lam = one(T)
-        accepted = false
-        rn_t = convert(T, Inf)
-        while lam >= lam_min
-            @inbounds for idx in eachindex(dx_trial, dx, res, d_load, dp_load)
-                denom = d_load[idx] + dx[idx] * dp_load[idx]
-                if !(isfinite(denom) && denom > zero(T))
-                    dx_trial[idx] = convert(T, NaN)
-                else
-                    val = dx[idx] - lam * (res[idx] / denom)
-                    dx_trial[idx] = val > zero(T) ? val : zero(T)
+        max_dx = zero(T)
+        max_del = zero(T)
+        @inbounds for idx in eachindex(x_hat, s_scale, dx, q_load)
+            del = s_scale[idx] * x_hat[idx]
+            isfinite(del) || return false, it
+            x_hat[idx] = del
+            dxi = dx[idx]
+            if dxi > max_dx
+                max_dx = dxi
+            end
+            ad = abs(del)
+            if ad > max_del
+                max_del = ad
+            end
+            if q_load[idx] > zero(T) && del > zero(T)
+                if dxi - lam * del <= ftb_keep * dxi
+                    lam = min(lam, ftb_step * (dxi / del))
                 end
             end
-            rn_t = _viscous_eval_heat_res!(res_trial, d_trial, dp_trial, dx_trial, model)
+        end
+        step_cap = max(one(T), max_dx)
+        if max_del > step_cap
+            lam = min(lam, step_cap / max_del)
+        end
+
+        accepted = false
+        rn_t = convert(T, Inf)
+        for _ in 1:31
+            @inbounds for idx in eachindex(dx_trial, dx, x_hat, q_load)
+                if q_load[idx] > zero(T)
+                    val = dx[idx] - lam * x_hat[idx]
+                    dx_trial[idx] = val > zero(T) ? val : zero(T)
+                else
+                    dx_trial[idx] = zero(T)
+                end
+            end
+            rn_t = _viscous_eval_heat_res!(
+                res_trial, d_trial, q_dTbar_trial, dx_trial, model)
             if isfinite(rn_t) && (rn_t < rn || rn_t <= tol)
                 accepted = true
                 break
             end
             lam *= half
+            lam > zero(T) || break
         end
         accepted || return false, it
         copyto!(dx, dx_trial)
         copyto!(res, res_trial)
         copyto!(d_load, d_trial)
-        copyto!(dp_load, dp_trial)
+        copyto!(q_dTbar_cur, q_dTbar_trial)
         rn = rn_t
         rn <= tol && return true, it
     end
@@ -457,8 +598,9 @@ zero when ``\hat{\Phi}^n \equiv 0``), preserving exact machine-precision First L
 even under truncated conjugate gradients (`cg_maxiter = 4`).
 
 Returns `(; converged, status, cg_iterations, heat_iterations, cg_residual_norm, rayleigh_ritz_dim)`.
-Throws `ArgumentError` for invalid `dt`, `cg_maxiter`, non-finite state, or non-positive
-density/temperature without mutating `u_prev` or `u_next`. Warm calls allocate 0 bytes.
+Throws `ArgumentError` for invalid `dt`, `cg_maxiter`, non-finite state, non-positive
+density/temperature, or `wall_bc = :dirichlet` models that pin the `stilde` boundary without
+mutating `u_prev` or `u_next`. Warm calls allocate 0 bytes.
 """
 function viscous_substep!(
         u_next::AbstractVector,
@@ -472,6 +614,10 @@ function viscous_substep!(
     n = state_length(model)
     _check_state_vec(fn, "u_next", u_next, n, T)
     _check_state_vec(fn, "u_prev", u_prev, n, T)
+    if _metriplectic_pin_wall_stilde(model)
+        throw(ArgumentError(
+            "$fn: wall_bc = :dirichlet with pinned stilde boundary is not supported by adiabatic viscous heating"))
+    end
     dt_T = _validate_dt(fn, dt, T)
     if cg_maxiter !== nothing &&
        (cg_maxiter isa Bool || cg_maxiter < 1 || cg_maxiter > typemax(Int))
@@ -524,11 +670,25 @@ function viscous_substep!(
     end
 
     # Short-circuit cleanly when no JorekViscosity term is active
+    partial_alias = _arrays_alias(u_next, u_prev) && u_next !== u_prev
     if !_has_any_jorek(model.dissipation)
         _mt_apply_S_m_precomputed!(pw.rhs, model, phi0, w; add = false)
         SimpleSplines.mass_solve!(pw.tmp_ps, model.M_dir_mu, pw.rhs, w.work_dir)
-        copyto!(u_next, u_prev)
-        copyto!(field_view(u_next, lay, :varpi), pw.tmp_ps)
+        m_next = field_view(u_next, lay, :m)
+        st_next = field_view(u_next, lay, :stilde)
+        vp_next = field_view(u_next, lay, :varpi)
+        phi_next = field_view(u_next, lay, :phi)
+        if partial_alias
+            copyto!(w.tmp_f, m_prev)
+            copyto!(w.tmp_f2, st_prev)
+            copyto!(pw.phi_sol, phi0)
+            copyto!(m_next, w.tmp_f)
+            copyto!(st_next, w.tmp_f2)
+            copyto!(phi_next, pw.phi_sol)
+        elseif u_next !== u_prev
+            copyto!(u_next, u_prev)
+        end
+        copyto!(vp_next, pw.tmp_ps)
         return (;
             converged = true,
             status = GeometricSolvers.SUCCESS,
@@ -542,9 +702,20 @@ function viscous_substep!(
     # Degenerate zero-flow case: Phi^n == 0 -> exact solution is Phi^{n+1} = 0, zero heating
     phi0_norm = convert(T, LinearAlgebra.norm(phi0))
     if iszero(phi0_norm)
-        copyto!(u_next, u_prev)
-        fill!(field_view(u_next, lay, :phi), zero(T))
-        fill!(field_view(u_next, lay, :varpi), zero(T))
+        m_next = field_view(u_next, lay, :m)
+        st_next = field_view(u_next, lay, :stilde)
+        vp_next = field_view(u_next, lay, :varpi)
+        phi_next = field_view(u_next, lay, :phi)
+        if partial_alias
+            copyto!(w.tmp_f, m_prev)
+            copyto!(w.tmp_f2, st_prev)
+            copyto!(m_next, w.tmp_f)
+            copyto!(st_next, w.tmp_f2)
+        elseif u_next !== u_prev
+            copyto!(u_next, u_prev)
+        end
+        fill!(phi_next, zero(T))
+        fill!(vp_next, zero(T))
         return (;
             converged = true,
             status = GeometricSolvers.SUCCESS,
@@ -555,9 +726,17 @@ function viscous_substep!(
         )
     end
 
-    # Build b_RHS = (S_m - (dt / 2) * B_eta) * phi0
+    # Rescale linear Crank-Nicolson system by exact power of two 2^(-k_phi) so CG and
+    # Rayleigh-Ritz never overflow or underflow dot products across extreme phi0 scales.
+    k_phi = exponent(phi0_norm)
+    x = pw.phi_sol
+    @inbounds for idx in eachindex(x, phi0)
+        x[idx] = ldexp(phi0[idx], -k_phi)
+    end
+
+    # Build scaled b_RHS = (S_m - (dt / 2) * B_eta) * phi0_s
     b_rhs = pw.rhs
-    _viscous_apply_rhs!(b_rhs, model, phi0, dt_T)
+    _viscous_apply_rhs!(b_rhs, model, x, dt_T)
     b_norm = convert(T, LinearAlgebra.norm(b_rhs))
     if !isfinite(b_norm)
         return (;
@@ -570,8 +749,7 @@ function viscous_substep!(
         )
     end
 
-    # Plain CG solve for (S_m + (dt / 2) * B_eta) * x = b_rhs starting from x0 = phi0
-    x = pw.phi_sol
+    # Overflow-safe CG solve for (S_m + (dt / 2) * B_eta) * x = b_rhs using normalized p_hat = p / norm(r)
     r = pw.r
     p = pw.p
     Ap = pw.Ap
@@ -579,36 +757,48 @@ function viscous_substep!(
     cg_iters = 0
     if iszero(b_norm)
         fill!(x, zero(T))
-        rs_old = zero(T)
+        r_norm = zero(T)
     else
-        copyto!(x, phi0)
         _viscous_apply_lhs!(Ap, model, x, dt_T)
         @inbounds for idx in eachindex(r, b_rhs, Ap)
             r[idx] = b_rhs[idx] - Ap[idx]
         end
-        copyto!(p, r)
-        rs_old = convert(T, LinearAlgebra.dot(r, r))
+        r_norm = convert(T, LinearAlgebra.norm(r))
+        if !isfinite(r_norm)
+            return (;
+                converged = false,
+                status = GeometricSolvers.NONFINITE,
+                cg_iterations = 0,
+                heat_iterations = 0,
+                cg_residual_norm = convert(T, NaN),
+                rayleigh_ritz_dim = 0
+            )
+        end
         cg_tol = convert(T, 16) * eps(T) * b_norm
         k_limit = cg_maxiter === nothing ? max(200, 4 * length(b_rhs)) : Int(cg_maxiter)
 
-        if sqrt(rs_old) > cg_tol
+        if r_norm > cg_tol
+            inv_r0 = inv(r_norm)
+            @inbounds for idx in eachindex(p, r)
+                p[idx] = r[idx] * inv_r0
+            end
             for k in 1:k_limit
                 _viscous_apply_lhs!(Ap, model, p, dt_T)
                 pAp = convert(T, LinearAlgebra.dot(p, Ap))
                 if !(isfinite(pAp) && pAp > zero(T))
                     break
                 end
-                alpha = rs_old / pAp
-                if !isfinite(alpha)
+                step_c = r_norm / pAp
+                if !isfinite(step_c)
                     break
                 end
                 @inbounds for idx in eachindex(x, p, r, Ap)
-                    x[idx] += alpha * p[idx]
-                    r[idx] -= alpha * Ap[idx]
+                    x[idx] += step_c * p[idx]
+                    r[idx] -= step_c * Ap[idx]
                 end
                 cg_iters = k
-                rs_new = convert(T, LinearAlgebra.dot(r, r))
-                if !isfinite(rs_new)
+                r_new = convert(T, LinearAlgebra.norm(r))
+                if !isfinite(r_new)
                     return (;
                         converged = false,
                         status = GeometricSolvers.NONFINITE,
@@ -618,25 +808,42 @@ function viscous_substep!(
                         rayleigh_ritz_dim = 0
                     )
                 end
-                if sqrt(rs_new) <= cg_tol
-                    rs_old = rs_new
+                if r_new <= cg_tol
+                    r_norm = r_new
                     break
                 end
-                beta = rs_new / rs_old
+                gamma_cg = r_new / r_norm
+                inv_rn = inv(r_new)
                 @inbounds for idx in eachindex(p, r)
-                    p[idx] = r[idx] + beta * p[idx]
+                    p[idx] = r[idx] * inv_rn + gamma_cg * p[idx]
                 end
-                rs_old = rs_new
+                r_norm = r_new
             end
         end
     end
-    cg_res_rel = iszero(b_norm) ? zero(T) : sqrt(rs_old) / b_norm
+    cg_res_rel = iszero(b_norm) ? zero(T) : r_norm / b_norm
 
-    # Optional 2x2 Rayleigh-Ritz Galerkin projection onto span{phi0, phi_tilde}
+    # Optional 2x2 Rayleigh-Ritz Galerkin projection onto span{phi0, phi_tilde} (in scaled units)
     rr_dim = 0
     if rayleigh_ritz
-        copyto!(pw.tmp_ps, x) # save phi_tilde into tmp_ps before overwriting x
+        copyto!(pw.tmp_ps, x) # save scaled phi_tilde into tmp_ps before overwriting x
         rr_dim = _viscous_rayleigh_ritz_project!(x, model, phi0, pw.tmp_ps, b_rhs, dt_T)
+    end
+
+    # Rescale x back from 2^(-k_phi) to physical streamfunction units
+    @inbounds for idx in eachindex(x)
+        xv = ldexp(x[idx], k_phi)
+        if !isfinite(xv)
+            return (;
+                converged = false,
+                status = GeometricSolvers.NONFINITE,
+                cg_iterations = cg_iters,
+                heat_iterations = 0,
+                cg_residual_norm = cg_res_rel,
+                rayleigh_ritz_dim = rr_dim
+            )
+        end
+        x[idx] = xv
     end
 
     # Midpoint streamfunction phibar = 0.5 * (phi0 + phi_next) in pw.r
@@ -652,7 +859,18 @@ function viscous_substep!(
     _add_jorek_heat_quad!(Q_q, model, model.dissipation, model.diss_work, phibar, dt_T)
     W_w = fs_f.W_weighted
     @inbounds for idx in eachindex(Q_q, W_w)
-        Q_q[idx] *= W_w[idx]
+        qv = Q_q[idx] * W_w[idx]
+        if !isfinite(qv)
+            return (;
+                converged = false,
+                status = GeometricSolvers.NONFINITE,
+                cg_iterations = cg_iters,
+                heat_iterations = 0,
+                cg_residual_norm = cg_res_rel,
+                rayleigh_ritz_dim = rr_dim
+            )
+        end
+        Q_q[idx] = qv
     end
     LinearAlgebra.mul!(w.tmp_qR_f, Q_q, fs_f.Y0T)
     LinearAlgebra.mul!(w.load_hm, fs_f.X0, w.tmp_qR_f)
@@ -685,18 +903,27 @@ function viscous_substep!(
         )
     end
 
-    # Commit all updated fields to u_next atomically (safe even when u_next === u_prev)
+    # Commit all updated fields to u_next atomically (safe for u_next === u_prev and partial overlap)
     m_next = field_view(u_next, lay, :m)
     st_next = field_view(u_next, lay, :stilde)
     vp_next = field_view(u_next, lay, :varpi)
     phi_next = field_view(u_next, lay, :phi)
     dx = w.H_m_hat
 
-    if u_next !== u_prev
-        copyto!(m_next, m_prev)
-    end
-    @inbounds for idx in eachindex(st_next, st_prev, dx)
-        st_next[idx] = st_prev[idx] + dx[idx]
+    if partial_alias
+        copyto!(w.tmp_f, m_prev)
+        @inbounds for idx in eachindex(w.tmp_f2, st_prev, dx)
+            w.tmp_f2[idx] = st_prev[idx] + dx[idx]
+        end
+        copyto!(m_next, w.tmp_f)
+        copyto!(st_next, w.tmp_f2)
+    else
+        if u_next !== u_prev
+            copyto!(m_next, m_prev)
+        end
+        @inbounds for idx in eachindex(st_next, st_prev, dx)
+            st_next[idx] = st_prev[idx] + dx[idx]
+        end
     end
     copyto!(vp_next, pw.tmp_ps)
     copyto!(phi_next, x)
@@ -1339,6 +1566,10 @@ function _build_solver(
         rate_test::Bool,
         max_iterations::Int
 ) where {T}
+    dt_half = dt_T * inv(convert(T, 2))
+    if !(isfinite(dt_half) && dt_half > zero(T))
+        _throw_int_dt("init_integrator", dt_T, T)
+    end
     if method.viscous_substep && !_is_pure_jorek_or_nothing(model.dissipation)
         throw(ArgumentError(
             "MetriplecticStrangSplitting: viscous_substep = true requires JorekViscosity-only or no dissipation, " *
@@ -1406,9 +1637,14 @@ function _strang_rev_step!(
     p_rev = cache.params.rev_params
     copyto!(p_rev.u_prev, u_in)
     p_rev.dt = dt_T
-    copyto!(cache.trial, u_in)
+    _predict_at!(cache.trial, u_in, cache.history, dt_T, one(T))
 
     _, status = GeometricSolvers.solve!(cache.solver, cache.trial, p_rev)
+    if status.code == GeometricSolvers.NONFINITE &&
+       !(cache.history.predictor isa PreviousState) && cache.history.count > 0
+        copyto!(cache.trial, u_in)
+        _, status = GeometricSolvers.solve!(cache.solver, cache.trial, p_rev)
+    end
     if status.code == GeometricSolvers.SUCCESS
         copyto!(u_out, cache.trial)
         project_constraints!(u_out, cache.model)

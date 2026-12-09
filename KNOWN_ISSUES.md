@@ -585,3 +585,22 @@
   naming the other floating-point precision still passes the assertion.
 - **kind:** missing test
 - **found:** 2026-12-08 (`JorekViscosity` `R^3` domain-guard clause)
+
+### K55 · High-order `JorekViscosity(1e-4; order = 2)` at `dt = 0.05` exceeds default `f_abstol` roundoff floor on `DiscreteGradient` and `MetriplecticStrangSplitting`
+
+- **location:** `src/models/metriplectic_dissipation.jl:300-359, 460-469`
+- **evidence:** On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) with
+  `JorekViscosity(1e-4; order = 2)` and `blob_metriplectic_mhd(mod; phi0 = 0.05)` at `dt = 0.05`,
+  the fourth-order hyperviscosity residual has initial norm `fnorm ≈ 2.45e5` (`O(h^-4 * R^6)`).
+  Under the default absolute tolerance `f_abstol = 1e-13` (`Float64`) / `2f-6` (`Float32`),
+  `DiscreteGradient()` returns `NONFINITE` at iteration 1 with `MetriplecticMHDPreconditioner` +
+  `GMRES` in both precisions and hits `MAXITERS (50)` at `fnorm = 4.58e-10` with
+  `LUFactorization()` in `Float64` (`NONFINITE` in `Float32`), while converging in 3 iterations
+  (`fnorm = 2.38e-7`) in `Float64` with `LUFactorization()` and relative tolerance
+  `f_abstol = 0.0, f_reltol = 1e-12`. `MetriplecticStrangSplitting` inherits the same
+  hyperviscosity stiffness with `viscous_substep = false` (`NONFINITE` with `GMRES`, `MAXITERS`
+  at `4.23e-10` with `LUFactorization()` in `Float64`), whereas `viscous_substep = true`
+  succeeds in `Float64` (`dH = 2.46e-15`, `dS = 0.0177`) and stalls at `fnorm = 1.07e-4` in
+  `Float32`.
+- **kind:** found late
+- **found:** 2026-12-08 (`MetriplecticStrangSplitting` hyperviscosity clause)

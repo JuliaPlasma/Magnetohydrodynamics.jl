@@ -155,7 +155,9 @@ function _pos_validate_laplacian(
             L_max = av
         end
     end
-    tol = convert(T, 64) * eps(T) * max(one(T), L_max)
+    iszero(L_max) && return zero(T)
+    tol = (convert(T, 64) * eps(T)) * L_max
+    row_tol = (convert(T, 64) * eps(T) * convert(T, n)) * L_max
     @inbounds for i in 1:n
         row_sum = zero(T)
         for j in 1:n
@@ -170,7 +172,7 @@ function _pos_validate_laplacian(
                     "$fn: L must have non-positive off-diagonal entries, got L[$i,$j] = $v"))
             end
         end
-        if abs(row_sum) > tol * convert(T, n)
+        if abs(row_sum) > row_tol
             throw(ArgumentError(
                 "$fn: L must have zero row sums (conservative graph Laplacian), got row $i sum $row_sum"))
         end
@@ -242,9 +244,11 @@ function _eval_logmean_heat_residual!(
         dTbar_dxi::Vector{T},
         xi::Vector{T},
         T_prev::AbstractVector{T},
-        c::Vector{T},
+        c_hat::Vector{T},
         L::AbstractMatrix{T},
-        dt_kappa::T,
+        alpha_L::T,
+        k_T::Int,
+        k_L::Int,
         log_min::T,
         log_max::T;
         need_deriv::Bool = false
@@ -259,27 +263,27 @@ function _eval_logmean_heat_residual!(
         if !(isfinite(Ti) && Ti > zero(T))
             return convert(T, NaN)
         end
+        Tpi = ldexp(T_prev[i], -k_T)
         T_cur[i] = Ti
         if need_deriv
-            tb, _, db = _logmean_with_partials_unchecked(T_prev[i], Ti)
+            tb, _, db = _logmean_with_partials_unchecked(Tpi, Ti)
             T_bar[i] = tb
             dTbar_dxi[i] = db * Ti
         else
-            T_bar[i] = _logmean_unchecked(T_prev[i], Ti)
+            T_bar[i] = _logmean_unchecked(Tpi, Ti)
         end
     end
-    sum_sq = zero(T)
     @inbounds for i in 1:n
         lt = zero(T)
         for j in 1:n
-            lt += L[i, j] * T_bar[j]
+            lt += ldexp(L[i, j], -k_L) * T_bar[j]
         end
-        ri = c[i] * (T_cur[i] - T_prev[i]) + dt_kappa * lt
+        Tpi = ldexp(T_prev[i], -k_T)
+        ri = c_hat[i] * (T_cur[i] - Tpi) + alpha_L * lt
         isfinite(ri) || return convert(T, NaN)
         res[i] = ri
-        sum_sq += ri * ri
     end
-    return sqrt(sum_sq)
+    return convert(T, LinearAlgebra.norm(res))
 end
 
 @doc raw"""
@@ -310,21 +314,23 @@ returns `(; converged = false, status, iterations, residual_norm)` without mutat
 or `T_next`. Pass a preallocated [`LogMeanHeatWorkspace`](@ref) for 0-byte warm calls.
 """
 function logmean_heat_step!(
-        T_next::AbstractVector{T},
+        T_next::AbstractVector,
         T_prev::AbstractVector{T},
-        m::AbstractVector{T},
-        L::AbstractMatrix{T},
+        m::AbstractVector,
+        L::AbstractMatrix,
         dt::Real;
-        mu::Union{Nothing, AbstractVector{T}} = nothing,
+        mu::Union{Nothing, AbstractVector} = nothing,
         gamma::Real = convert(T, 5) / convert(T, 3),
         kappa::Real = one(T),
         abstol::Real = T === Float64 ? convert(T, 1e-13) : convert(T, 2.0f-5),
         reltol::Real = zero(T),
         maxiter::Integer = 200,
         backtrack::Bool = true,
-        workspace::Union{Nothing, LogMeanHeatWorkspace{T}} = nothing
+        workspace::Union{Nothing, LogMeanHeatWorkspace} = nothing
 ) where {T <: AbstractFloat}
     fn = "logmean_heat_step!"
+    isconcretetype(T) || throw(ArgumentError(
+        "$fn: T_prev element type $T must be a concrete AbstractFloat"))
     Base.has_offset_axes(T_prev) &&
         throw(ArgumentError("$fn: T_prev must use 1-based indexing"))
     n = length(T_prev)
@@ -348,13 +354,16 @@ function logmean_heat_step!(
     ws = if workspace === nothing
         LogMeanHeatWorkspace{T}(n)
     else
+        eltype(workspace) === T || throw(ArgumentError(
+            "$fn: workspace element type $(eltype(workspace)) must match $T"))
         workspace.n == n || throw(DimensionMismatch(
             "$fn: workspace has length $(workspace.n), expected $n"))
-        workspace
+        workspace::LogMeanHeatWorkspace{T}
     end
 
     if iszero(kappa_T) || iszero(L_max)
-        copyto!(T_next, T_prev)
+        copyto!(ws.T_cur, T_prev)
+        copyto!(T_next, ws.T_cur)
         return (;
             converged = true,
             status = GeometricSolvers.SUCCESS,
@@ -366,7 +375,9 @@ function logmean_heat_step!(
     inv_gm1 = inv(gamma_T - one(T))
     c = ws.c
     xi = ws.xi
-    T_max = zero(T)
+    T_min = T_prev[1]
+    T_max = T_prev[1]
+    c_max = zero(T)
     @inbounds for i in 1:n
         mu_i = mu === nothing ? one(T) : mu[i]
         ci = mu_i * m[i] * inv_gm1
@@ -374,20 +385,54 @@ function logmean_heat_step!(
             throw(ArgumentError("$fn: cell heat capacity overflows or underflows $T"))
         end
         c[i] = ci
+        if ci > c_max
+            c_max = ci
+        end
         Ti = T_prev[i]
-        xi[i] = log(Ti)
+        if Ti < T_min
+            T_min = Ti
+        end
         if Ti > T_max
             T_max = Ti
         end
     end
 
-    dt_kappa = dt_T * kappa_T
-    isfinite(dt_kappa) || throw(ArgumentError("$fn: dt * kappa overflows $T"))
+    # Exact power-of-two scaling of T_prev, L, and the equation prevents overflow/underflow
+    # and ensures scale-invariant Newton convergence across extreme T, m, and kappa ranges.
+    e_min = exponent(T_min)
+    e_max = exponent(T_max)
+    k_T = (e_max - e_min <= (exponent(floatmax(T)) ÷ 2)) ? e_max : ((e_min + e_max) ÷ 2)
+    @inbounds for i in 1:n
+        Tpi = ldexp(T_prev[i], -k_T)
+        if !(isfinite(Tpi) && Tpi > zero(T))
+            return (;
+                converged = false,
+                status = GeometricSolvers.NONFINITE,
+                iterations = 0,
+                residual_norm = convert(T, NaN)
+            )
+        end
+        xi[i] = log(Tpi)
+    end
 
-    log_max = log(floatmax(T)) * convert(T, 0.45)
-    log_min = log(floatmin(T)) * convert(T, 0.9)
+    k_L = exponent(L_max)
+    k_dt = exponent(dt_T)
+    k_kap = exponent(kappa_T)
+    m_dtkL = ldexp(dt_T, -k_dt) * ldexp(kappa_T, -k_kap) * ldexp(L_max, -k_L)
+    e_dtkL = k_dt + k_kap + k_L + exponent(m_dtkL)
+    k_s = max(exponent(c_max), e_dtkL)
+    @inbounds for i in 1:n
+        c[i] = ldexp(c[i], -k_s)
+    end
+    alpha_L = ldexp(dt_T, -k_dt) * ldexp(kappa_T, -k_kap) *
+              ldexp(one(T), k_dt + k_kap + k_L - k_s)
+
+    log_fmax = log(floatmax(T)) - convert(T, 2)
+    log_fmin = log(floatmin(T)) + convert(T, 2)
+    log_scale = convert(T, k_T) * log(convert(T, 2))
+    log_max = min(log_fmax, log_fmax - log_scale)
+    log_min = max(log_fmin, log_fmin - log_scale)
     half = inv(convert(T, 2))
-    lam_min = ldexp(one(T), -30)
 
     res = ws.res
     res_trial = ws.res_trial
@@ -399,8 +444,8 @@ function logmean_heat_step!(
     J = ws.J
 
     rn = _eval_logmean_heat_residual!(
-        res, T_cur, T_bar, dTbar_dxi, xi, T_prev, c, L, dt_kappa,
-        log_min, log_max; need_deriv = true)
+        res, T_cur, T_bar, dTbar_dxi, xi, T_prev, c, L, alpha_L,
+        k_T, k_L, log_min, log_max; need_deriv = true)
     if !isfinite(rn)
         return (;
             converged = false,
@@ -410,12 +455,23 @@ function logmean_heat_step!(
         )
     end
 
-    # Scale tolerance by (1 + dt * kappa * max(1, L_max)) and roundoff floor of L * T_bar
-    dt_scale = one(T) + dt_kappa * max(one(T), L_max)
-    roundoff_floor = convert(T, 64) * eps(T) * dt_kappa * max(one(T), L_max) * T_max
-    tol = max(abstol_T * dt_scale + reltol_T * rn, roundoff_floor)
+    c_frac = min(one(T), ldexp(c_max, -k_s))
+    roundoff_floor = convert(T, 64) * eps(T) * sqrt(convert(T, n))
+    tol = max(abstol_T * c_frac + reltol_T * rn, roundoff_floor)
 
     if rn <= tol
+        @inbounds for i in 1:n
+            Ti_out = ldexp(T_cur[i], k_T)
+            if !(isfinite(Ti_out) && Ti_out > zero(T))
+                return (;
+                    converged = false,
+                    status = GeometricSolvers.NONFINITE,
+                    iterations = 0,
+                    residual_norm = convert(T, NaN)
+                )
+            end
+            T_cur[i] = Ti_out
+        end
         copyto!(T_next, T_cur)
         return (;
             converged = true,
@@ -426,11 +482,11 @@ function logmean_heat_step!(
     end
 
     for it in 1:maxit
-        # Assemble analytic Jacobian J_ij = delta_ij * c_i * T_i + dt * kappa * L_ij * dTbar_dxi_j
+        # Assemble scaled analytic Jacobian J_ij = delta_ij * c_hat_i * T_hat_i + alpha_L * L_hat_ij * dTbar_dxi_j
         @inbounds for j in 1:n
             dj = dTbar_dxi[j]
             for i in 1:n
-                J[i, j] = dt_kappa * L[i, j] * dj
+                J[i, j] = alpha_L * ldexp(L[i, j], -k_L) * dj
             end
             J[j, j] += c[j] * T_cur[j]
         end
@@ -449,18 +505,19 @@ function logmean_heat_step!(
             lam = one(T)
             accepted = false
             rn_trial = convert(T, NaN)
-            while lam >= lam_min
+            for _ in 1:31
                 @inbounds for i in 1:n
                     xi_trial[i] = xi[i] - lam * step[i]
                 end
                 rn_trial = _eval_logmean_heat_residual!(
                     res_trial, T_cur, T_bar, dTbar_dxi, xi_trial, T_prev, c, L,
-                    dt_kappa, log_min, log_max; need_deriv = false)
+                    alpha_L, k_T, k_L, log_min, log_max; need_deriv = false)
                 if isfinite(rn_trial) && (rn_trial < rn || rn_trial <= tol)
                     accepted = true
                     break
                 end
                 lam *= half
+                lam > zero(T) || break
             end
             if !accepted
                 return (;
@@ -478,8 +535,8 @@ function logmean_heat_step!(
         end
 
         rn = _eval_logmean_heat_residual!(
-            res, T_cur, T_bar, dTbar_dxi, xi, T_prev, c, L, dt_kappa,
-            log_min, log_max; need_deriv = true)
+            res, T_cur, T_bar, dTbar_dxi, xi, T_prev, c, L, alpha_L,
+            k_T, k_L, log_min, log_max; need_deriv = true)
         if !isfinite(rn)
             return (;
                 converged = false,
@@ -489,6 +546,18 @@ function logmean_heat_step!(
             )
         end
         if rn <= tol
+            @inbounds for i in 1:n
+                Ti_out = ldexp(T_cur[i], k_T)
+                if !(isfinite(Ti_out) && Ti_out > zero(T))
+                    return (;
+                        converged = false,
+                        status = GeometricSolvers.NONFINITE,
+                        iterations = it,
+                        residual_norm = convert(T, NaN)
+                    )
+                end
+                T_cur[i] = Ti_out
+            end
             copyto!(T_next, T_cur)
             return (;
                 converged = true,
@@ -624,116 +693,34 @@ function _dual_primal_to_vars!(
     return y
 end
 
-# Generic dual residual (supports ForwardDiff.Dual for analytic Jacobian verification)
-function _dual_mh_residual_generic(
-        y::AbstractVector{R},
-        m_prev::AbstractVector{T},
-        st_prev::AbstractVector{T},
-        R_vec::AbstractVector{T},
-        V_vec::AbstractVector{T},
-        mu_vec::AbstractVector{T},
-        L::AbstractMatrix{T},
-        dt::T,
-        D::T,
-        kappa::T,
-        gamma::T,
-        cross_coupling::Symbol
-) where {T <: AbstractFloat, R <: Real}
-    n = length(m_prev)
-    gR = convert(R, gamma)
-    inv_gm1 = inv(gR - one(R))
-    g_ratio = gR * inv_gm1
-    two = convert(R, 2)
-    dt_R = convert(R, dt)
-    D_R = convert(R, D)
-    kap_R = convert(R, kappa)
-    fickian = cross_coupling === :fickian
-
-    m_c = Vector{R}(undef, n)
-    st_c = Vector{R}(undef, n)
-    n_bar = Vector{R}(undef, n)
-    hm = Vector{R}(undef, n)
-    Tb = Vector{R}(undef, n)
-    a = Vector{R}(undef, n)
-    b = Vector{R}(undef, n)
-    for i in 1:n
-        xim = y[i]
-        th = y[n + i]
-        r_i = convert(R, R_vec[i])
-        inv_r2 = inv(r_i * r_i)
-        log_m = (th - gR) * inv_gm1 + two * log(r_i) - xim
-        mi = exp(log_m)
-        si = xim + g_ratio
-        sti = mi * si
-        m_c[i] = mi
-        st_c[i] = sti
-        n0_i = convert(R, m_prev[i]) * inv_r2
-        ni = mi * inv_r2
-        n_bar[i] = _logmean_unchecked(n0_i, ni)
-        hmi, Tbi = _dg_internal_energy_unchecked(
-            convert(R, m_prev[i]), convert(R, st_prev[i]), mi, sti,
-            convert(R, V_vec[i]), gR)
-        hm[i] = hmi
-        Tb[i] = Tbi
-        a[i] = -hmi / Tbi
-        b[i] = inv(Tbi)
-    end
-
-    div_Jm = zeros(R, n)
-    div_Jq = zeros(R, n)
-    for i in 1:(n - 1), j in (i + 1):n
-
-        w_e = -convert(R, L[i, j])
-        w_e > zero(R) || continue
-        n_e = _logmean_unchecked(n_bar[i], n_bar[j])
-        T_e = sqrt(Tb[i] * Tb[j])
-        Xm = a[j] - a[i]
-        Xq = b[j] - b[i]
-        Lmm = w_e * D_R * n_e
-        if fickian
-            Lmq = (Lmm * T_e) * inv_gm1
-            Lqq = w_e * kap_R * (T_e * T_e) + (Lmq * T_e) * inv_gm1
-        else
-            Lmq = zero(R)
-            Lqq = w_e * kap_R * (T_e * T_e)
-        end
-        Jm = Lmm * Xm + Lmq * Xq
-        Jq = Lmq * Xm + Lqq * Xq
-        div_Jm[i] -= Jm
-        div_Jm[j] += Jm
-        div_Jq[i] -= Jq
-        div_Jq[j] += Jq
-    end
-
-    F = Vector{R}(undef, 2 * n)
-    for i in 1:n
-        mui = convert(R, mu_vec[i])
-        F[i] = mui * (m_c[i] - convert(R, m_prev[i])) - dt_R * div_Jm[i]
-        F[n + i] = mui * (st_c[i] - convert(R, st_prev[i])) -
-                   dt_R * (a[i] * div_Jm[i] + b[i] * div_Jq[i])
-    end
-    return F
-end
-
-# Evaluate dual residual (and optionally exact analytic 2n x 2n Jacobian) into workspace with 0 allocations.
+# Evaluate dimensionless coupled mass-energy residual (and optionally exact analytic 2n x 2n Jacobian)
+# in unconstrained dual entropy variables y = (xi_m, ln(T_hat)) with 0 allocations.
+# Because F_u = T_bar * F_s + h_m * F_m = mu * (u - u^n) - div(J_q) satisfies sum(div J_q) == 0 identically,
+# it has the exact same root as (F_m, F_s) = 0 while avoiding O(dt * kappa) entropy-production blow-up
+# in the first Newton step under stiff heat conduction.
 function _dual_mh_eval!(
         F::Vector{T},
         J::Union{Nothing, Matrix{T}},
         y::Vector{T},
         m_prev::AbstractVector{T},
+        T_prev::AbstractVector{T},
         st_prev::Vector{T},
-        R_vec::Vector{T},
-        V_vec::Vector{T},
-        mu_vec::Vector{T},
+        R_buf::Vector{T},
+        V_buf::Vector{T},
+        mu_buf::Vector{T},
         L::AbstractMatrix{T},
-        dt::T,
-        D::T,
-        kappa::T,
+        alpha_D::T,
+        alpha_kappa::T,
         gamma::T,
         cross_coupling::Symbol,
         ws::DualMassHeatWorkspace{T},
         log_min::T,
-        log_max::T
+        log_max::T;
+        k_m::Int = 0,
+        k_T::Int = 0,
+        k_L::Int = 0,
+        scale_m::T = one(T),
+        scale_u::T = one(T)
 ) where {T <: AbstractFloat}
     n = ws.n
     inv_gm1 = inv(gamma - one(T))
@@ -772,7 +759,7 @@ function _dual_mh_eval!(
         if !(isfinite(xim) && isfinite(th) && log_min <= th <= log_max)
             return convert(T, NaN), zero(T), zero(T)
         end
-        ri = R_vec[i]
+        ri = R_buf[i]
         log_m = (th - gamma) * inv_gm1 + two * log(ri) - xim
         if !(isfinite(log_m) && log_min <= log_m <= log_max)
             return convert(T, NaN), zero(T), zero(T)
@@ -792,9 +779,9 @@ function _dual_mh_eval!(
         sti = mi * si
         isfinite(sti) || return convert(T, NaN), zero(T), zero(T)
 
-        inv_r2 = inv(ri * ri)
-        n0_i = m_prev[i] * inv_r2
-        ni = mi * inv_r2
+        mp_i = ldexp(m_prev[i], -k_m)
+        n0_i = (mp_i / ri) / ri
+        ni = (mi / ri) / ri
 
         m_cur[i] = mi
         T_cur[i] = Ti
@@ -813,37 +800,46 @@ function _dual_mh_eval!(
             dst_dth = sti * inv_gm1
 
             hmi, Tbi, dhm_dxi, dTb_xi = _dg_internal_energy_jvp_unchecked(
-                m_prev[i], st_prev[i], mi, sti, dm_dxi, dst_dxi, V_vec[i], gamma)
+                mp_i, st_prev[i], mi, sti, dm_dxi, dst_dxi, V_buf[i], gamma)
             _, _, dhm_dth, dTb_th = _dg_internal_energy_jvp_unchecked(
-                m_prev[i], st_prev[i], mi, sti, dm_dth, dst_dth, V_vec[i], gamma)
+                mp_i, st_prev[i], mi, sti, dm_dth, dst_dth, V_buf[i], gamma)
             if !(isfinite(hmi) && isfinite(Tbi) && Tbi > zero(T))
                 return convert(T, NaN), zero(T), zero(T)
             end
             hm[i] = hmi
             Tb[i] = Tbi
-            dTb_dxi[i] = dTb_xi
-            dTb_dth[i] = dTb_th
+            dTb_xi_rel = dTb_xi / Tbi
+            dTb_th_rel = dTb_th / Tbi
+            dTb_dxi[i] = dTb_xi_rel
+            dTb_dth[i] = dTb_th_rel
 
-            inv_Tb = inv(Tbi)
-            inv_Tb2 = inv_Tb * inv_Tb
-            a[i] = -hmi * inv_Tb
-            b[i] = inv_Tb
-            da_dxi[i] = -(dhm_dxi * Tbi - hmi * dTb_xi) * inv_Tb2
-            da_dth[i] = -(dhm_dth * Tbi - hmi * dTb_th) * inv_Tb2
-            db_dxi[i] = -dTb_xi * inv_Tb2
-            db_dth[i] = -dTb_th * inv_Tb2
+            ai = -hmi / Tbi
+            bi = inv(Tbi)
+            if !(isfinite(ai) && isfinite(bi))
+                return convert(T, NaN), zero(T), zero(T)
+            end
+            a[i] = ai
+            b[i] = bi
+            da_dxi[i] = (-dhm_dxi / Tbi) - ai * dTb_xi_rel
+            da_dth[i] = (-dhm_dth / Tbi) - ai * dTb_th_rel
+            db_dxi[i] = -bi * dTb_xi_rel
+            db_dth[i] = -bi * dTb_th_rel
         else
             n_bar[i] = _logmean_unchecked(n0_i, ni)
             hmi, Tbi = _dg_internal_energy_unchecked(
-                m_prev[i], st_prev[i], mi, sti, V_vec[i], gamma)
+                mp_i, st_prev[i], mi, sti, V_buf[i], gamma)
             if !(isfinite(hmi) && isfinite(Tbi) && Tbi > zero(T))
                 return convert(T, NaN), zero(T), zero(T)
             end
             hm[i] = hmi
             Tb[i] = Tbi
-            inv_Tb = inv(Tbi)
-            a[i] = -hmi * inv_Tb
-            b[i] = inv_Tb
+            ai = -hmi / Tbi
+            bi = inv(Tbi)
+            if !(isfinite(ai) && isfinite(bi))
+                return convert(T, NaN), zero(T), zero(T)
+            end
+            a[i] = ai
+            b[i] = bi
         end
     end
 
@@ -855,7 +851,7 @@ function _dual_mh_eval!(
 
     @inbounds for i in 1:(n - 1), j in (i + 1):n
 
-        w_e = -L[i, j]
+        w_e = -ldexp(L[i, j], -k_L)
         w_e > zero(T) || continue
 
         nb_i = n_bar[i]
@@ -864,13 +860,13 @@ function _dual_mh_eval!(
         Tb_j = Tb[j]
         Xm = a[j] - a[i]
         Xq = b[j] - b[i]
-        T_e = sqrt(Tb_i * Tb_j)
-        T_e2 = Tb_i * Tb_j
+        T_e = sqrt(Tb_i) * sqrt(Tb_j)
+        T_e2 = T_e * T_e
 
         if need_jac
             n_e, dn_e_i, dn_e_j = _logmean_with_partials_unchecked(nb_i, nb_j)
-            wD = w_e * D
-            wK = w_e * kappa
+            wD = w_e * alpha_D
+            wK = w_e * alpha_kappa
             Lmm = wD * n_e
             if fickian
                 Lmq = (Lmm * T_e) * inv_gm1
@@ -887,44 +883,37 @@ function _dual_mh_eval!(
             div_Jq[i] -= Jq
             div_Jq[j] += Jq
 
-            # Derivatives of (Jm, Jq) wrt the 4 variables (xi_i, th_i, xi_j, th_j)
-            inv_2Tb_i = half / Tb_i
-            inv_2Tb_j = half / Tb_j
-            dTe_dTbi = T_e * inv_2Tb_i
-            dTe_dTbj = T_e * inv_2Tb_j
-
-            # Column indices: c1 = i, c2 = n + i, c3 = j, c4 = n + j
+            # Derivatives of (Jm, Jq) wrt the 4 variables (xi_i, th_i, xi_j, th_j);
+            # dTb_dxi / dTb_dth store relative derivatives dTb / Tb so dTe and dTe2 never square Tb.
             for mode in 1:4
                 if mode == 1
                     col = i
                     dne = dn_e_i * dnbar_dxi[i]
-                    dTe = dTe_dTbi * dTb_dxi[i]
-                    dTe2 = Tb_j * dTb_dxi[i]
+                    dTb_rel = dTb_dxi[i]
                     dXm = -da_dxi[i]
                     dXq = -db_dxi[i]
                 elseif mode == 2
                     col = n + i
                     dne = dn_e_i * dnbar_dth[i]
-                    dTe = dTe_dTbi * dTb_dth[i]
-                    dTe2 = Tb_j * dTb_dth[i]
+                    dTb_rel = dTb_dth[i]
                     dXm = -da_dth[i]
                     dXq = -db_dth[i]
                 elseif mode == 3
                     col = j
                     dne = dn_e_j * dnbar_dxi[j]
-                    dTe = dTe_dTbj * dTb_dxi[j]
-                    dTe2 = Tb_i * dTb_dxi[j]
+                    dTb_rel = dTb_dxi[j]
                     dXm = da_dxi[j]
                     dXq = db_dxi[j]
                 else
                     col = n + j
                     dne = dn_e_j * dnbar_dth[j]
-                    dTe = dTe_dTbj * dTb_dth[j]
-                    dTe2 = Tb_i * dTb_dth[j]
+                    dTb_rel = dTb_dth[j]
                     dXm = da_dth[j]
                     dXq = db_dth[j]
                 end
 
+                dTe = half * T_e * dTb_rel
+                dTe2 = T_e2 * dTb_rel
                 dLmm = wD * dne
                 if fickian
                     dLmq = (dLmm * T_e + Lmm * dTe) * inv_gm1
@@ -936,24 +925,21 @@ function _dual_mh_eval!(
                 dJm = dLmm * Xm + Lmm * dXm + dLmq * Xq + Lmq * dXq
                 dJq = dLmq * Xm + Lmq * dXm + dLqq * Xq + Lqq * dXq
 
-                dt_dJm = dt * dJm
-                dt_dJq = dt * dJq
-                # F_m[i] has -dt * (-Jm) = +dt * Jm; F_m[j] has -dt * (+Jm) = -dt * Jm
-                J[i, col] += dt_dJm
-                J[j, col] -= dt_dJm
-                # F_s[i] has -dt * (a_i * (-Jm) + b_i * (-Jq)) = +dt * (a_i * Jm + b_i * Jq)
-                J[n + i, col] += a[i] * dt_dJm + b[i] * dt_dJq
-                J[n + j, col] -= a[j] * dt_dJm + b[j] * dt_dJq
+                # F_m[i] has -(-Jm) = +Jm; F_m[j] has -(+Jm) = -Jm; same for F_u with Jq
+                J[i, col] += dJm
+                J[j, col] -= dJm
+                J[n + i, col] += dJq
+                J[n + j, col] -= dJq
             end
         else
             n_e = _logmean_unchecked(nb_i, nb_j)
-            Lmm = w_e * D * n_e
+            Lmm = w_e * alpha_D * n_e
             if fickian
                 Lmq = (Lmm * T_e) * inv_gm1
-                Lqq = w_e * kappa * T_e2 + (Lmq * T_e) * inv_gm1
+                Lqq = w_e * alpha_kappa * T_e2 + (Lmq * T_e) * inv_gm1
             else
                 Lmq = zero(T)
-                Lqq = w_e * kappa * T_e2
+                Lqq = w_e * alpha_kappa * T_e2
             end
             Jm = Lmm * Xm + Lmq * Xq
             Jq = Lmq * Xm + Lqq * Xq
@@ -964,38 +950,48 @@ function _dual_mh_eval!(
         end
     end
 
-    sum_sq = zero(T)
     @inbounds for i in 1:n
-        mui = mu_vec[i]
+        mui = mu_buf[i]
         mi = m_cur[i]
-        sti = st_cur[i]
-        Fm = mui * (mi - m_prev[i]) - dt * div_Jm[i]
-        Fs = mui * (sti - st_prev[i]) - dt * (a[i] * div_Jm[i] + b[i] * div_Jq[i])
-        (isfinite(Fm) && isfinite(Fs)) || return convert(T, NaN), zero(T), zero(T)
+        Ti = T_cur[i]
+        mp_i = ldexp(m_prev[i], -k_m)
+        Tp_i = ldexp(T_prev[i], -k_T)
+        ui = (mi * Ti) * inv_gm1
+        up_i = (mp_i * Tp_i) * inv_gm1
+        Fm = (mui * (mi - mp_i) - div_Jm[i]) / scale_m
+        Fu = (mui * (ui - up_i) - div_Jq[i]) / scale_u
+        (isfinite(Fm) && isfinite(Fu)) || return convert(T, NaN), zero(T), zero(T)
         F[i] = Fm
-        F[n + i] = Fs
-        sum_sq += Fm * Fm + Fs * Fs
+        F[n + i] = Fu
 
         if need_jac
-            si = y[i] + g_ratio
-            # Time-derivative diagonal 2x2 block + chain rule through a_i, b_i multiplying div_Jm, div_Jq
             J[i, i] += mui * (-mi)
             J[i, n + i] += mui * (mi * inv_gm1)
-            J[n + i, i] += mui * (mi * (one(T) - si)) -
-                           dt * (da_dxi[i] * div_Jm[i] + db_dxi[i] * div_Jq[i])
-            J[n + i, n + i] += mui * (sti * inv_gm1) -
-                               dt * (da_dth[i] * div_Jm[i] + db_dth[i] * div_Jq[i])
+            J[n + i, i] += mui * (-ui)
+            J[n + i, n + i] += mui * (g_ratio * ui)
         end
     end
-    return sqrt(sum_sq), min_m, min_T
+
+    if need_jac && (scale_m != one(T) || scale_u != one(T))
+        n2 = 2 * n
+        @inbounds for col in 1:n2
+            for i in 1:n
+                J[i, col] /= scale_m
+                J[n + i, col] /= scale_u
+            end
+        end
+    end
+
+    return convert(T, LinearAlgebra.norm(F)), min_m, min_T
 end
 
-# Helper for ForwardDiff Jacobian testing (exposes residual and exact Jacobian directly)
+# Helper for ForwardDiff Jacobian testing (exposes unscaled residual and exact Jacobian directly)
 function _dual_mh_residual_and_jacobian!(
         F::Vector{T},
         J::Matrix{T},
         y::Vector{T},
         m_prev::AbstractVector{T},
+        T_prev::AbstractVector{T},
         st_prev::Vector{T},
         R_vec::Vector{T},
         V_vec::Vector{T},
@@ -1008,11 +1004,11 @@ function _dual_mh_residual_and_jacobian!(
         cross_coupling::Symbol,
         ws::DualMassHeatWorkspace{T}
 ) where {T <: AbstractFloat}
-    log_max = log(floatmax(T)) * convert(T, 0.45)
-    log_min = log(floatmin(T)) * convert(T, 0.9)
+    log_max = log(floatmax(T)) - convert(T, 2)
+    log_min = log(floatmin(T)) + convert(T, 2)
     return _dual_mh_eval!(
-        F, J, y, m_prev, st_prev, R_vec, V_vec, mu_vec, L,
-        dt, D, kappa, gamma, cross_coupling, ws, log_min, log_max)
+        F, J, y, m_prev, T_prev, st_prev, R_vec, V_vec, mu_vec, L,
+        dt * D, dt * kappa, gamma, cross_coupling, ws, log_min, log_max)
 end
 
 @doc raw"""
@@ -1038,31 +1034,34 @@ satisfies ``\Delta S_h \ge 0`` for both `cross_coupling = :fickian` (guaranteed 
 when ``\kappa < D n / (\gamma - 1)^2``) and `:diagonal`.
 
 Throws `ArgumentError` for non-positive or non-finite initial `m_prev` or `T_prev` (never
-clamped) or invalid parameters. On non-convergence, returns
+clamped), aliased output arrays `m_next` and `T_next`, or invalid parameters. On
+non-convergence, returns
 `(; converged = false, status, iterations, residual_norm, min_m_iterate, min_T_iterate)`
 without mutating caller arrays. Pass a preallocated [`DualMassHeatWorkspace`](@ref) for
 0-byte warm calls.
 """
 function dual_mass_heat_step!(
-        m_next::AbstractVector{T},
-        T_next::AbstractVector{T},
+        m_next::AbstractVector,
+        T_next::AbstractVector,
         m_prev::AbstractVector{T},
-        T_prev::AbstractVector{T},
-        L::AbstractMatrix{T},
+        T_prev::AbstractVector,
+        L::AbstractMatrix,
         dt::Real;
         D::Real = one(T),
         kappa::Real = one(T),
-        mu::Union{Nothing, AbstractVector{T}} = nothing,
-        R::Union{Nothing, AbstractVector{T}} = nothing,
+        mu::Union{Nothing, AbstractVector} = nothing,
+        R::Union{Nothing, AbstractVector} = nothing,
         gamma::Real = convert(T, 5) / convert(T, 3),
         cross_coupling::Symbol = :fickian,
         abstol::Real = T === Float64 ? convert(T, 1e-12) : convert(T, 1.0f-5),
         reltol::Real = zero(T),
         maxiter::Integer = 200,
         backtrack::Bool = true,
-        workspace::Union{Nothing, DualMassHeatWorkspace{T}} = nothing
+        workspace::Union{Nothing, DualMassHeatWorkspace} = nothing
 ) where {T <: AbstractFloat}
     fn = "dual_mass_heat_step!"
+    isconcretetype(T) || throw(ArgumentError(
+        "$fn: m_prev element type $T must be a concrete AbstractFloat"))
     Base.has_offset_axes(m_prev) &&
         throw(ArgumentError("$fn: m_prev must use 1-based indexing"))
     n = length(m_prev)
@@ -1070,6 +1069,8 @@ function dual_mass_heat_step!(
     _pos_check_vec(fn, "m_next", m_next, n, T)
     _pos_check_vec(fn, "T_prev", T_prev, n, T)
     _pos_check_vec(fn, "T_next", T_next, n, T)
+    _arrays_alias(m_next, T_next) &&
+        throw(ArgumentError("$fn: m_next and T_next must not alias"))
     if mu !== nothing
         _pos_check_vec(fn, "mu", mu, n, T)
         _pos_check_positive_vec(fn, "mu", mu)
@@ -1096,16 +1097,21 @@ function dual_mass_heat_step!(
     ws = if workspace === nothing
         DualMassHeatWorkspace{T}(n)
     else
+        eltype(workspace) === T || throw(ArgumentError(
+            "$fn: workspace element type $(eltype(workspace)) must match $T"))
         workspace.n == n || throw(DimensionMismatch(
             "$fn: workspace has length $(workspace.n), expected $n"))
-        workspace
+        workspace::DualMassHeatWorkspace{T}
     end
 
     min_m_all = minimum(m_prev)
     min_T_all = minimum(T_prev)
     if (iszero(D_T) && iszero(kappa_T)) || iszero(L_max)
-        copyto!(m_next, m_prev)
-        copyto!(T_next, T_prev)
+        # Buffer through workspace so swapped or partially overlapping (m_next, T_prev) aliases are safe
+        copyto!(ws.m_cur, m_prev)
+        copyto!(ws.T_cur, T_prev)
+        copyto!(m_next, ws.m_cur)
+        copyto!(T_next, ws.T_cur)
         return (;
             converged = true,
             status = GeometricSolvers.SUCCESS,
@@ -1118,6 +1124,7 @@ function dual_mass_heat_step!(
 
     gm1 = gamma_T - one(T)
     inv_gm1 = inv(gm1)
+    g_ratio = gamma_T * inv_gm1
     exp_2m2g = convert(T, 2) - convert(T, 2) * gamma_T
     mu_buf = ws.mu_buf
     R_buf = ws.R_buf
@@ -1125,18 +1132,55 @@ function dual_mass_heat_step!(
     st_prev = ws.st_prev
     two = convert(T, 2)
 
+    m_min = m_prev[1]
+    m_max = m_prev[1]
+    T_min = T_prev[1]
+    T_max = T_prev[1]
+    mu_max = mu === nothing ? one(T) : mu[1]
+    R_min = R === nothing ? one(T) : R[1]
+    R_max = R_min
     @inbounds for i in 1:n
-        mu_buf[i] = mu === nothing ? one(T) : mu[i]
+        mi = m_prev[i]
+        Ti = T_prev[i]
+        mui = mu === nothing ? one(T) : mu[i]
         ri = R === nothing ? one(T) : R[i]
-        R_buf[i] = ri
-        vi = (ri^exp_2m2g) * inv_gm1
-        if !(isfinite(vi) && vi > zero(T))
-            throw(ArgumentError("$fn: geometric potential V_i overflows or underflows $T"))
+        if mi < m_min
+            m_min = mi
         end
-        V_buf[i] = vi
-        si = log(T_prev[i]) * inv_gm1 - log(m_prev[i]) + two * log(ri)
-        st_prev[i] = m_prev[i] * si
+        if mi > m_max
+            m_max = mi
+        end
+        if Ti < T_min
+            T_min = Ti
+        end
+        if Ti > T_max
+            T_max = Ti
+        end
+        if mui > mu_max
+            mu_max = mui
+        end
+        if ri < R_min
+            R_min = ri
+        end
+        if ri > R_max
+            R_max = ri
+        end
     end
+
+    # Exact power-of-two unit normalization (m, T, R, mu, L) keeps dimensionless variables O(1)
+    # and eliminates the arbitrary entropy constant shift from coordinate-increment corners.
+    half_exp = exponent(floatmax(T)) ÷ 2
+    em_min = exponent(m_min)
+    em_max = exponent(m_max)
+    k_m = (em_max - em_min <= half_exp) ? em_max : ((em_min + em_max) ÷ 2)
+    eT_min = exponent(T_min)
+    eT_max = exponent(T_max)
+    k_T = (eT_max - eT_min <= half_exp) ? eT_max : ((eT_min + eT_max) ÷ 2)
+    eR_min = exponent(R_min)
+    eR_max = exponent(R_max)
+    k_R = (eR_max - eR_min <= half_exp) ? eR_max : ((eR_min + eR_max) ÷ 2)
+    k_mu = exponent(mu_max)
+    k_L = exponent(L_max)
 
     y = ws.y
     y_trial = ws.y_trial
@@ -1144,16 +1188,106 @@ function dual_mass_heat_step!(
     res_trial = ws.res_trial
     step = ws.step
     J = ws.J
-    _dual_primal_to_vars!(y, m_prev, T_prev, R_buf, gamma_T)
 
-    log_max = log(floatmax(T)) * convert(T, 0.45)
-    log_min = log(floatmin(T)) * convert(T, 0.9)
+    mu_hat_max = zero(T)
+    m_hat_max = zero(T)
+    u_hat_max = zero(T)
+    n_hat_max = zero(T)
+
+    @inbounds for i in 1:n
+        mui_h = ldexp(mu === nothing ? one(T) : mu[i], -k_mu)
+        ri_h = ldexp(R === nothing ? one(T) : R[i], -k_R)
+        mi_h = ldexp(m_prev[i], -k_m)
+        Ti_h = ldexp(T_prev[i], -k_T)
+        if !(isfinite(mui_h) && mui_h > zero(T) && isfinite(ri_h) && ri_h > zero(T) &&
+             isfinite(mi_h) && mi_h > zero(T) && isfinite(Ti_h) && Ti_h > zero(T))
+            return (;
+                converged = false,
+                status = GeometricSolvers.NONFINITE,
+                iterations = 0,
+                residual_norm = convert(T, NaN),
+                min_m_iterate = min_m_all,
+                min_T_iterate = min_T_all
+            )
+        end
+        mu_buf[i] = mui_h
+        R_buf[i] = ri_h
+        vi = (ri_h^exp_2m2g) * inv_gm1
+        if !(isfinite(vi) && vi > zero(T))
+            throw(ArgumentError("$fn: geometric potential V_i overflows or underflows $T"))
+        end
+        V_buf[i] = vi
+        th = log(Ti_h)
+        si = th * inv_gm1 - log(mi_h) + two * log(ri_h)
+        st_prev[i] = mi_h * si
+        y[i] = si - g_ratio
+        y[n + i] = th
+
+        if mui_h > mu_hat_max
+            mu_hat_max = mui_h
+        end
+        if mi_h > m_hat_max
+            m_hat_max = mi_h
+        end
+        ui_h = mui_h * (mi_h * Ti_h) * inv_gm1
+        if ui_h > u_hat_max
+            u_hat_max = ui_h
+        end
+        ni_h = (mi_h / ri_h) / ri_h
+        if ni_h > n_hat_max
+            n_hat_max = ni_h
+        end
+    end
+
+    # Dimensionless transport numbers: alpha_D = dt*D*2^(k_L - k_mu - 2*k_R),
+    # alpha_kappa = dt*kappa*2^(k_L - k_mu - k_m)
+    k_dt = exponent(dt_T)
+    m_dt = ldexp(dt_T, -k_dt)
+    alpha_D = if iszero(D_T)
+        zero(T)
+    else
+        k_D = exponent(D_T)
+        m_dt * ldexp(D_T, -k_D) * ldexp(one(T), k_dt + k_D + k_L - k_mu - 2 * k_R)
+    end
+    alpha_kappa = if iszero(kappa_T)
+        zero(T)
+    else
+        k_kap = exponent(kappa_T)
+        m_dt * ldexp(kappa_T, -k_kap) * ldexp(one(T), k_dt + k_kap + k_L - k_mu - k_m)
+    end
+    if !(isfinite(alpha_D) && isfinite(alpha_kappa))
+        return (;
+            converged = false,
+            status = GeometricSolvers.NONFINITE,
+            iterations = 0,
+            residual_norm = convert(T, NaN),
+            min_m_iterate = min_m_all,
+            min_T_iterate = min_T_all
+        )
+    end
+
+    m_term = mu_hat_max * m_hat_max
+    Jm_term = alpha_D * n_hat_max
+    sm_raw = max(m_term, isfinite(Jm_term) ? Jm_term : m_term)
+    scale_m = (isfinite(sm_raw) && sm_raw > zero(T)) ? ldexp(one(T), exponent(sm_raw)) :
+              one(T)
+
+    Ju_term = alpha_kappa + (isfinite(Jm_term) ? Jm_term * (inv_gm1 * inv_gm1) : zero(T))
+    su_raw = max(u_hat_max, isfinite(Ju_term) ? Ju_term : u_hat_max)
+    scale_u = (isfinite(su_raw) && su_raw > zero(T)) ? ldexp(one(T), exponent(su_raw)) :
+              one(T)
+
+    log_fmax = log(floatmax(T)) - two
+    log_fmin = log(floatmin(T)) + two
+    ln2 = log(two)
+    log_max = min(log_fmax, log_fmax - convert(T, max(k_m, k_T)) * ln2)
+    log_min = max(log_fmin, log_fmin - convert(T, min(k_m, k_T)) * ln2)
     half = inv(two)
-    lam_min = ldexp(one(T), -30)
 
     rn, mm0, mT0 = _dual_mh_eval!(
-        res, J, y, m_prev, st_prev, R_buf, V_buf, mu_buf, L,
-        dt_T, D_T, kappa_T, gamma_T, cross_coupling, ws, log_min, log_max)
+        res, J, y, m_prev, T_prev, st_prev, R_buf, V_buf, mu_buf, L,
+        alpha_D, alpha_kappa, gamma_T, cross_coupling, ws, log_min, log_max;
+        k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m, scale_u = scale_u)
     if !isfinite(rn)
         return (;
             converged = false,
@@ -1164,12 +1298,41 @@ function dual_mass_heat_step!(
             min_T_iterate = min_T_all
         )
     end
-    min_m_all = min(min_m_all, mm0)
-    min_T_all = min(min_T_all, mT0)
+    mm0_phys = ldexp(mm0, k_m)
+    mT0_phys = ldexp(mT0, k_T)
+    if isfinite(mm0_phys) && mm0_phys > zero(T)
+        min_m_all = min(min_m_all, mm0_phys)
+    end
+    if isfinite(mT0_phys) && mT0_phys > zero(T)
+        min_T_all = min(min_T_all, mT0_phys)
+    end
 
-    scale = one(T) + dt_T * (D_T + kappa_T) * max(one(T), L_max)
-    tol = abstol_T * scale + reltol_T * rn
+    m_frac = isfinite(m_term) ? min(one(T), m_term / scale_m) : one(T)
+    u_frac = isfinite(u_hat_max) ? min(one(T), u_hat_max / scale_u) : one(T)
+    c_frac = min(m_frac, u_frac)
+    # Flux-dominated stiff regimes (u_frac << 1) accumulate edge products T_e^2 * (b_j - b_i)
+    # with ~4x larger rounding amplitude than storage-dominated steps (u_frac ~ 1).
+    flux_factor = one(T) + convert(T, 3) * (one(T) - u_frac)
+    roundoff_floor = convert(T, 32) * eps(T) * sqrt(convert(T, n)) * flux_factor
+    tol = max(abstol_T * c_frac + reltol_T * rn, roundoff_floor)
     if rn <= tol
+        @inbounds for i in 1:n
+            mi_out = ldexp(ws.m_cur[i], k_m)
+            Ti_out = ldexp(ws.T_cur[i], k_T)
+            if !(isfinite(mi_out) && mi_out > zero(T) && isfinite(Ti_out) &&
+                 Ti_out > zero(T))
+                return (;
+                    converged = false,
+                    status = GeometricSolvers.NONFINITE,
+                    iterations = 0,
+                    residual_norm = convert(T, NaN),
+                    min_m_iterate = min_m_all,
+                    min_T_iterate = min_T_all
+                )
+            end
+            ws.m_cur[i] = mi_out
+            ws.T_cur[i] = Ti_out
+        end
         copyto!(m_next, ws.m_cur)
         copyto!(T_next, ws.T_cur)
         return (;
@@ -1201,18 +1364,20 @@ function dual_mass_heat_step!(
             lam = one(T)
             accepted = false
             rn_trial = convert(T, NaN)
-            while lam >= lam_min
+            for _ in 1:31
                 @inbounds for k in 1:n2
                     y_trial[k] = y[k] - lam * step[k]
                 end
                 rn_trial, _, _ = _dual_mh_eval!(
-                    res_trial, nothing, y_trial, m_prev, st_prev, R_buf, V_buf, mu_buf, L,
-                    dt_T, D_T, kappa_T, gamma_T, cross_coupling, ws, log_min, log_max)
+                    res_trial, nothing, y_trial, m_prev, T_prev, st_prev, R_buf, V_buf, mu_buf, L,
+                    alpha_D, alpha_kappa, gamma_T, cross_coupling, ws, log_min, log_max;
+                    k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m, scale_u = scale_u)
                 if isfinite(rn_trial) && (rn_trial < rn || rn_trial <= tol)
                     accepted = true
                     break
                 end
                 lam *= half
+                lam > zero(T) || break
             end
             if !accepted
                 return (;
@@ -1232,8 +1397,9 @@ function dual_mass_heat_step!(
         end
 
         rn, mm_it, mT_it = _dual_mh_eval!(
-            res, J, y, m_prev, st_prev, R_buf, V_buf, mu_buf, L,
-            dt_T, D_T, kappa_T, gamma_T, cross_coupling, ws, log_min, log_max)
+            res, J, y, m_prev, T_prev, st_prev, R_buf, V_buf, mu_buf, L,
+            alpha_D, alpha_kappa, gamma_T, cross_coupling, ws, log_min, log_max;
+            k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m, scale_u = scale_u)
         if !isfinite(rn)
             return (;
                 converged = false,
@@ -1244,10 +1410,40 @@ function dual_mass_heat_step!(
                 min_T_iterate = min_T_all
             )
         end
-        min_m_all = min(min_m_all, mm_it)
-        min_T_all = min(min_T_all, mT_it)
+        mm_phys = ldexp(mm_it, k_m)
+        mT_phys = ldexp(mT_it, k_T)
+        if !(isfinite(mm_phys) && mm_phys > zero(T) && isfinite(mT_phys) &&
+             mT_phys > zero(T))
+            return (;
+                converged = false,
+                status = GeometricSolvers.NONFINITE,
+                iterations = it,
+                residual_norm = convert(T, NaN),
+                min_m_iterate = min_m_all,
+                min_T_iterate = min_T_all
+            )
+        end
+        min_m_all = min(min_m_all, mm_phys)
+        min_T_all = min(min_T_all, mT_phys)
 
         if rn <= tol
+            @inbounds for i in 1:n
+                mi_out = ldexp(ws.m_cur[i], k_m)
+                Ti_out = ldexp(ws.T_cur[i], k_T)
+                if !(isfinite(mi_out) && mi_out > zero(T) && isfinite(Ti_out) &&
+                     Ti_out > zero(T))
+                    return (;
+                        converged = false,
+                        status = GeometricSolvers.NONFINITE,
+                        iterations = it,
+                        residual_norm = convert(T, NaN),
+                        min_m_iterate = min_m_all,
+                        min_T_iterate = min_T_all
+                    )
+                end
+                ws.m_cur[i] = mi_out
+                ws.T_cur[i] = Ti_out
+            end
             copyto!(m_next, ws.m_cur)
             copyto!(T_next, ws.T_cur)
             return (;

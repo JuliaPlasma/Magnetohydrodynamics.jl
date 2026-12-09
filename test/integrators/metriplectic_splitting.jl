@@ -33,11 +33,6 @@ function _mt4_alloc4(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D}
     return @allocated f(a, b, c, d)
 end
 
-function _mt4_alloc5(f::F, a::A, b::B, c::C, d::D, e::E) where {F, A, B, C, D, E}
-    f(a, b, c, d, e)
-    return @allocated f(a, b, c, d, e)
-end
-
 function _mt4_alloc6(
         f::F, a::A, b::B, c::C, d::D, e::E, g::G) where {F, A, B, C, D, E, G}
     f(a, b, c, d, e, g)
@@ -103,6 +98,97 @@ function _mt4_quad_temperatures(model::MetriplecticMHDPotential{T}, u::AbstractV
     return T_q
 end
 
+function _mt4_dual_mh_residual_generic(
+        y::AbstractVector{R},
+        m_prev::AbstractVector{T},
+        T_prev::AbstractVector{T},
+        st_prev::AbstractVector{T},
+        R_vec::AbstractVector{T},
+        V_vec::AbstractVector{T},
+        mu_vec::AbstractVector{T},
+        L::AbstractMatrix{T},
+        dt::T,
+        D::T,
+        kappa::T,
+        gamma::T,
+        cross_coupling::Symbol
+) where {T <: AbstractFloat, R <: Real}
+    n = length(m_prev)
+    gR = convert(R, gamma)
+    inv_gm1 = inv(gR - one(R))
+    g_ratio = gR * inv_gm1
+    two = convert(R, 2)
+    dt_R = convert(R, dt)
+    D_R = convert(R, D)
+    kap_R = convert(R, kappa)
+    fickian = cross_coupling === :fickian
+
+    m_c = Vector{R}(undef, n)
+    T_c = Vector{R}(undef, n)
+    n_bar = Vector{R}(undef, n)
+    Tb = Vector{R}(undef, n)
+    a = Vector{R}(undef, n)
+    b = Vector{R}(undef, n)
+    for i in 1:n
+        xim = y[i]
+        th = y[n + i]
+        r_i = convert(R, R_vec[i])
+        inv_r2 = inv(r_i * r_i)
+        log_m = (th - gR) * inv_gm1 + two * log(r_i) - xim
+        mi = exp(log_m)
+        Ti = exp(th)
+        si = xim + g_ratio
+        sti = mi * si
+        m_c[i] = mi
+        T_c[i] = Ti
+        n0_i = convert(R, m_prev[i]) * inv_r2
+        ni = mi * inv_r2
+        n_bar[i] = Magnetohydrodynamics._logmean_unchecked(n0_i, ni)
+        hmi, Tbi = Magnetohydrodynamics._dg_internal_energy_unchecked(
+            convert(R, m_prev[i]), convert(R, st_prev[i]), mi, sti,
+            convert(R, V_vec[i]), gR)
+        Tb[i] = Tbi
+        a[i] = -hmi / Tbi
+        b[i] = inv(Tbi)
+    end
+
+    div_Jm = zeros(R, n)
+    div_Jq = zeros(R, n)
+    for i in 1:(n - 1), j in (i + 1):n
+
+        w_e = -convert(R, L[i, j])
+        w_e > zero(R) || continue
+        n_e = Magnetohydrodynamics._logmean_unchecked(n_bar[i], n_bar[j])
+        T_e = sqrt(Tb[i] * Tb[j])
+        Xm = a[j] - a[i]
+        Xq = b[j] - b[i]
+        Lmm = w_e * D_R * n_e
+        if fickian
+            Lmq = (Lmm * T_e) * inv_gm1
+            Lqq = w_e * kap_R * (T_e * T_e) + (Lmq * T_e) * inv_gm1
+        else
+            Lmq = zero(R)
+            Lqq = w_e * kap_R * (T_e * T_e)
+        end
+        Jm = Lmm * Xm + Lmq * Xq
+        Jq = Lmq * Xm + Lqq * Xq
+        div_Jm[i] -= Jm
+        div_Jm[j] += Jm
+        div_Jq[i] -= Jq
+        div_Jq[j] += Jq
+    end
+
+    F = Vector{R}(undef, 2 * n)
+    for i in 1:n
+        mui = convert(R, mu_vec[i])
+        ui = (m_c[i] * T_c[i]) * inv_gm1
+        up_i = (convert(R, m_prev[i]) * convert(R, T_prev[i])) * inv_gm1
+        F[i] = mui * (m_c[i] - convert(R, m_prev[i])) - dt_R * div_Jm[i]
+        F[n + i] = mui * (ui - up_i) - dt_R * div_Jq[i]
+    end
+    return F
+end
+
 function _mt4_elliptic_residual(model::MetriplecticMHDPotential{T}, u::AbstractVector{T}) where {T}
     lay = layout(model)
     m = field_view(u, lay, :m)
@@ -162,6 +248,25 @@ end
             @test all(T_rr_q .> zero(T))
             @test norm(u_rr .- u0) > convert(T, 1e-3)
             @test _mt4_elliptic_residual(mod, u_rr) <= 64 * eps(T)
+
+            # 2D Galerkin optimality (kills 1D-only c2 = 0 projection D1):
+            # (A_LHS * phi_rr - b_rhs) must be orthogonal to both phi0 and phi_raw
+            lay_m = layout(mod)
+            phi0_v = field_view(u0, lay_m, :phi)
+            phi_raw_v = field_view(u_raw, lay_m, :phi)
+            phi_rr_v = field_view(u_rr, lay_m, :phi)
+            fs_m = mod.space.dynamical.m
+            mul!(mod.work.tmp_qR_f, fs_m.X0T, field_view(u0, lay_m, :m))
+            mul!(mod.work.m_q, mod.work.tmp_qR_f, fs_m.Y0)
+            @. mod.work.coeff_q = mod.work.m_q * mod.RW_u
+            A_phi_rr = similar(phi_rr_v)
+            b_rhs_chk = similar(phi_rr_v)
+            Magnetohydrodynamics._viscous_apply_lhs!(A_phi_rr, mod, phi_rr_v, dt_big)
+            Magnetohydrodynamics._viscous_apply_rhs!(b_rhs_chk, mod, phi0_v, dt_big)
+            r_gal = A_phi_rr .- b_rhs_chk
+            bn_gal = norm(b_rhs_chk)
+            @test abs(dot(phi0_v, r_gal)) <= 64 * eps(T) * norm(phi0_v) * bn_gal
+            @test abs(dot(phi_raw_v, r_gal)) <= 64 * eps(T) * norm(phi_raw_v) * bn_gal
 
             # Converged CG (cg_maxiter = nothing)
             u_ex = similar(u0)
@@ -246,6 +351,41 @@ end
             u_inp, mod_eq, u_inp, convert(T, 1.5); cg_maxiter = 4, rayleigh_ritz = true)
         @test res_inp.converged
         @test norm(u_inp .- u_fwd) <= 16 * eps(T) * max(norm(u_fwd), one(T))
+
+        # Partially overlapping SubArray views u_next and u_prev match out-of-place across all paths
+        n_eq = state_length(mod_eq)
+        buf_ov = zeros(T, n_eq + 4)
+        u_pv = @view buf_ov[1:n_eq]
+        u_nv = @view buf_ov[2:(n_eq + 1)]
+        copyto!(u_pv, u0_eq)
+        res_ov = viscous_substep!(
+            u_nv, mod_eq, u_pv, convert(T, 1.5); cg_maxiter = 4, rayleigh_ritz = true)
+        @test res_ov.converged
+        @test norm(u_nv .- u_fwd) <= 64 * eps(T) * max(norm(u_fwd), one(T))
+
+        # Partially overlapping views on ideal (no-JOREK) and zero-flow short-circuit paths
+        copyto!(u_pv, u0_id)
+        res_ov_id = viscous_substep!(u_nv, mod_id, u_pv, convert(T, 1.0))
+        @test res_ov_id.converged
+        @test norm(u_nv .- u1_id) <= 64 * eps(T) * max(norm(u1_id), one(T))
+        u0_zf = _mt4_blob_state(mod_eq; phi0 = zero(T))
+        u_zf_ref = similar(u0_zf)
+        viscous_substep!(u_zf_ref, mod_eq, u0_zf, convert(T, 1.0))
+        copyto!(u_pv, u0_zf)
+        res_ov_zf = viscous_substep!(u_nv, mod_eq, u_pv, convert(T, 1.0))
+        @test res_ov_zf.converged
+        @test norm(u_nv .- u_zf_ref) <= 64 * eps(T) * max(norm(u_zf_ref), one(T))
+
+        # wall_bc = :dirichlet with pinned stilde boundary is rejected by viscous_substep!
+        mod_pin = MetriplecticMHDPotential(
+            mR, mZ, 2;
+            dissipation = CompositeDissipation(
+                JorekViscosity(convert(T, 0.08)),
+                OnsagerDiffusion(convert(T, 0.02), convert(T, 0.01))),
+            wall_bc = :dirichlet)
+        u_pin = _mt4_blob_state(mod_pin; phi0 = convert(T, 0.05))
+        @test_throws r"^ArgumentError: viscous_substep!: wall_bc = :dirichlet" viscous_substep!(
+            similar(u_pin), mod_pin, u_pin, one(T); cg_maxiter = 4, rayleigh_ritz = true)
     end
 end
 
@@ -342,6 +482,35 @@ end
         @test res_sm_rr.converged
         @test res_sm_rr.cg_iterations > 0
         @test res_sm_rr.rayleigh_ritz_dim == 2
+
+        # Extreme phi0 & low-temperature stilde scales (coupled SPD heating Newton + scaled CG)
+        phi_scales = T === Float64 ? (1e-165, 0.08 * 1e3, 0.08 * 1e4) :
+                     (1.0f-20, 0.08f0 * 1.0f8)
+        for ps in phi_scales
+            u_sc = copy(u0_nz)
+            scale_fac = convert(T, ps) / convert(T, 0.08)
+            field_view(u_sc, layout(mod), :phi) .*= scale_fac
+            field_view(u_sc, layout(mod), :varpi) .*= scale_fac
+            u_sc1 = similar(u_sc)
+            dt_sc = ps > one(T) ? convert(T, 10.0) : one(T)
+            res_sc = viscous_substep!(
+                u_sc1, mod, u_sc, dt_sc; cg_maxiter = 4, rayleigh_ritz = true)
+            @test res_sc.converged
+            @test res_sc.cg_iterations == 4
+            @test res_sc.rayleigh_ritz_dim == 2
+            @test all(isfinite, u_sc1)
+        end
+        if T === Float64
+            u_cold = copy(u0_nz)
+            field_view(u_cold, layout(mod), :stilde) .-= 30.0
+            u_cold1 = similar(u_cold)
+            res_cold = viscous_substep!(
+                u_cold1, mod, u_cold, 1.0; cg_maxiter = 4, rayleigh_ritz = true)
+            @test res_cold.converged
+            inv_c0 = invariants(mod, u_cold)
+            inv_c1 = invariants(mod, u_cold1)
+            @test abs(inv_c1.energy - inv_c0.energy) / abs(inv_c0.energy) < 1e-13
+        end
 
         # Guards: invalid dt, cg_maxiter, non-finite / non-positive state, sizes, offset arrays
         u_guard = copy(u0_nz)
@@ -465,6 +634,71 @@ end
         @test res_k0.converged
         @test res_k0.iterations == 0
         @test T_k0 == T_init
+
+        # Scale invariance across T, m, and kappa + non-default gamma != 5/3 (kills DM3) + reltol != 0
+        T_s_lo = convert(T, T === Float64 ? 1e-12 : 1.0f-8) .* T_init
+        T_s_lo_out = similar(T_s_lo)
+        r_s_lo = logmean_heat_step!(
+            T_s_lo_out, T_s_lo, m_unit, L_unit, convert(T, 100.0); workspace = ws)
+        @test r_s_lo.converged && r_s_lo.iterations > 0
+        @test norm(T_s_lo_out .- T_s_lo) / norm(T_s_lo) > convert(T, 0.5)
+        @test abs(dot(c_unit, T_s_lo_out) - dot(c_unit, T_s_lo)) / dot(c_unit, T_s_lo) <
+              (T === Float64 ? 1e-12 : convert(T, 1e-3))
+
+        T_mk_out = similar(T_init)
+        r_mk = logmean_heat_step!(
+            T_mk_out, T_init, fill(convert(T, 1e-8), n), L_unit, one(T);
+            kappa = convert(T, 1e-8), workspace = ws)
+        @test r_mk.converged && r_mk.iterations > 0
+        @test norm(T_mk_out .- T_init) / norm(T_init) > convert(T, 0.5)
+
+        T_mhi_out = similar(T_init)
+        r_mhi = logmean_heat_step!(
+            T_mhi_out, T_init, fill(convert(T, 1e4), n), L_unit, convert(T, 100.0); workspace = ws)
+        @test r_mhi.converged && r_mhi.iterations > 0
+
+        T_big_scale = T === Float64 ? 1e160 : 1.0f20
+        T_s_hi = T_big_scale .* T_init
+        T_s_hi_out = similar(T_s_hi)
+        r_s_hi = logmean_heat_step!(
+            T_s_hi_out, T_s_hi, m_unit, L_unit, convert(T, 100.0); workspace = ws)
+        @test r_s_hi.converged && r_s_hi.iterations > 0
+
+        # Non-default gamma = 1.4 (distinct from 5/3, kills DM3) and reltol != 0
+        gamma_14 = convert(T, 1.4)
+        c_14 = m_unit ./ (gamma_14 - one(T))
+        T_g14 = similar(T_init)
+        T_g53 = similar(T_init)
+        r_g14 = logmean_heat_step!(
+            T_g14, T_init, m_unit, L_unit, one(T); gamma = gamma_14, workspace = ws)
+        r_g53 = logmean_heat_step!(
+            T_g53, T_init, m_unit, L_unit, one(T); gamma = gamma, workspace = ws)
+        @test r_g14.converged && r_g53.converged
+        @test abs(dot(c_14, T_g14) - dot(c_14, T_init)) / dot(c_14, T_init) <
+              (T === Float64 ? 1e-12 : convert(T, 1e-4))
+        @test norm(T_g14 .- T_g53) / norm(T_g53) > convert(T, 1e-2)
+
+        T_rt = similar(T_init)
+        r_rt = logmean_heat_step!(
+            T_rt, T_init, m_unit, L_unit, one(T);
+            abstol = zero(T), reltol = T === Float64 ? 1e-8 : 1.0f-4, workspace = ws)
+        @test r_rt.converged && r_rt.iterations > 0
+
+        # Scale-invariant Laplacian guard rejects small-scale invalid matrices
+        L_small_bad = convert(T, 1e-8) .* copy(L_unit)
+        L_small_bad[1, 1] += convert(T, 1e-8)
+        @test_throws r"^ArgumentError: logmean_heat_step!: L must have zero row sums" logmean_heat_step!(
+            T_next, T_init, m_unit, L_small_bad, convert(T, 1e8))
+        L_asym_sm = convert.(T, [1e-6 -1e-6; 0.0 0.0])
+        @test_throws r"^ArgumentError: logmean_heat_step!: L must be symmetric" logmean_heat_step!(
+            zeros(T, 2), convert.(T, [1.0, 100.0]), ones(T, 2), L_asym_sm, convert(T, 1e6))
+
+        # Precision mismatch throws ArgumentError (not MethodError)
+        OtherT = T === Float64 ? Float32 : Float64
+        @test_throws r"^ArgumentError: logmean_heat_step!: T_next element type" logmean_heat_step!(
+            zeros(OtherT, n), T_init, m_unit, L_unit, one(T))
+        @test_throws r"^ArgumentError: logmean_heat_step!: workspace element type" logmean_heat_step!(
+            T_next, T_init, m_unit, L_unit, one(T); workspace = LogMeanHeatWorkspace(n, OtherT))
 
         # Non-convergent Newton returns failure status without mutating caller's previous or output state
         T_prev_snap = copy(T_init)
@@ -622,15 +856,108 @@ end
             F_an = Vector{T}(undef, 2 * n)
             J_an = Matrix{T}(undef, 2 * n, 2 * n)
             Magnetohydrodynamics._dual_mh_residual_and_jacobian!(
-                F_an, J_an, y_eval, m_prev, st_prev, R_cells, V_cells, mu, L,
+                F_an, J_an, y_eval, m_prev, T_prev, st_prev, R_cells, V_cells, mu, L,
                 dt_j, D_j, kap_j, gamma, cc, ws)
             J_ad = ForwardDiff.jacobian(
-                y -> Magnetohydrodynamics._dual_mh_residual_generic(
-                    y, m_prev, st_prev, R_cells, V_cells, mu, L,
+                y -> _mt4_dual_mh_residual_generic(
+                    y, m_prev, T_prev, st_prev, R_cells, V_cells, mu, L,
                     dt_j, D_j, kap_j, gamma, cc),
                 y_eval)
             @test norm(J_an .- J_ad) <= 8 * eps(T) * max(opnorm(J_ad, 2), one(T))
         end
+
+        # Soret-dip tests verify intermediate iterate tracking (kills D2 on both min_m and min_T)
+        m_uni = ones(T, n)
+        T_grad = convert.(T, [1.0, 1.0, 20.0, 20.0, 1.0, 1.0])
+        mo_dm = similar(m_uni)
+        To_dm = similar(T_grad)
+        r_dm = dual_mass_heat_step!(
+            mo_dm, To_dm, m_uni, T_grad, L, convert(T, 0.3);
+            D = convert(T, 0.5), kappa = convert(T, 0.1), cross_coupling = :fickian, workspace = ws)
+        @test r_dm.converged
+        @test r_dm.min_m_iterate > zero(T)
+        @test r_dm.min_m_iterate < minimum(m_uni)
+        @test r_dm.min_m_iterate <= minimum(mo_dm)
+
+        m_grad = convert.(T, [0.5, 0.5, 5.0, 5.0, 0.5, 0.5])
+        T_uni = fill(convert(T, 2.0), n)
+        mo_dT = similar(m_grad)
+        To_dT = similar(T_uni)
+        r_dT = dual_mass_heat_step!(
+            mo_dT, To_dT, m_grad, T_uni, L, convert(T, 0.3);
+            D = convert(T, 0.5), kappa = convert(T, 0.05), cross_coupling = :fickian, workspace = ws)
+        @test r_dT.converged
+        @test r_dT.min_T_iterate > zero(T)
+        @test r_dT.min_T_iterate < minimum(T_uni)
+        @test r_dT.min_T_iterate <= minimum(To_dT)
+
+        # Scale invariance across (m, T), T-only, and extreme scales + gamma = 1.4, reltol != 0, backtrack = false
+        scales_both = T === Float64 ? (1e-8, 1e8, 1e160) : (1.0f-8, 1.0f8)
+        for s_val in scales_both
+            ms = convert(T, s_val) .* m_prev
+            Ts = convert(T, s_val) .* T_prev
+            mos = similar(ms)
+            Tos = similar(Ts)
+            rs = dual_mass_heat_step!(mos, Tos, ms, Ts, L, convert(T, 0.5); workspace = ws)
+            @test rs.converged && rs.iterations > 0
+            @test all(mos .> zero(T)) && all(Tos .> zero(T))
+            @test abs(sum(mos) - sum(ms)) / sum(ms) <
+                  (T === Float64 ? 1e-12 : convert(T, 2e-4))
+        end
+        T_tiny_scale = T === Float64 ? 1e-160 : 1.0f-20
+        r_tt = dual_mass_heat_step!(
+            similar(m_prev), similar(T_prev), m_prev, T_tiny_scale .* T_prev, L, convert(T, 0.3);
+            D = convert(T, 0.4), kappa = convert(T, 0.2), workspace = ws)
+        @test r_tt.converged && r_tt.iterations > 0
+
+        # Non-default gamma = 1.4 (distinct from 5/3), reltol != 0, and backtrack = false
+        gamma_14 = convert(T, 1.4)
+        mo_14 = similar(m_prev)
+        To_14 = similar(T_prev)
+        mo_53 = similar(m_prev)
+        To_53 = similar(T_prev)
+        r_d14 = dual_mass_heat_step!(
+            mo_14, To_14, m_prev, T_prev, L, convert(T, 0.3);
+            D = convert(T, 0.4), kappa = convert(T, 0.3), gamma = gamma_14, workspace = ws)
+        r_d53 = dual_mass_heat_step!(
+            mo_53, To_53, m_prev, T_prev, L, convert(T, 0.3);
+            D = convert(T, 0.4), kappa = convert(T, 0.3), gamma = gamma, workspace = ws)
+        @test r_d14.converged && r_d53.converged
+        @test norm(To_14 .- To_53) / norm(To_53) > convert(T, 1e-2)
+
+        mo_rt = similar(m_prev)
+        To_rt = similar(T_prev)
+        r_drt = dual_mass_heat_step!(
+            mo_rt, To_rt, m_prev, T_prev, L, convert(T, 0.3);
+            abstol = zero(T), reltol = T === Float64 ? 1e-8 : 1.0f-4, workspace = ws)
+        @test r_drt.converged && r_drt.iterations > 0
+
+        mo_nb = similar(m_prev)
+        To_nb = similar(T_prev)
+        r_dnb = dual_mass_heat_step!(
+            mo_nb, To_nb, m_prev, T_prev, L, convert(T, 0.3);
+            D = convert(T, 0.4), kappa = convert(T, 0.3), backtrack = false, workspace = ws)
+        @test r_dnb.converged
+        @test norm(To_nb .- To_53) <=
+              (T === Float64 ? 1e-11 : convert(T, 1e-4)) * norm(To_53)
+
+        # Output aliasing m_next === T_next throws ArgumentError; swapped D=0, kappa=0 aliases cleanly
+        buf_al = similar(m_prev)
+        @test_throws r"^ArgumentError: dual_mass_heat_step!: m_next and T_next" dual_mass_heat_step!(
+            buf_al, buf_al, m_prev, T_prev, L, convert(T, 0.3))
+        ma_sw = copy(m_prev)
+        Ta_sw = copy(T_prev)
+        r_sw = dual_mass_heat_step!(
+            Ta_sw, ma_sw, ma_sw, Ta_sw, L, one(T); D = zero(T), kappa = zero(T), workspace = ws)
+        @test r_sw.converged && ma_sw == T_prev && Ta_sw == m_prev
+
+        # Precision mismatch throws ArgumentError (not MethodError)
+        OtherT = T === Float64 ? Float32 : Float64
+        @test_throws r"^ArgumentError: dual_mass_heat_step!: m_next element type" dual_mass_heat_step!(
+            zeros(OtherT, n), T_next, m_prev, T_prev, L, convert(T, 0.3))
+        @test_throws r"^ArgumentError: dual_mass_heat_step!: workspace element type" dual_mass_heat_step!(
+            m_next, T_next, m_prev, T_prev, L, convert(T, 0.3);
+            workspace = DualMassHeatWorkspace(n, OtherT))
 
         # Proposition 7.4 (1) & (2): entropy-Hessian concavity & boundary barrier asymmetry
         m_pt = convert(T, 2.0)
@@ -773,7 +1100,7 @@ end
             F_dual = similar(u_dual)
             res_fn!(F_dual, mod_all, u_p, u_dual, dt_j)
             Jv_ad = T[ForwardDiff.partials(F_dual[i], 1) for i in 1:n]
-            @test norm(Jv .- Jv_ad) <= 16 * eps(T) * max(norm(Jv_ad), one(T))
+            @test norm(Jv .- Jv_ad) <= 8 * eps(T) * max(norm(Jv_ad), one(T))
         end
 
         # 4b. Ideal limit time-reversibility: T ∘ Phi_rev(dt) ∘ T == Phi_rev(dt)^{-1}
@@ -921,7 +1248,8 @@ end
         ord_lt = log2(errs_lt[2] / errs_lt[3])
         @test 0.85 < ord_lt < 1.25
 
-        # Also test viscous_substep = true mode inside MetriplecticStrangSplitting
+        # Also test viscous_substep = true mode inside MetriplecticStrangSplitting against
+        # independent fine-dt DiscreteGradient() reference (kills D1) + rayleigh_ritz = false (kills DM1)
         mod_vj = MetriplecticMHDPotential(
             mR, mZ, 2; dissipation = JorekViscosity(convert(T, 0.04)))
         u0_vj = _mt4_blob_state(mod_vj; phi0 = convert(T, 0.06), vp_amp = convert(T, 0.04))
@@ -930,7 +1258,7 @@ end
         ls_vj = GMRES(; maxiter = 100, restart = 50, flexible = true,
             preconditioner = pc_vj, forcing = EisenstatWalkerChoice2())
         c_vj_ref = init_integrator(
-            mod_vj, MetriplecticStrangSplitting(; viscous_substep = true, cg_maxiter = 4, rayleigh_ritz = true),
+            mod_vj, DiscreteGradient(),
             u0_vj, T_end / convert(T, 16); linsolve = ls_vj, f_abstol = tol_conv)
         u_vj_ref = copy(u0_vj)
         @test integrate!(u_vj_ref, c_vj_ref, 16; dt = T_end / convert(T, 16)).converged
@@ -954,6 +1282,67 @@ end
             push!(errs_vj, Float64(norm(u_vj .- u_vj_ref) / norm(u_vj_ref)))
         end
         @test log2(errs_vj[1] / errs_vj[2]) > 1.85
+        @test errs_vj[2] < 0.03
+
+        # Verify rayleigh_ritz = false is forwarded through MetriplecticStrangSplitting (kills DM1)
+        mR6, mZ6 = _mt4_meshes(T, 6, 6)
+        mod_dm1 = MetriplecticMHDPotential(
+            mR6, mZ6, 2; dissipation = JorekViscosity(convert(T, 0.08)))
+        u0_dm1 = _mt4_blob_state(mod_dm1; phi0 = convert(T, 0.08), vp_amp = convert(T, 0.05))
+        pc_dm1 = MetriplecticMHDPreconditioner(mod_dm1)
+        ls_dm1 = GMRES(; maxiter = 100, restart = 50, flexible = true,
+            preconditioner = pc_dm1, forcing = EisenstatWalkerChoice2())
+        c_dm1_off = init_integrator(
+            mod_dm1,
+            MetriplecticStrangSplitting(;
+                viscous_substep = true, cg_maxiter = 4, rayleigh_ritz = false),
+            u0_dm1, convert(T, 20.0); linsolve = ls_dm1, f_abstol = tol_conv)
+        u_dm1_off = similar(u0_dm1)
+        st_dm1_off = Magnetohydrodynamics._strang_diss_halfstep!(
+            u_dm1_off, c_dm1_off, u0_dm1, convert(T, 10.0))
+        @test st_dm1_off.code == GeometricSolvers.SUCCESS
+        inv_dm1_0 = invariants(mod_dm1, u0_dm1)
+        inv_dm1_off = invariants(mod_dm1, u_dm1_off)
+        @test abs(inv_dm1_off.energy - inv_dm1_0.energy) / abs(inv_dm1_0.energy) >
+              convert(T, 1e-4)
+
+        # Verify step! and integrate! honor dt != cache.dt (kills DM2)
+        c_dt_ov = init_integrator(
+            mod_conv, MetriplecticStrangSplitting(), u0_c, convert(T, 0.04);
+            linsolve = ls_conv, f_abstol = tol_conv)
+        c_dt_ref = init_integrator(
+            mod_conv, MetriplecticStrangSplitting(), u0_c, convert(T, 0.01);
+            linsolve = ls_conv, f_abstol = tol_conv)
+        u_dt_ov = copy(u0_c)
+        u_dt_ref = copy(u0_c)
+        u_dt_def = copy(u0_c)
+        @test step!(u_dt_ov, c_dt_ov; dt = convert(T, 0.01)).code ==
+              GeometricSolvers.SUCCESS
+        @test step!(u_dt_ref, c_dt_ref).code == GeometricSolvers.SUCCESS
+        reset!(c_dt_ov, u0_c)
+        @test step!(u_dt_def, c_dt_ov).code == GeometricSolvers.SUCCESS
+        @test norm(u_dt_ov .- u_dt_ref) <= 64 * eps(T) * max(norm(u_dt_ref), one(T))
+        @test norm(u_dt_ov .- u_dt_def) > convert(T, 1e-4)
+
+        # Verify init_integrator rejects dt = nextfloat(zero(T)) whose half-step underflows to 0
+        @test_throws r"^ArgumentError: init_integrator: dt" init_integrator(
+            mod_conv, MetriplecticStrangSplitting(), u0_c, nextfloat(zero(T)))
+
+        # Verify predictor = LinearExtrapolation() reduces JVP calls vs PreviousState()
+        c_p_prev = init_integrator(
+            mod_id, MetriplecticStrangSplitting(), u0_id, convert(T, 0.05);
+            linsolve = ls_id, predictor = PreviousState(), f_abstol = tol_conv)
+        c_p_lin = init_integrator(
+            mod_id, MetriplecticStrangSplitting(), u0_id, convert(T, 0.05);
+            linsolve = ls_id, predictor = LinearExtrapolation(), f_abstol = tol_conv)
+        u_p_prev = copy(u0_id)
+        u_p_lin = copy(u0_id)
+        r_p_prev = integrate!(u_p_prev, c_p_prev, 4)
+        r_p_lin = integrate!(u_p_lin, c_p_lin, 4)
+        @test r_p_prev.converged && r_p_lin.converged
+        @test r_p_lin.total_jvp_calls < r_p_prev.total_jvp_calls
+        @test norm(u_p_lin .- u_p_prev) / norm(u_p_prev) <
+              (T === Float64 ? 1e-11 : convert(T, 5e-4))
 
         # 4d-dir. wall_bc = :dirichlet JVP and 2nd-order convergence vs DiscreteGradient()
         mod_dir = MetriplecticMHDPotential(
@@ -973,7 +1362,7 @@ end
             F_dual_d = similar(u_dual_d)
             res_fn!(F_dual_d, mod_dir, u0_dir, u_dual_d, dt_j)
             Jv_ad_d = T[ForwardDiff.partials(F_dual_d[i], 1) for i in 1:n]
-            @test norm(Jv_d .- Jv_ad_d) <= 16 * eps(T) * max(norm(Jv_ad_d), one(T))
+            @test norm(Jv_d .- Jv_ad_d) <= 8 * eps(T) * max(norm(Jv_ad_d), one(T))
         end
         pc_dir = MetriplecticMHDPreconditioner(mod_dir)
         ls_dir = GMRES(; maxiter = 100, restart = 50, flexible = true,
