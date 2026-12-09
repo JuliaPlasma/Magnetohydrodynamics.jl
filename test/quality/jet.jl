@@ -828,3 +828,96 @@ end
         end
     end
 end
+
+@testset "JET report_opt on MetriplecticMHDVelocity hot paths" begin
+    for T in (Float64, Float32)
+        for graded in (false, true)
+            mR = graded ? GradedMesh(5, convert(T, 9.5) .. convert(T, 10.5)) :
+                 UniformMesh(5, convert(T, 9.5) .. convert(T, 10.5))
+            mZ = graded ? GradedMesh(4, convert(T, -0.5) .. convert(T, 0.5)) :
+                 UniformMesh(4, convert(T, -0.5) .. convert(T, 0.5))
+            dt = convert(T, 0.02)
+            diss = CompositeDissipation(
+                NewtonianViscosity(convert(T, 0.01), convert(T, 0.005)),
+                OnsagerDiffusion(
+                    convert(T, 0.02), convert(T, 0.01);
+                    coupling = :type_a, cross_coupling = :fickian))
+
+            for m in (
+                MetriplecticMHDVelocity(mR, mZ, 2),
+                MetriplecticMHDVelocity(mR, mZ, 2; dissipation = diss),
+                MetriplecticMHDVelocity(
+                mR, mZ, 2; dissipation = diss, wall_bc = :dirichlet)
+            )
+                n = state_length(m)
+                u = zeros(T, n)
+                u2 = zeros(T, n)
+                v = zeros(T, n)
+                out = zeros(T, n)
+                n_mat = zeros(T, size(field_space(m).dynamical.n)...)
+                n_vec = vec(n_mat)
+                nw = prod(size(m.complex.V1[1])) + prod(size(m.complex.V1[2]))
+                w_in = zeros(T, nw)
+                w_out = zeros(T, nw)
+
+                r_mass = JET.report_opt(
+                    mass_apply!, (typeof(out), typeof(m), typeof(u));
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_mass))
+
+                r_res = JET.report_opt(
+                    residual!, (typeof(out), typeof(m), typeof(u));
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_res))
+
+                r_jvp = JET.report_opt(
+                    jvp!, (typeof(out), typeof(m), typeof(u), typeof(v));
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_jvp))
+
+                r_dgr = JET.report_opt(
+                    Magnetohydrodynamics.dg_residual!,
+                    (typeof(out), typeof(m), typeof(u), typeof(u2), T);
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_dgr))
+
+                r_dgj = JET.report_opt(
+                    Magnetohydrodynamics.dg_jvp!,
+                    (typeof(out), typeof(m), typeof(u), typeof(u2), typeof(v), T);
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_dgj))
+
+                r_proj = JET.report_opt(
+                    project_constraints!, (typeof(u), typeof(m));
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_proj))
+
+                r_leray = JET.report_opt(
+                    leray_project!, (typeof(w_out), typeof(m), typeof(n_mat), typeof(w_in));
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_leray))
+
+                r_leray_vec = JET.report_opt(
+                    leray_project!, (typeof(w_out), typeof(m), typeof(n_vec), typeof(w_in));
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_leray_vec))
+
+                r_tr = JET.report_opt(
+                    time_reversal!, (typeof(out), typeof(m), typeof(u));
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_tr))
+
+                r_inv = JET.report_opt(
+                    invariants, (typeof(m), typeof(u));
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_inv))
+
+                cache = init_integrator(m, DiscreteGradient(), u, dt)
+                r_step = JET.report_opt(
+                    step!, (typeof(u), typeof(cache));
+                    target_modules = (Magnetohydrodynamics,))
+                @test isempty(JET.get_reports(r_step))
+            end
+        end
+    end
+end

@@ -17,14 +17,14 @@ export dynamical_fields, algebraic_fields, field_view
 export CyclicBracket, RawBracket
 export bracket!, bracket, bracket_jvp!, bracket_jvp, trilinear_form
 export AbstractFieldModel, ReducedMHD, IdealMHD, InertialMHD, ToroidalMHDPotential,
-       ToroidalMHDClebsch, MetriplecticMHDPotential
+       ToroidalMHDClebsch, MetriplecticMHDPotential, MetriplecticMHDVelocity
 export AbstractDissipation, DoubleBracketDissipation, ToroidalMHDDissipation,
        AbstractMetriplecticDissipation, CompositeDissipation,
        JorekViscosity, NewtonianViscosity, OnsagerDiffusion,
        MetriplecticDoubleBracket, GlobalRelaxation, StateDependentClosure,
        ConvexDissipationPotential
 export field_space, layout, state_length, has_gauge
-export mass_apply!, residual!, jvp!, project_constraints!
+export mass_apply!, residual!, jvp!, project_constraints!, leray_project!
 export time_reversal, time_reversal!, logmean, dg_internal_energy
 export invariants, verify_structure, reconstruct_potential, momentum_map
 export AbstractTimeIntegrator, ImplicitMidpoint, GaussLegendreRK, DiscreteGradient, stages
@@ -64,6 +64,7 @@ include("models/metriplectic_mhd.jl")
 include("models/metriplectic_dissipation.jl")
 include("models/metriplectic_relaxation.jl")
 include("solvers/metriplectic_preconditioner.jl")
+include("models/metriplectic_velocity_mhd.jl")
 include("io.jl")
 include("plots.jl")
 
