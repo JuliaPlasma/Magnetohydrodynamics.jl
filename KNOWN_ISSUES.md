@@ -637,21 +637,22 @@
 - **kind:** found late
 - **found:** 2026-12-09 (`leray_project!` idempotency and extreme density-contrast clause)
 
-### K59 · `_verify_jvp` finite-difference `fd_scale` overflows to `Inf` on near-`floatmin` and extreme low-density / high-potential states
+### K59 · `MetriplecticMHDPotential` `_verify_metriplectic_jvp` finite-difference `fd_scale` overflows to `Inf` on near-`floatmin` and extreme low-density / high-potential states
 
-- **location:** `src/models/metriplectic_clebsch_mhd.jl` `function _verify_jvp(` (shared with `src/models/metriplectic_mhd.jl` `function _verify_metriplectic_jvp(` via `function _verify_jvp(`)
-- **evidence:** On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) at
-  `n_bg = floatmin(Float64) * 1.7e3`, `T_bg = 1.0`, `phi0 = 1.3e-3` (`blobs = ()`),
-  the positive-density step clamp produces a subnormal step `h = 1.30076e-308` (`h / 2 = 6.50382e-309`),
-  so `(norm(r_plus) + norm(r_minus)) / (2 * h_half)` overflows `fd_scale` to `Inf` and
-  `_verify_jvp` returns `(false, 0.0)` on `MetriplecticMHDAugmentedClebsch` and `(false, NaN)`
-  on `MetriplecticMHDPotential` even though `_verify_invariants` passes (`energy = 7.70e-17`
-  and `1.25e-16`, respectively). The same `fd_scale` overflow also triggers on extreme
-  low-density / high-potential opposite-scale states (`Float64`: `n_bg = 1e-160`, `T_bg = 1.0`,
-  `phi0 = 1e80`; `Float32`: `n_bg = 1f-20`, `T_bg = 1f0`, `phi0 = 1f12`) where
-  `_verify_invariants` passes (`energy = 5.52e-15` in `Float64`, `6.36f-6` in `Float32`).
+- **location:** `src/models/metriplectic_mhd.jl` `function _verify_metriplectic_jvp(` (called by `src/models/metriplectic_mhd.jl` `function _verify_jvp(`)
+- **evidence:** `MetriplecticMHDPotential` and the Clebsch models use separate `_verify_jvp`
+  implementations; `MetriplecticMHDPotential`'s `_verify_metriplectic_jvp` divides
+  `norm(r_plus) + norm(r_minus)` by `2 * h_half`. On a `4×4` `p = 2` uniform mesh
+  (`[9.5, 10.5] × [-0.5, 0.5]`) at `n_bg = floatmin(Float64) * 1.7e3`, `T_bg = 1.0`,
+  `phi0 = 1.3e-3` (`blobs = ()`), the positive-density step clamp produces a subnormal step
+  `h = 1.30076e-308` (`h / 2 = 6.50382e-309`), so `(norm(r_plus) + norm(r_minus)) / (2 * h_half)`
+  overflows `fd_scale` to `Inf` and `_verify_jvp` returns `(false, NaN)` on
+  `MetriplecticMHDPotential` even though `_verify_invariants` passes (`energy = 1.25e-16`). The
+  same `fd_scale` overflow also triggers on extreme low-density / high-potential opposite-scale
+  states (`Float64`: `n_bg = 1e-160`, `T_bg = 1.0`, `phi0 = 1e80`; `Float32`: `n_bg = 1f-20`,
+  `T_bg = 1f0`, `phi0 = 1f12`).
 - **kind:** found late
-- **found:** 2026-12-09 (`MetriplecticMHDAugmentedClebsch` and `MetriplecticMHDPotential` `verify_structure` extreme-scale clause)
+- **found:** 2026-12-09 (`MetriplecticMHDPotential` `verify_structure` extreme-scale clause)
 
 ### K60 · `MetriplecticMHDPotential` `_verify_invariants` forms unscaled `ml2_scale`, `sl2_scale`, and `ms_scale` that overflow to `Inf` near `1e120`
 

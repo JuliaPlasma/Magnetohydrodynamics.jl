@@ -8,6 +8,11 @@ using Test
 
 @noinline _mt6_alloc1(f::F, a::A) where {F, A} = (f(a); @allocated f(a))
 @noinline _mt6_alloc2(f::F, a::A, b::B) where {F, A, B} = (f(a, b); @allocated f(a, b))
+@noinline function _mt6_alloc_step(u::U, cache::C) where {U, C}
+    res_warm = step!(u, cache)
+    bytes = @allocated (res = step!(u, cache))
+    return bytes, res_warm.code, res.code
+end
 @noinline function _mt6_alloc3(f::F, a::A, b::B, c::C) where {F, A, B, C}
     f(a, b, c)
     return @allocated f(a, b, c)
@@ -168,10 +173,12 @@ function _mt6_check_forwarddiff_jvp(
     residual!(r_d, model, u_d)
     Jv_ad = T[ForwardDiff.partials(r_d[i], 1) for i in 1:n]
     @test eltype(Jv_ad) === T
+    @test all(isfinite, Jv_ad)
 
     scale = max(norm(Jv_ad), one(T))
     err = norm(Jv .- Jv_ad)
-    if err > tol_ulps * eps(T) * scale
+    @test isfinite(err) && isfinite(scale)
+    if isfinite(err) && isfinite(scale) && err > tol_ulps * eps(T) * scale
         # Rigorous spectral-norm lower bound sigma <= ||J||_2 via power iteration (no LAPACK SVD)
         J_mat = Matrix{Float64}(undef, n, n)
         e_k = zeros(T, n)
@@ -184,6 +191,7 @@ function _mt6_check_forwarddiff_jvp(
         end
         scale = max(scale, convert(T, _mt6_spectral_norm_lb(J_mat)) * norm(v))
     end
+    @test isfinite(err) && isfinite(scale)
     @test err <= tol_ulps * eps(T) * scale
     return err / scale
 end
@@ -204,10 +212,12 @@ function _mt6_check_forwarddiff_dg_jvp(
     Magnetohydrodynamics.dg_residual!(F_d, model, u_prev, un_d, dt)
     Jv_ad = T[ForwardDiff.partials(F_d[i], 1) for i in 1:n]
     @test eltype(Jv_ad) === T
+    @test all(isfinite, Jv_ad)
 
     scale = max(norm(Jv_ad), one(T))
     err = norm(Jv .- Jv_ad)
-    if err > tol_ulps * eps(T) * scale
+    @test isfinite(err) && isfinite(scale)
+    if isfinite(err) && isfinite(scale) && err > tol_ulps * eps(T) * scale
         J_mat = Matrix{Float64}(undef, n, n)
         e_k = zeros(T, n)
         col = Vector{T}(undef, n)
@@ -219,6 +229,7 @@ function _mt6_check_forwarddiff_dg_jvp(
         end
         scale = max(scale, convert(T, _mt6_spectral_norm_lb(J_mat)) * norm(v))
     end
+    @test isfinite(err) && isfinite(scale)
     @test err <= tol_ulps * eps(T) * scale
     return err / scale
 end
@@ -920,9 +931,9 @@ end
         @test !e_ok_b
         @test e_rel_b > rtol_T
 
-        # (c) perturb :pi_a residual
+        # (c) perturb :pi_a residual with a Z-varying mode (not orthogonal to phi under {ln R, .} = d_Z)
         r_pia = copy(r_valid)
-        field_view(r_pia, lay, :pi_a) .+= convert(T, 0.5)
+        field_view(r_pia, lay, :pi_a) .+= convert(T, 0.5) .* field_view(u_ctl, lay, :b)
         e_ok_c, e_rel_c = Magnetohydrodynamics._clebsch_rev_energy_rate(
             aug_lo, u_ctl, r_pia, m_q, st_q, p_R, p_Z, zero(T), rtol_T)
         @test !e_ok_c
@@ -1020,7 +1031,7 @@ end
             @test vs_sc.invariant_errors.energy <= rtol_T
         end
 
-        # Near-floatmin probe at floatmin(T) * 1.7e3
+        # Near-floatmin probe at floatmin(T) * 1.7e3 (including scaled _verify_jvp in Float64 and Float32)
         aug_fm = MetriplecticMHDAugmentedClebsch(
             mR_lo, mZ_lo, 2; n_bg = floatmin(T) * convert(T, 1.7e3), T_bg = one(T))
         u_fm = blob_metriplectic_mhd(aug_fm; blobs = (), phi0 = convert(T, 1.3e-3))
@@ -1028,11 +1039,42 @@ end
             aug_fm, u_fm, zero(T), rtol_T)
         @test inv_ok_fm
         @test inv_errs_fm.energy <= rtol_T
-        if T === Float32
-            vs_fm = verify_structure(aug_fm, u_fm)
-            @test vs_fm.passed
-            @test vs_fm.invariant_errors.energy <= rtol_T
-        end
+        vs_fm = verify_structure(aug_fm, u_fm)
+        @test vs_fm.passed
+        @test vs_fm.invariant_errors.energy <= rtol_T
+        @test isfinite(vs_fm.jvp_error) && vs_fm.jvp_error <= rtol_T
+
+        # Extreme low-density / high-potential states where unscaled fd_scale overflows
+        nb_opp, p0_opp = T === Float64 ? (1e-160, 1e80) : (1.0f-20, 1.0f12)
+        aug_opp = MetriplecticMHDAugmentedClebsch(
+            mR_lo, mZ_lo, 2; n_bg = nb_opp, T_bg = one(T))
+        u_opp = blob_metriplectic_mhd(aug_opp; blobs = (), phi0 = p0_opp)
+        vs_opp = verify_structure(aug_opp, u_opp)
+        @test vs_opp.passed
+        @test vs_opp.invariant_errors.energy <= rtol_T
+        @test isfinite(vs_opp.jvp_error) && vs_opp.jvp_error <= rtol_T
+
+        # Representable low-density / high-temperature background where exp(gm1 * s) alone
+        # overflows T while exp(gm1 * (s + log(m))) remains finite and accurate.
+        nb_comb, tb_comb = T === Float64 ? (1e-280, 1e150) : (1.0f-32, 1.0f18)
+        aug_comb = MetriplecticMHDAugmentedClebsch(
+            mR_lo, mZ_lo, 2; n_bg = nb_comb, T_bg = tb_comb)
+        u_comb = blob_metriplectic_mhd(aug_comb; blobs = (), phi0 = zero(T))
+        iu_comb = invariants(aug_comb, u_comb)
+        @test isfinite(iu_comb.internal_energy) && iu_comb.internal_energy > zero(T)
+        @test isfinite(iu_comb.min_temperature) &&
+              isapprox(iu_comb.min_temperature, tb_comb; rtol = convert(T, 1e-3))
+        r_comb = Vector{T}(undef, state_length(aug_comb))
+        residual!(r_comb, aug_comb, u_comb)
+        @test all(isfinite, r_comb)
+        inv_ok_comb, inv_errs_comb = Magnetohydrodynamics._verify_invariants(
+            aug_comb, u_comb, zero(T), rtol_T)
+        @test inv_ok_comb
+        @test inv_errs_comb.energy <= rtol_T
+        v_comb = zeros(T, state_length(aug_comb))
+        field_view(v_comb, layout(aug_comb), :m) .= convert(T, 1e-2) * nb_comb
+        field_view(v_comb, layout(aug_comb), :stilde) .= convert(T, 1e-2) * nb_comb
+        _mt6_check_forwarddiff_jvp(aug_comb, u_comb, v_comb)
 
         # Near-floatmax / overflow boundary probes (including unscaled dot-product and Casimir overflow)
         if T === Float64
@@ -1753,18 +1795,88 @@ end
                 @test u_guard == u0
             end
 
-            # Under wall_bc = :dirichlet, reinitialize_labels! pins wall m before elliptic validation
-            # (matching project_constraints! even when boundary m was perturbed negative)
+            # Under wall_bc = :dirichlet, reinitialize_labels! preserves already-pinned m and stilde
+            # identically and pins unpinned boundary DOFs via project_constraints!
             aug_d = MetriplecticMHDAugmentedClebsch(
                 mR, mZ, 3;
                 dissipation = OnsagerDiffusion(convert(T, 0.01), convert(T, 0.01)),
                 wall_bc = :dirichlet)
+            u_d_pin = _mt6_make_nontrivial_state(aug_d; deform = true)
+            project_constraints!(u_d_pin, aug_d)
+            m_pin0 = copy(field_view(u_d_pin, layout(aug_d), :m))
+            st_pin0 = copy(field_view(u_d_pin, layout(aug_d), :stilde))
+            reinitialize_labels!(u_d_pin, aug_d; axis = :Z)
+            @test field_view(u_d_pin, layout(aug_d), :m) == m_pin0
+            @test field_view(u_d_pin, layout(aug_d), :stilde) == st_pin0
+
             u_d = _mt6_make_nontrivial_state(aug_d; deform = true)
             field_view(u_d, layout(aug_d), :m)[1, :] .= convert(T, -50.0)
             reinitialize_labels!(u_d, aug_d; axis = :Z)
             @test field_view(u_d, layout(aug_d), :m)[1, :] ==
                   field_space(aug_d).dynamical.m.lift[1, :]
             @test all(isfinite, u_d)
+
+            # Atomic commit: failure inside project_constraints! (negative interior m) leaves u untouched
+            u_fail = copy(u0)
+            field_view(u_fail, layout(aug), :m)[4, 4] = convert(T, -100.0)
+            u_fail_snap = copy(u_fail)
+            @test_throws r"^ArgumentError: project_constraints!: density m must be finite and strictly positive" reinitialize_labels!(
+                u_fail, aug; axis = :Z)
+            @test u_fail == u_fail_snap
+
+            # Cell prefix-sum cumulative integrator matches dense reference and stays O(Q) on 4000 cells
+            qR_f, qZ_f = SimpleSplines.quadratures(field_space(aug).dynamical.m.quadrature)
+            ci_R = aug.Q_R_int
+            ci_Z = aug.Q_Z_int
+            @test ci_R isa Magnetohydrodynamics._CumInt1D{T}
+            @test ci_Z isa Magnetohydrodynamics._CumInt1D{T}
+            f_probe = [sin(convert(T, 0.7) * aug.R_q[i]) *
+                       cos(convert(T, 1.3) * aug.Z_q[j])
+                       for i in eachindex(aug.R_q), j in eachindex(aug.Z_q)]
+            out_R = similar(f_probe)
+            out_Z = similar(f_probe)
+            Magnetohydrodynamics._apply_cumint_R!(out_R, ci_R, f_probe)
+            Magnetohydrodynamics._apply_cumint_Z!(out_Z, f_probe, ci_Z)
+            # Independent dense cumulative matrix reference on the same 1D quadratures
+            dense_cumint = (q1d) -> begin
+                bp = SimpleSplines.breakpoints(SimpleSplines.mesh(SimpleSplines.basis(q1d)))
+                nd = collect(Float64, SimpleSplines.quadrature_nodes(q1d))
+                wt = collect(Float64, SimpleSplines.quadrature_weights(q1d))
+                nc = length(bp) - 1
+                Q1 = length(nd)
+                nq1 = Q1 ÷ nc
+                a1, b1 = Float64(bp[1]), Float64(bp[2])
+                xi = [2.0 * (nd[k] - a1) / (b1 - a1) - 1.0 for k in 1:nq1]
+                V = [xi[k]^(m - 1) for k in 1:nq1, m in 1:nq1]
+                Ir = [(xi[k]^m - (-1.0)^m) / m for k in 1:nq1, m in 1:nq1]
+                Qr = (Ir / V) .* 0.5
+                Qm = zeros(Float64, Q1, Q1)
+                for c in 1:nc
+                    hc = Float64(bp[c + 1]) - Float64(bp[c])
+                    ic = ((c - 1) * nq1 + 1):(c * nq1)
+                    for pc in 1:(c - 1)
+                        ip = ((pc - 1) * nq1 + 1):(pc * nq1)
+                        for rr in ic, cc in ip
+
+                            Qm[rr, cc] = wt[cc]
+                        end
+                    end
+                    Qm[ic, ic] .= hc .* Qr
+                end
+                return Matrix{T}(Qm)
+            end
+            @test norm(out_R .- dense_cumint(qR_f) * f_probe) <=
+                  convert(T, 32) * eps(T) * norm(out_R)
+            @test norm(out_Z .- f_probe * transpose(dense_cumint(qZ_f))) <=
+                  convert(T, 32) * eps(T) * norm(out_Z)
+            if T === Float64
+                b_big = SimpleSplines.BSplineBasis(
+                    UniformMesh(4000, 9.5 .. 10.5), 2, SimpleSplines.Free())
+                q_big = SimpleSplines.SplineQuadrature(b_big; nq = 3)
+                ci_big = Magnetohydrodynamics._build_cumint_1d(q_big, Float64)
+                mem_big = sizeof(ci_big.Qref) + sizeof(ci_big.h) + sizeof(ci_big.wts)
+                @test mem_big < 500_000
+            end
         end
     end
 end
@@ -1969,8 +2081,10 @@ end
                     GeometricSolvers.apply_preconditioner!, z, pc, v) == 0
                 @test _mt6_alloc3(
                     GeometricSolvers.apply_preconditioner!, z, pc, v_sub) == 0
-                step!(u_pc, cache_pc)
-                @test _mt6_alloc2(step!, u_pc, cache_pc) == 0
+                step_bytes, warm_code, meas_code = _mt6_alloc_step(u_pc, cache_pc)
+                @test warm_code === GeometricSolvers.SUCCESS
+                @test meas_code === GeometricSolvers.SUCCESS
+                @test step_bytes == 0
                 @test _mt6_alloc2(invariants, model, u) == 0
             end
         end
@@ -2200,10 +2314,14 @@ end
 
 @testset "Core.Box IR hygiene in metriplectic Clebsch and preconditioner methods" begin
     clebsch_methods = Method[]
+    candidates = Any[GeometricSolvers.refresh!, GeometricSolvers.apply_preconditioner!]
     for nm in names(Magnetohydrodynamics; all = true)
         isdefined(Magnetohydrodynamics, nm) || continue
         val = getglobal(Magnetohydrodynamics, nm)
         val isa Base.Callable || continue
+        push!(candidates, val)
+    end
+    for val in candidates
         for m in methods(val)
             parentmodule(m) === Magnetohydrodynamics || continue
             f = String(m.file)
@@ -2218,6 +2336,8 @@ end
     @test :_clebsch_metric_bracket_from_lifts in scanned_names
     @test :_lift_aug_clebsch_dissipation_res! in scanned_names
     @test :_apply_metriplectic_precond! in scanned_names
+    @test :refresh! in scanned_names
+    @test :apply_preconditioner! in scanned_names
 
     boxed = String[]
     for m in clebsch_methods

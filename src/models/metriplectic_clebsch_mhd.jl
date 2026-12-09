@@ -196,10 +196,16 @@ function _clebsch_solve_KR!(
     return out
 end
 
-function _build_cumint_1d_matrix(q1d, ::Type{T}) where {T}
+struct _CumInt1D{T}
+    Qref::Matrix{T}
+    h::Vector{T}
+    wts::Vector{T}
+end
+
+function _build_cumint_1d(q1d, ::Type{T}) where {T}
     bp = SimpleSplines.breakpoints(SimpleSplines.mesh(SimpleSplines.basis(q1d)))
     nodes = collect(Float64, SimpleSplines.quadrature_nodes(q1d))
-    wts = collect(Float64, SimpleSplines.quadrature_weights(q1d))
+    wts64 = collect(Float64, SimpleSplines.quadrature_weights(q1d))
     ncells = length(bp) - 1
     Q = length(nodes)
     nq = Q ÷ ncells
@@ -208,22 +214,73 @@ function _build_cumint_1d_matrix(q1d, ::Type{T}) where {T}
     xi = [2.0 * (nodes[k] - a1) / (b1 - a1) - 1.0 for k in 1:nq]
     V = [xi[k]^(m - 1) for k in 1:nq, m in 1:nq]
     Iref = [(xi[k]^m - (-1.0)^m) / m for k in 1:nq, m in 1:nq]
-    Qref = (Iref / V) .* 0.5
+    Qref = Matrix{T}((Iref / V) .* 0.5)
+    h = T[convert(T, Float64(bp[c + 1]) - Float64(bp[c])) for c in 1:ncells]
+    wts = Vector{T}(wts64)
+    return _CumInt1D{T}(Qref, h, wts)
+end
 
-    Qmat = zeros(Float64, Q, Q)
-    for c in 1:ncells
-        h = Float64(bp[c + 1]) - Float64(bp[c])
-        idx_c = ((c - 1) * nq + 1):(c * nq)
-        for prev_c in 1:(c - 1)
-            idx_p = ((prev_c - 1) * nq + 1):(prev_c * nq)
-            for row in idx_c, col in idx_p
-
-                Qmat[row, col] = wts[col]
+function _apply_cumint_R!(
+        out::Matrix{T}, ci::_CumInt1D{T}, f::Matrix{T}
+) where {T}
+    Qref = ci.Qref
+    h = ci.h
+    wts = ci.wts
+    nq = size(Qref, 1)
+    ncells = length(h)
+    Q_Z = size(f, 2)
+    @inbounds for j in 1:Q_Z
+        prefix = zero(T)
+        for c in 1:ncells
+            base = (c - 1) * nq
+            hc = h[c]
+            for k in 1:nq
+                acc = zero(T)
+                for l in 1:nq
+                    acc += Qref[k, l] * f[base + l, j]
+                end
+                out[base + k, j] = prefix + hc * acc
+            end
+            for l in 1:nq
+                prefix += wts[base + l] * f[base + l, j]
             end
         end
-        Qmat[idx_c, idx_c] .= h .* Qref
     end
-    return Matrix{T}(Qmat)
+    return out
+end
+
+function _apply_cumint_Z!(
+        out::Matrix{T}, f::Matrix{T}, ci::_CumInt1D{T}
+) where {T}
+    Qref = ci.Qref
+    h = ci.h
+    wts = ci.wts
+    nq = size(Qref, 1)
+    ncells = length(h)
+    Q_R = size(f, 1)
+    prefix = zeros(T, Q_R)
+    @inbounds for c in 1:ncells
+        base = (c - 1) * nq
+        hc = h[c]
+        for k in 1:nq
+            for i in 1:Q_R
+                out[i, base + k] = prefix[i]
+            end
+            for l in 1:nq
+                c_kl = hc * Qref[k, l]
+                for i in 1:Q_R
+                    out[i, base + k] += c_kl * f[i, base + l]
+                end
+            end
+        end
+        for l in 1:nq
+            wl = wts[base + l]
+            for i in 1:Q_R
+                prefix[i] += wl * f[i, base + l]
+            end
+        end
+    end
+    return out
 end
 
 # Build canonical Lin labels (a_init, b_init) representing (ln R, Z) on b_free.
@@ -495,8 +552,10 @@ Augmented four-pair Lin-label canonical Clebsch metriplectic reduced MHD model
 on `Free()`/`Dirichlet()` B-spline spaces with geometric measure ``d\mu = dR\,dZ / R``.
 
 Augments the minimal thermal-displacement pairs ``(m, \tilde{s}; \alpha, \lambda)`` with
-advected Lin (Lagrangian) label fields ``(a, b)`` initialized to ``(\ln R, Z)``
-(``\{a, b\} \equiv 1``) and conjugate momenta ``(\pi_a, \pi_b)``, with momentum map
+advected Lin (Lagrangian) label fields ``(a, b)`` initialized to endpoint-pinned ``(\ln R, Z)``
+(domain-averaged ``\{a, b\} = 1`` to machine precision and pointwise ``\{a, b\} \approx 1`` to
+B-spline approximation accuracy of ``\ln R``) and conjugate momenta ``(\pi_a, \pi_b)``, with
+momentum map
 ``\varpi = \{m, \alpha\} + \{\tilde{s}, \lambda\} + \{a, \pi_a\} + \{b, \pi_b\}``
 ([`momentum_map`](@ref)). Supports [`JorekViscosity`](@ref), [`NewtonianViscosity`](@ref)
 (requiring ``p \ge 2``), [`OnsagerDiffusion`](@ref) (Type A and Type B), and
@@ -551,8 +610,8 @@ struct MetriplecticMHDAugmentedClebsch{
     R2_W_w::Matrix{T}
     a_init::Matrix{T}
     b_init::Matrix{T}
-    Q_R_int::Matrix{T}
-    Q_Z_int::Matrix{T}
+    Q_R_int::_CumInt1D{T}
+    Q_Z_int::_CumInt1D{T}
     kr_data::_ClebschKRData{T}
     geom::_ClebschGeom{T, MF}
     work::_MetriplecticMHDWorkspace{T, WF, WD}
@@ -850,8 +909,8 @@ function MetriplecticMHDAugmentedClebsch(
     a_init, b_init = _build_canonical_lin_labels(
         c.fs_free, c.M_free_mu, c.R_min, c.R_max, c.R_q, c.Z_q)
     qR_f, qZ_f = SimpleSplines.quadratures(c.fs_free.quadrature)
-    Q_R_int = _build_cumint_1d_matrix(qR_f, T)
-    Q_Z_int = _build_cumint_1d_matrix(qZ_f, T)
+    Q_R_int = _build_cumint_1d(qR_f, T)
+    Q_Z_int = _build_cumint_1d(qZ_f, T)
     kr_data = _build_clebsch_kr_data(c.fs_free, c.fs_dir)
 
     cwork = _MetriplecticClebschWorkspace(
@@ -1080,7 +1139,7 @@ end
         pz = phi_Z[i, j]
         if mv > zero(R)
             s = stv / mv
-            Tv = gm1 * convert(R, V_q[i]) * (mv^gm1) * exp(gm1 * s)
+            Tv = gm1 * convert(R, V_q[i]) * exp(gm1 * (s + log(mv)))
             much = iszero(Tv) ? zero(R) : (g_over_gm1 - s) * Tv
             w_ij = convert(R, W_w[i, j])
             q_hm[i, j] = w_ij * much - convert(R, half_R2_W_w[i, j]) * (pr * pr + pz * pz)
@@ -1180,7 +1239,7 @@ end
         dpz = dphi_Z[i, j]
         if mv > zero(R)
             s = stv / mv
-            Tv = gm1 * convert(R, V_q[i]) * (mv^gm1) * exp(gm1 * s)
+            Tv = gm1 * convert(R, V_q[i]) * exp(gm1 * (s + log(mv)))
             if iszero(Tv)
                 much = zero(R)
                 dTv = zero(R)
@@ -2723,7 +2782,7 @@ function _clebsch_hamiltonian_pullback_derivs(
         pr = p_R[i, j]
         pz = p_Z[i, j]
         s = stv / mv
-        Tv = gm1 * V_q[i] * (mv^gm1) * exp(gm1 * s)
+        Tv = gm1 * V_q[i] * exp(gm1 * (s + log(mv)))
         much = (g_over_gm1 - s) * Tv
         kv = half * (r * r) * (pr * pr + pz * pz)
         F_pia[i, j] = r * (pr * a_Z[i, j] - pz * a_R[i, j])
@@ -3005,7 +3064,7 @@ function _clebsch_metric_bracket_from_lifts(
         pr = p_R[i, j]
         pz = p_Z[i, j]
         s = stv / mv
-        Tv = gm1 * V_q[i] * (mv^gm1) * exp(gm1 * s)
+        Tv = gm1 * V_q[i] * exp(gm1 * (s + log(mv)))
         T_q[i, j] = Tv
         Hm_A_q[i, j] = (g_over_gm1 - s) * Tv - half * (r * r) * (pr * pr + pz * pz)
         vR_q[i, j] = r * pz
@@ -4332,7 +4391,7 @@ function _reconstruct_label_momenta_from_varpi_res!(
         # pi_b = 0, pi_a(R, Z) = int_{Z_min}^Z varpi_res(R, Z') dZ'
         fill!(pib_c, zero(T))
         pi_q = w.q_buf2
-        LinearAlgebra.mul!(pi_q, vp_q, transpose(model.Q_Z_int))
+        _apply_cumint_Z!(pi_q, vp_q, model.Q_Z_int)
         @inbounds for idx in eachindex(pi_q, W_w)
             pi_q[idx] *= W_w[idx]
         end
@@ -4349,7 +4408,7 @@ function _reconstruct_label_momenta_from_varpi_res!(
             invR_vp[i, j] = vp_q[i, j] / R_q[i]
         end
         pi_q = w.q_buf2
-        LinearAlgebra.mul!(pi_q, model.Q_R_int, invR_vp)
+        _apply_cumint_R!(pi_q, model.Q_R_int, invR_vp)
         @inbounds for j in 1:Q_Z, i in 1:Q_R
 
             pi_q[i, j] = -pi_q[i, j] * W_w[i, j]
@@ -4376,11 +4435,17 @@ and re-enforcing the elliptic streamfunction constraint via [`project_constraint
 - `axis = :R`: sets ``\pi_a = 0`` and ``\pi_b(R, Z) = -\int_{R_{\min}}^R \varpi_{\mathrm{res}}(R', Z)\,dR' / R'``
   using ``\{Z, \pi_b\} = -R\,\partial_R \pi_b``.
 
-Preserves ``(m, \tilde{s}, \alpha, \lambda)`` identically and preserves ``\varpi``, total
-energy ``H_h``, and total entropy ``S_h`` to spline projection accuracy while resetting
-``\{a, b\} = 1`` to machine precision. Throws `ArgumentError` if `axis` is neither `:Z`
-nor `:R` or if `u` fails indexing, element-type, finiteness, or positive-density guards,
-without mutating `u`.
+Preserves ``(\alpha, \lambda)`` identically, preserves ``(m, \tilde{s})`` identically when
+`wall_bc === :isolated`, when wall pinning is inactive, or when boundary DOFs already match
+their lifts (under `wall_bc === :dirichlet` with active wall pinning,
+[`project_constraints!`](@ref) pins the boundary DOFs of ``m`` and/or ``\tilde{s}`` to their
+wall lifts), and preserves ``\varpi``, total energy ``H_h``, and total entropy ``S_h`` to
+spline projection accuracy. Endpoint pinning of ``a = \ln R`` resets the domain-averaged label
+Jacobian (`label_jacobian_mean == 1`) to machine precision, while pointwise
+`label_jacobian_error` reflects the B-spline approximation accuracy of ``\ln R`` (nonzero on
+degree-1 splines). Staged updates commit atomically after [`project_constraints!`](@ref)
+succeeds, so any error leaves `u` unchanged. Throws `ArgumentError` if `axis` is neither `:Z`
+nor `:R` or if `u` fails indexing, element-type, finiteness, or positive-density guards.
 """
 function reinitialize_labels!(
         u::AbstractVector,
@@ -4406,7 +4471,7 @@ function reinitialize_labels!(
     pi_a = field_view(u, lay, :pi_a)
     pi_b = field_view(u, lay, :pi_b)
 
-    # Validate all dynamical fields and density positivity BEFORE mutating u.
+    # Validate finiteness of all dynamical fields before staging.
     for (fname, fview) in ((:m, m), (:stilde, stilde), (:a, a), (:b, b),
         (:alpha, alpha), (:lambda, lambda), (:pi_a, pi_a), (:pi_b, pi_b))
         @inbounds for idx in eachindex(fview)
@@ -4415,14 +4480,6 @@ function reinitialize_labels!(
         end
     end
     w = model.work
-    if _metriplectic_pin_wall_m(model)
-        copyto!(w.tmp_f, m)
-        _mt_pin_boundary!(w.tmp_f, model.space.dynamical.m.lift)
-        _prepare_mt_elliptic!(model, w.tmp_f)
-    else
-        _prepare_mt_elliptic!(model, m)
-    end
-
     # Residual vorticity varpi_res = M_dir_mu^{-1} R_dir' (T_bar(a, pi_a) + T_bar(b, pi_b))
     br = model.bracket
     bracket!(w.br_acc, br, a, pi_a)
@@ -4435,12 +4492,16 @@ function reinitialize_labels!(
     vp_res = w.tmp_d2
     SimpleSplines.mass_solve!(vp_res, model.M_dir_mu, w.tmp_d, w.work_dir)
 
-    # Reset labels (a, b) <- (ln R, Z) and reconstruct (pi_a, pi_b)
-    copyto!(a, model.a_init)
-    copyto!(b, model.b_init)
-    _reconstruct_label_momenta_from_varpi_res!(pi_a, pi_b, vp_res, model, axis)
-
-    project_constraints!(u, model)
+    # Stage reset labels (a, b) <- (ln R, Z), reconstructed (pi_a, pi_b), and constraint
+    # projection into a temporary copy and commit to u only after project_constraints! succeeds.
+    u_tmp = copy(u)
+    copyto!(field_view(u_tmp, lay, :a), model.a_init)
+    copyto!(field_view(u_tmp, lay, :b), model.b_init)
+    _reconstruct_label_momenta_from_varpi_res!(
+        field_view(u_tmp, lay, :pi_a), field_view(u_tmp, lay, :pi_b),
+        vp_res, model, axis)
+    project_constraints!(u_tmp, model)
+    copyto!(u, u_tmp)
     return u
 end
 
@@ -4587,7 +4648,7 @@ function _clebsch_common_invariants(
     min_stilde = st_q[1, 1]
     min_density = m_q[1, 1] * inv_R2_q[1]
     min_temperature = if m_q[1, 1] > zero(T)
-        gm1 * V_q[1] * (m_q[1, 1]^gm1) * exp(gm1 * (st_q[1, 1] / m_q[1, 1]))
+        gm1 * V_q[1] * exp(gm1 * (st_q[1, 1] / m_q[1, 1] + log(m_q[1, 1])))
     else
         nanT
     end
@@ -4599,9 +4660,9 @@ function _clebsch_common_invariants(
         nv = mv * inv_R2_q[i]
         if mv > zero(T)
             s = stv / mv
-            efac = exp(gm1 * s)
-            Tv = gm1 * V_q[i] * (mv^gm1) * efac
-            uv = V_q[i] * (mv^gamma) * efac
+            m_efac = exp(gm1 * (s + log(mv)))
+            Tv = gm1 * V_q[i] * m_efac
+            uv = V_q[i] * mv * m_efac
             internal_energy += W_w[i, j] * uv
         else
             Tv = nanT
@@ -4774,9 +4835,9 @@ function _verify_jvp(
     u_minus = Vector{T}(undef, n)
     r_plus = Vector{T}(undef, n)
     r_minus = Vector{T}(undef, n)
+    r_plus_half = Vector{T}(undef, n)
+    r_minus_half = Vector{T}(undef, n)
     jv = Vector{T}(undef, n)
-    jv_fd = Vector{T}(undef, n)
-    d_half = Vector{T}(undef, n)
 
     u_norm = convert(T, LinearAlgebra.norm(u))
     r_target = min(convert(T, 0.05), sqrt(sqrt(eps(T))))
@@ -4814,36 +4875,108 @@ function _verify_jvp(
         @. u_minus = u - h * v
         residual!(r_plus, model, u_plus)
         residual!(r_minus, model, u_minus)
-        @. jv_fd = (r_plus - r_minus) / (T(2) * h)
-        fd_scale = convert(T,
-            (LinearAlgebra.norm(r_plus) + LinearAlgebra.norm(r_minus)) / (T(2) * h))
+        if !(all(isfinite, r_plus) && all(isfinite, r_minus))
+            return false, convert(T, NaN)
+        end
 
         h_half = h / T(2)
-        if !iszero(h_half)
+        use_rich = !iszero(h_half)
+        if use_rich
             @. u_plus = u + h_half * v
             @. u_minus = u - h_half * v
-            residual!(r_plus, model, u_plus)
-            residual!(r_minus, model, u_minus)
-            @. d_half = (r_plus - r_minus) / (T(2) * h_half)
-            @. jv_fd = d_half + (d_half / T(3) - jv_fd / T(3))
-            fd_scale_half = convert(T,
-                (LinearAlgebra.norm(r_plus) + LinearAlgebra.norm(r_minus)) /
-                (T(2) * h_half))
-            fd_scale = max(
-                fd_scale,
-                fd_scale_half,
-                convert(T, fd_scale_half + fd_scale_half / T(3) + fd_scale / T(3))
-            )
+            residual!(r_plus_half, model, u_plus)
+            residual!(r_minus_half, model, u_minus)
+            if !(all(isfinite, r_plus_half) && all(isfinite, r_minus_half))
+                return false, convert(T, NaN)
+            end
         end
 
         jvp!(jv, model, u, v)
-        abs_err = convert(T, LinearAlgebra.norm(jv .- jv_fd))
-        scale = max(
-            convert(T, LinearAlgebra.norm(jv)),
-            convert(T, LinearAlgebra.norm(jv_fd)),
-            fd_scale)
-        rel_err = iszero(scale) ? abs_err : abs_err / scale
-        all_ok &= _check_tol(abs_err, scale, atol, rtol)
+        if !all(isfinite, jv)
+            return false, convert(T, NaN)
+        end
+
+        # Compare (mult_h * h) * jv against the un-divided central/Richardson difference in
+        # ldexp-normalized Float64 so subnormal h_half never overflows fd_scale to Inf.
+        c_h = Float64(h)
+        kh = exponent(c_h)
+        h_mant = ldexp(c_h, -kh)
+        mult_h = use_rich ? 6.0 : 2.0
+        rho = use_rich ? (c_h / Float64(h_half)) : 0.0
+
+        m_jv = Float64(maximum(abs, jv))
+        m_r = max(Float64(maximum(abs, r_plus)), Float64(maximum(abs, r_minus)))
+        if use_rich
+            m_r = max(
+                m_r,
+                Float64(maximum(abs, r_plus_half)),
+                Float64(maximum(abs, r_minus_half)))
+        end
+        if iszero(m_jv) && iszero(m_r)
+            continue
+        end
+
+        kj = iszero(m_jv) ? 0 : exponent(m_jv)
+        k_jv_prod = iszero(m_jv) ? typemin(Int) : (kh + kj)
+        k_r = iszero(m_r) ? typemin(Int) : exponent(m_r)
+        k_ref = max(k_jv_prod, k_r)
+        dk_jv = k_jv_prod - k_ref
+        jv_fac = mult_h * h_mant
+
+        err2 = zero(Float64)
+        jv2 = zero(Float64)
+        fd2 = zero(Float64)
+        rp2 = zero(Float64)
+        rm2 = zero(Float64)
+        rph2 = zero(Float64)
+        rmh2 = zero(Float64)
+        @inbounds for i in 1:n
+            rp_s = ldexp(Float64(r_plus[i]), -k_ref)
+            rm_s = ldexp(Float64(r_minus[i]), -k_ref)
+            rp2 += rp_s * rp_s
+            rm2 += rm_s * rm_s
+            diff_full = rp_s - rm_s
+            if use_rich
+                rph_s = ldexp(Float64(r_plus_half[i]), -k_ref)
+                rmh_s = ldexp(Float64(r_minus_half[i]), -k_ref)
+                rph2 += rph_s * rph_s
+                rmh2 += rmh_s * rmh_s
+                fd_s = (4.0 * rho) * (rph_s - rmh_s) - diff_full
+            else
+                fd_s = diff_full
+            end
+            jv_s = iszero(m_jv) ? 0.0 :
+                   ldexp(ldexp(Float64(jv[i]), -kj) * jv_fac, dk_jv)
+            d_s = jv_s - fd_s
+            err2 += d_s * d_s
+            jv2 += jv_s * jv_s
+            fd2 += fd_s * fd_s
+        end
+
+        abs_hat = sqrt(err2)
+        fd_scale_hat = if use_rich
+            s1 = 3.0 * (sqrt(rp2) + sqrt(rm2))
+            s2 = (3.0 * rho) * (sqrt(rph2) + sqrt(rmh2))
+            s_rich = (4.0 * rho) * (sqrt(rph2) + sqrt(rmh2)) + (sqrt(rp2) + sqrt(rm2))
+            max(s1, s2, s_rich)
+        else
+            sqrt(rp2) + sqrt(rm2)
+        end
+        scale_hat = max(sqrt(jv2), sqrt(fd2), fd_scale_hat)
+        rel_err = iszero(scale_hat) ? convert(T, abs_hat) : convert(T, abs_hat / scale_hat)
+        step_ok = if !(isfinite(abs_hat) && isfinite(scale_hat))
+            false
+        elseif iszero(abs_hat)
+            true
+        elseif atol > zero(T) && ldexp(abs_hat / jv_fac, k_ref - kh) <= Float64(atol)
+            true
+        elseif scale_hat > 0.0
+            rel_f = abs_hat / scale_hat
+            isfinite(rel_f) && rel_f <= Float64(rtol)
+        else
+            false
+        end
+        all_ok &= step_ok
         max_rel = max(max_rel, rel_err)
     end
     return all_ok, convert(T, max_rel)
@@ -4935,7 +5068,7 @@ end
         pz = p_Z[i, j]
         if mv > zero(T)
             s = stv / mv
-            Tv = gm1 * V_q[i] * (mv^gm1) * exp(gm1 * s)
+            Tv = gm1 * V_q[i] * exp(gm1 * (s + log(mv)))
             much = iszero(Tv) ? zero(T) : (g_over_gm1 - s) * Tv
             w_ij = W_w[i, j]
             q_hm_ref[i, j] = w_ij * much - half_R2_W_w[i, j] * (pr * pr + pz * pz)
@@ -4955,10 +5088,38 @@ end
     SimpleSplines.mass_solve!(
         st_dot, model.M_free_mu, field_view(r_rev, lay, :stilde), w.work_free)
 
+    phi = field_view(u, lay, :phi)
+    if !(all(isfinite, load_hm_ref) && all(isfinite, load_T_ref) && all(isfinite, phi) &&
+         all(isfinite, m_dot) && all(isfinite, st_dot))
+        return false, nanT
+    end
+
+    # Accumulate per-term scaled inner products and Cauchy-Schwarz bounds so cancelling
+    # or opposite-scale canonical bracket terms neither lose precision nor underestimate scale.
+    dot_terms = Float64[]
+    cs_terms = Float64[]
+    k_terms = Int[]
+    sizehint!(dot_terms, 10)
+    sizehint!(cs_terms, 10)
+    sizehint!(k_terms, 10)
+
+    act_m, dm_s, na_m, nb_m, k_m = _clebsch_pair_dot_and_norms(load_hm_ref, m_dot)
+    if act_m
+        push!(dot_terms, dm_s)
+        push!(cs_terms, na_m * nb_m)
+        push!(k_terms, k_m)
+    end
+    act_s, ds_s, na_s, nb_s, k_s = _clebsch_pair_dot_and_norms(load_T_ref, st_dot)
+    if act_s
+        push!(dot_terms, ds_s)
+        push!(cs_terms, na_s * nb_s)
+        push!(k_terms, k_s)
+    end
+
     q_dot = Matrix{T}(undef, sz_f...)
     p_dot = Matrix{T}(undef, sz_f...)
     br_tmp = Matrix{T}(undef, sz_f...)
-    vp_dot_load = zeros(T, nR_d, nZ_d)
+    br_dir = @view br_tmp[2:(nR_d + 1), 2:(nZ_d + 1)]
     pairs = model isa MetriplecticMHDAugmentedClebsch ?
             ((:m, :alpha), (:stilde, :lambda), (:a, :pi_a), (:b, :pi_b)) :
             ((:m, :alpha), (:stilde, :lambda))
@@ -4977,50 +5138,39 @@ end
         SimpleSplines.mass_solve!(
             p_dot, model.M_free_mu, field_view(r_rev, lay, pn), w.work_free)
         bracket!(br_tmp, br, q_dot_cur, p_mat)
-        @inbounds for j in 1:nZ_d, i in 1:nR_d
-
-            vp_dot_load[i, j] += br_tmp[i + 1, j + 1]
+        all(isfinite, br_dir) || return false, nanT
+        act1, d1_s, na1, nb1, k1 = _clebsch_pair_dot_and_norms(phi, br_dir)
+        if act1
+            push!(dot_terms, d1_s)
+            push!(cs_terms, na1 * nb1)
+            push!(k_terms, k1)
         end
         bracket!(br_tmp, br, q_mat, p_dot)
-        @inbounds for j in 1:nZ_d, i in 1:nR_d
-
-            vp_dot_load[i, j] += br_tmp[i + 1, j + 1]
+        all(isfinite, br_dir) || return false, nanT
+        act2, d2_s, na2, nb2, k2 = _clebsch_pair_dot_and_norms(phi, br_dir)
+        if act2
+            push!(dot_terms, d2_s)
+            push!(cs_terms, na2 * nb2)
+            push!(k_terms, k2)
         end
     end
 
-    phi = field_view(u, lay, :phi)
-    if !(all(isfinite, load_hm_ref) && all(isfinite, load_T_ref) && all(isfinite, phi) &&
-         all(isfinite, m_dot) && all(isfinite, st_dot) && all(isfinite, vp_dot_load))
-        return false, nanT
+    isempty(k_terms) && return true, zero(T)
+
+    kmax = maximum(k_terms)
+    sum_signed = zero(Float64)
+    sum_abs = zero(Float64)
+    sum_cs = zero(Float64)
+    @inbounds for idx in eachindex(dot_terms, cs_terms, k_terms)
+        dk = k_terms[idx] - kmax
+        t_i = ldexp(dot_terms[idx], dk)
+        sum_signed += t_i
+        sum_abs += abs(t_i)
+        sum_cs += ldexp(cs_terms[idx], dk)
     end
 
-    act_m, dm_s, na_m, nb_m, k_m = _clebsch_pair_dot_and_norms(load_hm_ref, m_dot)
-    act_s, ds_s, na_s, nb_s, k_s = _clebsch_pair_dot_and_norms(load_T_ref, st_dot)
-    act_k, dk_s, na_k, nb_k, k_k = _clebsch_pair_dot_and_norms(phi, vp_dot_load)
-    if !(act_m || act_s || act_k)
-        return true, zero(T)
-    end
-
-    kmax = typemin(Int)
-    if act_m
-        kmax = max(kmax, k_m)
-    end
-    if act_s
-        kmax = max(kmax, k_s)
-    end
-    if act_k
-        kmax = max(kmax, k_k)
-    end
-
-    tm = act_m ? ldexp(dm_s, k_m - kmax) : zero(Float64)
-    ts = act_s ? ldexp(ds_s, k_s - kmax) : zero(Float64)
-    tk = act_k ? ldexp(dk_s, k_k - kmax) : zero(Float64)
-    sm = act_m ? ldexp(na_m * nb_m, k_m - kmax) : zero(Float64)
-    ss = act_s ? ldexp(na_s * nb_s, k_s - kmax) : zero(Float64)
-    sk = act_k ? ldexp(na_k * nb_k, k_k - kmax) : zero(Float64)
-
-    e_rate_hat = convert(T, abs(tm + ts + tk))
-    e_scale_hat = convert(T, max(abs(tm) + abs(ts) + abs(tk), sm + ss + sk))
+    e_rate_hat = convert(T, abs(sum_signed))
+    e_scale_hat = convert(T, max(sum_abs, sum_cs))
     e_ok = _check_scaled_tol(e_rate_hat, e_scale_hat, ldexp(1.0, kmax), atol, rtol)
     e_rel = convert(T, e_rate_hat / e_scale_hat)
     return e_ok, e_rel
@@ -5444,10 +5594,14 @@ end
                           axis = nothing) -> Vector{T}
 
 Construct a flat initial state vector `(m, stilde, a, b, alpha, lambda, pi_a, pi_b, phi)` for
-[`MetriplecticMHDAugmentedClebsch`](@ref) initialized with canonical Lin labels
-``(a, b) = (\ln R, Z)`` (``\{a, b\} \equiv 1``) and Gaussian density and temperature blobs
-above `(n_bg, T_bg)`, enforcing wall pinning under `wall_bc === :dirichlet` and projecting
-``\Phi`` via [`project_constraints!`](@ref).
+[`MetriplecticMHDAugmentedClebsch`](@ref) initialized with endpoint-pinned canonical Lin labels
+``(a, b) = (\ln R, Z)`` (domain-averaged ``\{a, b\} = 1`` to machine precision; pointwise
+`label_jacobian_error` reflects B-spline approximation accuracy of ``\ln R``) and Gaussian
+density and temperature blobs above `(n_bg, T_bg)`. Under `wall_bc === :dirichlet`, pins `m`
+and/or `stilde` boundary DOFs to their lifts only when the corresponding dissipation channel
+activates wall pinning (`_pins_wall_m` / `_pins_wall_stilde`; with `dissipation = nothing` or
+viscosity-only dissipation, both remain unpinned), then projects ``\Phi`` via
+[`project_constraints!`](@ref).
 
 Two mutually exclusive modes initialize the Lin-label momenta ``(\pi_a, \pi_b)``:
 
