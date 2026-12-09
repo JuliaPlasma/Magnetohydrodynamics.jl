@@ -4844,6 +4844,153 @@ function _verify_jvp(
     return all_ok, convert(T, max_rel)
 end
 
+@noinline function _clebsch_rev_energy_rate(
+        model::_MetriplecticClebschModel{T},
+        u::Vector{T},
+        r_rev::Vector{T},
+        m_q::Matrix{T},
+        st_q::Matrix{T},
+        p_R::Matrix{T},
+        p_Z::Matrix{T},
+        atol::T,
+        rtol::T
+) where {T}
+    lay = model.layout
+    fs_f = model.space.dynamical.m
+    fs_d = model.space.algebraic.phi
+    br = model.bracket
+    w = model.work
+    sz_f = size(fs_f)
+    nR_d, nZ_d = size(fs_d)
+
+    # Evaluate quadrature loads independently of the residual workspace
+    Q_R, Q_Z = size(m_q)
+    q_hm_ref = Matrix{T}(undef, Q_R, Q_Z)
+    q_T_ref = Matrix{T}(undef, Q_R, Q_Z)
+    W_w = fs_f.W_weighted
+    V_q = model.V_q
+    half_R2_W_w = model.half_R2_W_w
+    gamma = model.gamma
+    gm1 = gamma - one(T)
+    g_over_gm1 = gamma / gm1
+    nanT = convert(T, NaN)
+    @inbounds for j in 1:Q_Z, i in 1:Q_R
+
+        mv = m_q[i, j]
+        stv = st_q[i, j]
+        pr = p_R[i, j]
+        pz = p_Z[i, j]
+        if mv > zero(T)
+            s = stv / mv
+            Tv = gm1 * V_q[i] * (mv^gm1) * exp(gm1 * s)
+            much = iszero(Tv) ? zero(T) : (g_over_gm1 - s) * Tv
+            w_ij = W_w[i, j]
+            q_hm_ref[i, j] = w_ij * much - half_R2_W_w[i, j] * (pr * pr + pz * pz)
+            q_T_ref[i, j] = w_ij * Tv
+        else
+            q_hm_ref[i, j] = nanT
+            q_T_ref[i, j] = nanT
+        end
+    end
+    load_hm_ref = fs_f.X0 * q_hm_ref * fs_f.Y0T
+    load_T_ref = fs_f.X0 * q_T_ref * fs_f.Y0T
+
+    m_dot = Matrix{T}(undef, sz_f...)
+    st_dot = Matrix{T}(undef, sz_f...)
+    SimpleSplines.mass_solve!(
+        m_dot, model.M_free_mu, field_view(r_rev, lay, :m), w.work_free)
+    SimpleSplines.mass_solve!(
+        st_dot, model.M_free_mu, field_view(r_rev, lay, :stilde), w.work_free)
+
+    q_dot = Matrix{T}(undef, sz_f...)
+    p_dot = Matrix{T}(undef, sz_f...)
+    br_tmp = Matrix{T}(undef, sz_f...)
+    vp_dot_load = zeros(T, nR_d, nZ_d)
+    pairs = model isa MetriplecticMHDAugmentedClebsch ?
+            ((:m, :alpha), (:stilde, :lambda), (:a, :pi_a), (:b, :pi_b)) :
+            ((:m, :alpha), (:stilde, :lambda))
+    for (qn, pn) in pairs
+        q_mat = field_view(u, lay, qn)
+        p_mat = field_view(u, lay, pn)
+        SimpleSplines.mass_solve!(
+            q_dot, model.M_free_mu, field_view(r_rev, lay, qn), w.work_free)
+        SimpleSplines.mass_solve!(
+            p_dot, model.M_free_mu, field_view(r_rev, lay, pn), w.work_free)
+        bracket!(br_tmp, br, q_dot, p_mat)
+        @inbounds for j in 1:nZ_d, i in 1:nR_d
+
+            vp_dot_load[i, j] += br_tmp[i + 1, j + 1]
+        end
+        bracket!(br_tmp, br, q_mat, p_dot)
+        @inbounds for j in 1:nZ_d, i in 1:nR_d
+
+            vp_dot_load[i, j] += br_tmp[i + 1, j + 1]
+        end
+    end
+
+    phi = field_view(u, lay, :phi)
+    if !(all(isfinite, load_hm_ref) && all(isfinite, load_T_ref) && all(isfinite, phi) &&
+         all(isfinite, m_dot) && all(isfinite, st_dot) && all(isfinite, vp_dot_load))
+        return false, nanT
+    end
+
+    max_A = max(
+        maximum(abs, load_hm_ref),
+        maximum(abs, load_T_ref),
+        maximum(abs, phi))
+    max_B = max(
+        maximum(abs, m_dot),
+        maximum(abs, st_dot),
+        maximum(abs, vp_dot_load))
+    if iszero(max_A) || iszero(max_B)
+        return true, zero(T)
+    end
+
+    kA = max(exponent(max_A), -exponent(floatmax(T)))
+    kB = max(exponent(max_B), -exponent(floatmax(T)))
+    sA = ldexp(one(T), -kA)
+    sB = ldexp(one(T), -kB)
+
+    hm_s = load_hm_ref .* sA
+    T_s = load_T_ref .* sA
+    phi_s = phi .* sA
+    md_s = m_dot .* sB
+    sd_s = st_dot .* sB
+    vp_s = vp_dot_load .* sB
+
+    tm = convert(T, LinearAlgebra.dot(hm_s, md_s))
+    ts = convert(T, LinearAlgebra.dot(T_s, sd_s))
+    tk = convert(T, LinearAlgebra.dot(phi_s, vp_s))
+
+    e_rate_hat = abs(convert(T, tm + ts + tk))
+    e_scale_hat = max(
+        abs(tm) + abs(ts) + abs(tk),
+        convert(T,
+            LinearAlgebra.norm(hm_s) * LinearAlgebra.norm(md_s) +
+            LinearAlgebra.norm(T_s) * LinearAlgebra.norm(sd_s) +
+            LinearAlgebra.norm(phi_s) * LinearAlgebra.norm(vp_s)))
+    e_ok = _check_scaled_tol(e_rate_hat, e_scale_hat, ldexp(1.0, kA + kB), atol, rtol)
+    e_rel = iszero(e_scale_hat) ?
+            (iszero(e_rate_hat) ? zero(T) : convert(T, Inf)) :
+            convert(T, e_rate_hat / e_scale_hat)
+    return e_ok, e_rel
+end
+
+@inline function _clebsch_check_second_law(
+        s_signed::T, s_scale::T, atol::T, rtol::T
+) where {T}
+    if !isfinite(s_signed)
+        return false, convert(T, NaN)
+    elseif s_signed < zero(T)
+        s_neg = abs(s_signed)
+        s_ok = iszero(s_scale) ? iszero(s_neg) : _check_tol(s_neg, s_scale, atol, rtol)
+        s_rel = iszero(s_scale) ? s_neg : convert(T, s_neg / s_scale)
+        return s_ok, s_rel
+    else
+        return true, zero(T)
+    end
+end
+
 function _verify_invariants(
         model::_MetriplecticClebschModel{T}, u::Vector{T}, atol::T, rtol::T
 ) where {T}
@@ -4971,26 +5118,8 @@ function _verify_invariants(
 
     # 3. Semi-discrete canonical energy rate dH_rev/dt = 0 (exact for all states; full dH/dt
     #    when ideal), plus mass conservation, entropy law, and ideal Casimir rates.
-    udot_q = Matrix{T}(undef, sz_f...)
-    udot_p = Matrix{T}(undef, sz_f...)
-    e_sum = zero(T)
-    e_scale = zero(T)
-    pairs = model isa MetriplecticMHDAugmentedClebsch ?
-            ((:m, :alpha), (:stilde, :lambda), (:a, :pi_a), (:b, :pi_b)) :
-            ((:m, :alpha), (:stilde, :lambda))
-    for (qn, pn) in pairs
-        rq = field_view(r_rev, lay, qn)
-        rp = field_view(r_rev, lay, pn)
-        SimpleSplines.mass_solve!(udot_q, model.M_free_mu, rq, w.work_free)
-        SimpleSplines.mass_solve!(udot_p, model.M_free_mu, rp, w.work_free)
-        t1 = -convert(T, LinearAlgebra.dot(rp, udot_q))
-        t2 = convert(T, LinearAlgebra.dot(rq, udot_p))
-        e_sum += t1 + t2
-        e_scale += abs(t1) + abs(t2)
-    end
-    e_rate = abs(e_sum)
-    e_ok = iszero(e_scale) ? iszero(e_rate) : _check_tol(e_rate, e_scale, atol, rtol)
-    e_rel = iszero(e_scale) ? e_rate : e_rate / e_scale
+    e_ok, e_rel = _clebsch_rev_energy_rate(
+        model, u, r_rev, m_q, st_q, p_R, p_Z, atol, rtol)
 
     r_m = field_view(r, lay, :m)
     r_st = field_view(r, lay, :stilde)
@@ -5052,15 +5181,7 @@ function _verify_invariants(
             ms_rel = iszero(ms_scale) ? ms_rate : ms_rate / ms_scale
         else
             # Second Law: instantaneous entropy production dS/dt >= 0 (within tolerance)
-            if !isfinite(s_signed)
-                s_ok = false
-                s_rel = convert(T, NaN)
-            elseif s_signed < zero(T)
-                s_neg = -s_signed
-                s_ok = iszero(s_scale) ? iszero(s_neg) :
-                       _check_tol(s_neg, s_scale, atol, rtol)
-                s_rel = iszero(s_scale) ? s_neg : s_neg / s_scale
-            end
+            s_ok, s_rel = _clebsch_check_second_law(s_signed, s_scale, atol, rtol)
         end
     end
 
