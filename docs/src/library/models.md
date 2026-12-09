@@ -27,6 +27,7 @@ InertialMHD
 ToroidalMHDPotential
 ToroidalMHDClebsch
 MetriplecticMHDPotential
+MetriplecticMHDVelocity
 MetriplecticMHDClebsch
 MetriplecticMHDAugmentedClebsch
 ```
@@ -42,6 +43,7 @@ mass_apply!
 residual!
 jvp!
 project_constraints!
+leray_project!
 time_reversal!
 time_reversal
 logmean

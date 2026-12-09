@@ -586,22 +586,76 @@
 - **kind:** missing test
 - **found:** 2026-12-08 (`JorekViscosity` `R^3` domain-guard clause)
 
-### K55 · `_verify_jvp` finite-difference `fd_scale` overflows to `Inf` on near-`floatmin` `Float64` states
+### K55 · `MetriplecticMHDPotential` under `wall_bc = :dirichlet` with Type B `OnsagerDiffusion` solves `mdot` on unpinned boundary DOFs
 
-- **location:** `src/models/metriplectic_clebsch_mhd.jl:4829-4836` (shared with `src/models/metriplectic_mhd.jl:2338-2345`)
+- **location:** `src/models/metriplectic_dissipation.jl:1452`
+- **evidence:** Under `wall_bc = :dirichlet` with `OnsagerDiffusion(D > 0; coupling = :type_b)`
+  and `phi0 = 0.05` on `[9.5, 10.5] × [-0.5, 0.5]` (`blobs = ((10.0, 0.0, 0.18, 0.5, 5.0),)`,
+  4 `DiscreteGradient()` steps at `dt = 0.01`), `_add_onsager_residual_core!` computes
+  `SimpleSplines.mass_solve!(ds.mdot, model.M_free_mu, ds.r_m_buf, ds.work_free)` on unpinned
+  `Free()` DOFs even though boundary density DOFs are pinned (`mdot[bnd] = 0`). The resulting
+  boundary flux diverges from `MetriplecticMHDVelocity` Type B (`dK_p = +0.001389` vs
+  `dK_v = +0.005646` at `6×6`; `+0.002528` vs `+0.004521` at `12×12`).
+- **kind:** upstream
+- **found:** 2026-12-08 (`MetriplecticMHDVelocity` discrete isomorphism clause)
+
+### K56 · Consistent `L^2_V` projection `T_hat` can undershoot negative on coarse `4×3` `p = 2` grids with sharp default `blob_metriplectic_mhd`
+
+- **location:** `src/models/metriplectic_velocity_mhd.jl:1300`
+- **evidence:** On a coarse `4×3` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`),
+  `blob_metriplectic_mhd(m; phi0 = 0.02)` (default sharp width `w = 0.08`, `A_T = 20`) has
+  strictly positive pointwise density and temperature (`min_density = 0.10002`,
+  `min_temperature = 0.1095`), but its consistent `L^2_V` B-spline projection `T_hat` undershoots
+  negative (`minimum(Th_q) = -69.89`), propagating `NaN` in dissipative `residual!` and `jvp!`
+  because the decided non-clamping contract never clamps `T <= 0`.
+- **kind:** found late
+- **found:** 2026-12-08 (`MetriplecticMHDVelocity` non-clamping and consistent-projection clauses)
+
+### K57 · `OnsagerDiffusion` entropy production rate scales quartically (`~ w^4`), overflowing `Float64` (`w >= 1e100`) and `Float32` (`w >= 1e15`)
+
+- **location:** `src/models/metriplectic_velocity_mhd.jl:1925-1943`
+- **evidence:** Because `Hn ~ |w|^2`, `Xm ~ |w|^2`, and `Jm ~ |w|^2`, the Onsager entropy
+  production density `XmR * JmR + XmZ * JmZ` scales as `|w|^4`. On a `4×3` `p = 2` mesh with
+  `OnsagerDiffusion(0.02, 0.01; coupling = :type_a)`, `residual!` remains finite up to
+  `w = 1e75` in `Float64` (`maximum(abs, rS) = 7.72e304`), then overflows to `Inf - Inf = NaN`
+  at `w >= 1e100` (`Float64`) and `w >= 1e15` (`Float32`) where the mathematical result itself
+  exceeds `floatmax(T)`.
+- **kind:** found late
+- **found:** 2026-12-08 (`MetriplecticMHDVelocity` `OnsagerDiffusion` residual and JVP clause)
+
+### K58 · `leray_project!` loses precision or PCG convergence under extreme `Float64` density contrasts (`C >= 1.3e156`) on random inputs or interior DOFs
+
+- **location:** `src/models/metriplectic_velocity_mhd.jl:825-1147`
+- **evidence:** Outside the deterministic extreme-contrast unit tests
+  (`test/models/metriplectic_velocity_mhd.jl:445-463`), `leray_project!` at single-DOF contrast
+  `C = 1.3e156` in `Float64` reaches relative `L^2_n` idempotency error `47.1 * eps(Float64)` on
+  `6/100` random velocity draws with `n[1, 1] = 1.3e156` (`Float32` at `C = 1.3f20` passes
+  `100/100` with max `4.88 * eps(Float32)`). Placing `1.3e156` on an interior DOF
+  (`n[2, 2] = 1.3e156` in `Float64`) fails PCG convergence (`relative residual = 0.00434`), and
+  `n[1, 1] = floatmax(T) / 4` against unit background throws
+  `Leray elliptic operator is not symmetric positive definite` because `D^2` overflows.
+- **kind:** found late
+- **found:** 2026-12-09 (`leray_project!` idempotency and extreme density-contrast clause)
+
+### K59 · `_verify_jvp` finite-difference `fd_scale` overflows to `Inf` on near-`floatmin` and extreme low-density / high-potential states
+
+- **location:** `src/models/metriplectic_clebsch_mhd.jl` `function _verify_jvp(` (shared with `src/models/metriplectic_mhd.jl` `function _verify_metriplectic_jvp(` via `function _verify_jvp(`)
 - **evidence:** On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) at
   `n_bg = floatmin(Float64) * 1.7e3`, `T_bg = 1.0`, `phi0 = 1.3e-3` (`blobs = ()`),
   the positive-density step clamp produces a subnormal step `h = 1.30076e-308` (`h / 2 = 6.50382e-309`),
   so `(norm(r_plus) + norm(r_minus)) / (2 * h_half)` overflows `fd_scale` to `Inf` and
   `_verify_jvp` returns `(false, 0.0)` on `MetriplecticMHDAugmentedClebsch` and `(false, NaN)`
   on `MetriplecticMHDPotential` even though `_verify_invariants` passes (`energy = 7.70e-17`
-  and `1.25e-16`, respectively).
+  and `1.25e-16`, respectively). The same `fd_scale` overflow also triggers on extreme
+  low-density / high-potential opposite-scale states (`Float64`: `n_bg = 1e-160`, `T_bg = 1.0`,
+  `phi0 = 1e80`; `Float32`: `n_bg = 1f-20`, `T_bg = 1f0`, `phi0 = 1f12`) where
+  `_verify_invariants` passes (`energy = 5.52e-15` in `Float64`, `6.36f-6` in `Float32`).
 - **kind:** found late
 - **found:** 2026-12-09 (`MetriplecticMHDAugmentedClebsch` and `MetriplecticMHDPotential` `verify_structure` extreme-scale clause)
 
-### K56 · `MetriplecticMHDPotential` `_verify_invariants` forms unscaled `ml2_scale`, `sl2_scale`, and `ms_scale` that overflow to `Inf` near `1e120`
+### K60 · `MetriplecticMHDPotential` `_verify_invariants` forms unscaled `ml2_scale`, `sl2_scale`, and `ms_scale` that overflow to `Inf` near `1e120`
 
-- **location:** `src/models/metriplectic_mhd.jl:2496-2515`
+- **location:** `src/models/metriplectic_mhd.jl` `function _verify_invariants(`
 - **evidence:** On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) with
   `MetriplecticMHDPotential` at `n_bg = 1.3e120`, `T_bg = 1.7e120`, `phi0 = 1.1e60` (`blobs = ()`),
   `sl2_scale = 2 * norm(stilde) * norm(r_st)` overflows to `Inf`, causing `_verify_invariants`
@@ -609,9 +663,9 @@
 - **kind:** found late
 - **found:** 2026-12-09 (`MetriplecticMHDPotential` `_verify_invariants` extreme-scale clause)
 
-### K57 · `MetriplecticMHDPotential` `invariants` and `_verify_invariants` form unscaled `kinetic_energy` and `ke_quad` that lose precision or underflow/overflow at extreme `phi` scales
+### K61 · `MetriplecticMHDPotential` `invariants` and `_verify_invariants` form unscaled `kinetic_energy` and `ke_quad` that lose precision or underflow/overflow at extreme `phi` scales
 
-- **location:** `src/models/metriplectic_mhd.jl:2094, 2394-2395`
+- **location:** `src/models/metriplectic_mhd.jl` `function invariants(model::MetriplecticMHDPotential{T}` and `src/models/metriplectic_mhd.jl` `function _verify_invariants(`
 - **evidence:** On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) with
   `MetriplecticMHDPotential`: at `(n_bg = 1.0, T_bg = 1e160, phi0 = 1e-160)` (`Float64`),
   unscaled `dot(phi, w.tmp_d)` and `p_R.^2 + p_Z.^2` lose subnormal mantissa bits, giving
