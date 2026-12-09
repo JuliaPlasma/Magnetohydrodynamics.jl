@@ -60,6 +60,27 @@ so that a compat-only bump can be told apart from an interface change.
   $\Delta S_h \ge 0$, ideal time-reversibility, $\mathcal{T}$-equivariance of the dissipative
   half-steps, optional `viscous_substep = true` mode for pure `JorekViscosity` models, and
   zero-allocation warm stepping in `Float64` and `Float32`.
+- **Velocity-variable metriplectic reduced MHD (`MetriplecticMHDVelocity` and `leray_project!`).**
+  Added `MetriplecticMHDVelocity` implementing `AbstractFieldModel` on
+  `SimpleSplines.DeRhamComplex(V0_dir; form = :div)` with state
+  $(n, S, w_R, w_Z, \lambda)$ ($v = R w \in \mathcal{X}_\omega$), enforcing
+  $\nabla \cdot w = 0$ and impermeable walls strongly via the discrete divergence `dr.C`
+  with exact zero virtual work of $-R^{-2}\nabla\lambda$ and a scalar constant-mode gauge
+  multiplier on $\lambda \in V^2$ (`has_gauge(model) === true`) keeping both direct
+  (`UMFPACKFactorization`, `LUFactorization`) and iterative (`GMRES`) solvers nonsingular.
+  Added `leray_project!(w_out, model, n, w_in)` computing the $L^2_n$-orthogonal Leray
+  projection $P_n : V^1_{\mathrm{div}} \to \mathrm{ran}(\operatorname{curl})$ via the
+  congruent operator $\mathbb{G}^\top \mathbb{M}_{n R^3} \mathbb{G} = \mathbb{S}_m$.
+  Supports ideal dynamics and composable `NewtonianViscosity(eta, zeta_b)` (requiring
+  $p \ge 2$ on both axes, with full axisymmetric cylindrical strain-rate tensor including
+  hoop strain $E_{\varphi\varphi} = w_R$ and exact discrete adjoint $-\tau_{\varphi\varphi}/R$)
+  and `OnsagerDiffusion(D, kappa; coupling = :type_a | :type_b)` (with exact Type A
+  velocity–momentum coupling), conserving discrete energy $H_h$ and mass $M_h$ with
+  $\Delta S_h \ge 0$ under `DiscreteGradient()` with `wall_bc = :isolated`, preserving
+  $\mathcal{T}(n, S, w, \lambda) = (n, S, -w, \lambda)$ parity, reproducing
+  `MetriplecticMHDPotential` on constrained initial states $w_0 = \operatorname{curl}(\Phi_0)$,
+  providing exact analytic `jvp!`/`dg_jvp!` in `Float64` and `Float32`, propagating
+  non-positive $n$ or $T$ without clamping, and allocating zero bytes on hot paths.
 - **Local physical metriplectic dissipation brackets and viscous Schur preconditioning
   (`JorekViscosity`, `NewtonianViscosity`, `OnsagerDiffusion`, and `MetriplecticMHDPreconditioner`).**
   Added `JorekViscosity(eta; order = 1)` implementing the metriplectic completion of JOREK

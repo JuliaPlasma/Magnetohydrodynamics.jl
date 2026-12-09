@@ -1101,14 +1101,18 @@ function _dual_mh_eval!(
         end
     end
 
+    e_su = exponent(scale_u)
+    inv_gm1_msu = inv_gm1 / ldexp(scale_u, -e_su)
     @inbounds for i in 1:n
         mui = mu_buf[i]
         mi = m_cur[i]
         Ti = T_cur[i]
         mp_i = ldexp(m_prev[i], -k_m)
         Tp_i = ldexp(T_prev[i], -k_T)
-        ui_su = (mi * (Ti / scale_u)) * inv_gm1
-        up_su = (mp_i * (Tp_i / scale_u)) * inv_gm1
+        k1_u = (e_su + exponent(mi) - exponent(Ti)) ÷ 2
+        ui_su = (ldexp(mi, -k1_u) * ldexp(Ti, -(e_su - k1_u))) * inv_gm1_msu
+        k1_up = (e_su + exponent(mp_i) - exponent(Tp_i)) ÷ 2
+        up_su = (ldexp(mp_i, -k1_up) * ldexp(Tp_i, -(e_su - k1_up))) * inv_gm1_msu
         Fm = (mui * (mi - mp_i)) / scale_m - div_Jm[i]
         Fu = mui * (ui_su - up_su) - div_Jq[i]
         (isfinite(Fm) && isfinite(Fu)) || return convert(T, NaN), zero(T), zero(T)

@@ -1830,6 +1830,11 @@ end
         L4 = _mt4_chain_laplacian(T, 4)
         m4 = ones(T, 4)
         ws_lm4 = LogMeanHeatWorkspace(4, T)
+        Tv_hit = T === Float64 ?
+                 T[floatmax(Float64), floatmax(Float64) / 2, floatmax(Float64) / 4,
+            ldexp(1.0, -1017)] :
+                 T[floatmax(Float32), floatmax(Float32) / 2, floatmax(Float32) / 4,
+            ldexp(1.0f0, -103)]
         T_lm_cases = (
             (5 * floatmin(T)) .* T[1, 2, 1, 1],
             floatmin(T) .* T[1, 2, 1, 1],
@@ -1838,6 +1843,7 @@ end
             T[nextfloat(zero(T)), floatmax(T) / convert(T, 4),
                 floatmax(T) / convert(T, 4), one(T)],
             (floatmax(T) / convert(T, 4)) .* T[1, 2, 1, 1],
+            Tv_hit,
             T === Float64 ? T[1e-100, 1e200, 1e200, 1.0] : T[1.0f-5, 1.0f20, 1.0f20, 1.0f0]
         )
         for T_case in T_lm_cases
@@ -2029,6 +2035,87 @@ end
             D = zero(T), kappa = one(T), workspace = ws_dm4)
         @test r_su.converged && all(isfinite, mo_su) && all(isfinite, To_su)
         @test all(mo_su .> zero(T)) && all(To_su .> zero(T))
+
+        # Isolated-component graph: +1 ULP floatmax T round-trip guard and exponent-balanced
+        # ui_su/up_su scaling across extreme Ti << scale_u (scale_u >> 1) and scale_u < 1
+        L_iso = zeros(T, 4, 4)
+        for i in 2:3
+            L_iso[i, i] += one(T)
+            L_iso[i + 1, i + 1] += one(T)
+            L_iso[i, i + 1] -= one(T)
+            L_iso[i + 1, i] -= one(T)
+        end
+        let
+            mo_hit = similar(m4)
+            To_hit = similar(Tv_hit)
+            r_hit = dual_mass_heat_step!(
+                mo_hit, To_hit, m4, Tv_hit, L_iso, one(T);
+                D = zero(T), kappa = one(T), workspace = ws_dm4)
+            @test r_hit.converged && r_hit.status == GeometricSolvers.SUCCESS
+            @test all(isfinite, mo_hit) && all(isfinite, To_hit)
+            @test all(mo_hit .> zero(T)) && all(To_hit .> zero(T))
+            kT_hit = exponent(maximum(Tv_hit))
+            U0_hit = sum(m4 .* ldexp.(Tv_hit, -kT_hit))
+            U1_hit = sum(mo_hit .* ldexp.(To_hit, -kT_hit))
+            tol_hit = T === Float64 ? 1e-11 : convert(T, 1e-3)
+            @test abs(sum(mo_hit) - sum(m4)) / sum(m4) < tol_hit
+            @test abs(U1_hit - U0_hit) / U0_hit < tol_hit
+        end
+        let
+            m_iso = T === Float64 ?
+                    T[
+                ldexp(1.0, 550), ldexp(1.0, 550), ldexp(1.0, -150), ldexp(1.0, -150)] :
+                    T[ldexp(1.0f0, 70), ldexp(1.0f0, 70), ldexp(1.0f0, -20),
+                ldexp(1.0f0, -20)]
+            T_iso = T === Float64 ?
+                    T[ldexp(1.0, -550), ldexp(1.0, 350), ldexp(1.0, 300), ldexp(1.0, 250)] :
+                    T[ldexp(1.0f0, -70), ldexp(1.0f0, 40), ldexp(1.0f0, 35),
+                ldexp(1.0f0, 30)]
+            iso_params = T === Float64 ?
+                         ((ldexp(1.0, 560), 0.0), (ldexp(1.0, 550), 1.0e-200)) :
+                         ((ldexp(1.0f0, 70), 0.0f0), (ldexp(1.0f0, 75), 0.0f0))
+            km_iso = exponent(maximum(m_iso))
+            kT_iso = exponent(maximum(T_iso))
+            M0_iso = sum(ldexp.(m_iso, -km_iso))
+            U0_iso = sum(ldexp.(m_iso, -km_iso) .* ldexp.(T_iso, -kT_iso))
+            tol_iso = T === Float64 ? 1e-11 : convert(T, 1e-3)
+            for (kap_iso, D_iso) in iso_params
+                mo_iso = similar(m_iso)
+                To_iso = similar(T_iso)
+                r_iso = dual_mass_heat_step!(
+                    mo_iso, To_iso, m_iso, T_iso, L_iso, one(T);
+                    D = D_iso, kappa = kap_iso, workspace = ws_dm4)
+                @test r_iso.converged && r_iso.status == GeometricSolvers.SUCCESS
+                @test all(isfinite, mo_iso) && all(isfinite, To_iso)
+                @test all(mo_iso .> zero(T)) && all(To_iso .> zero(T))
+                M1_iso = sum(ldexp.(mo_iso, -km_iso))
+                U1_iso = sum(ldexp.(mo_iso, -km_iso) .* ldexp.(To_iso, -kT_iso))
+                @test abs(M1_iso - M0_iso) / M0_iso < tol_iso
+                @test abs(U1_iso - U0_iso) / U0_iso < tol_iso
+            end
+        end
+        let
+            m_lt1 = T === Float64 ?
+                    T[ldexp(1.0, 900), ldexp(1.0, -900), ldexp(1.0, -900),
+                ldexp(1.0, -900)] :
+                    T[ldexp(1.0f0, 110), ldexp(1.0f0, -110), ldexp(1.0f0, -110),
+                ldexp(1.0f0, -110)]
+            T_lt1 = T === Float64 ?
+                    T[ldexp(1.0, -500), ldexp(1.0, 100), ldexp(1.0, 101), ldexp(1.0, 102)] :
+                    T[ldexp(1.0f0, -60), ldexp(1.0f0, 10), ldexp(1.0f0, 11),
+                ldexp(1.0f0, 12)]
+            mu_lt1 = T === Float64 ? T[ldexp(1.0, -800), 1.0, 1.0, 1.0] :
+                     T[ldexp(1.0f0, -95), 1.0f0, 1.0f0, 1.0f0]
+            kap_lt1 = T === Float64 ? ldexp(1.0, -600) : ldexp(1.0f0, -70)
+            mo_lt1 = similar(m_lt1)
+            To_lt1 = similar(T_lt1)
+            r_lt1 = dual_mass_heat_step!(
+                mo_lt1, To_lt1, m_lt1, T_lt1, L_iso, one(T);
+                D = zero(T), kappa = kap_lt1, mu = mu_lt1, workspace = ws_dm4)
+            @test r_lt1.converged && r_lt1.status == GeometricSolvers.SUCCESS
+            @test all(isfinite, mo_lt1) && all(isfinite, To_lt1)
+            @test all(mo_lt1 .> zero(T)) && all(To_lt1 .> zero(T))
+        end
 
         # Physical Ti_phys/mi_phys overflow guard inside _dual_mh_eval!
         let

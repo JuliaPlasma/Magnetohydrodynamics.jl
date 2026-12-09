@@ -586,9 +586,60 @@
 - **kind:** missing test
 - **found:** 2026-12-08 (`JorekViscosity` `R^3` domain-guard clause)
 
-### K55 · High-order `JorekViscosity(1e-4; order = 2)` at `dt = 0.05` exceeds default `f_abstol` roundoff floor on `DiscreteGradient` and `MetriplecticStrangSplitting`
+### K55 · `MetriplecticMHDPotential` under `wall_bc = :dirichlet` with Type B `OnsagerDiffusion` solves `mdot` on unpinned boundary DOFs
 
-- **location:** `src/models/metriplectic_dissipation.jl:300-359, 460-469`
+- **location:** `src/models/metriplectic_dissipation.jl:1452`
+- **evidence:** Under `wall_bc = :dirichlet` with `OnsagerDiffusion(D > 0; coupling = :type_b)`
+  and `phi0 = 0.05` on `[9.5, 10.5] × [-0.5, 0.5]` (`blobs = ((10.0, 0.0, 0.18, 0.5, 5.0),)`,
+  4 `DiscreteGradient()` steps at `dt = 0.01`), `_add_onsager_residual_core!` computes
+  `SimpleSplines.mass_solve!(ds.mdot, model.M_free_mu, ds.r_m_buf, ds.work_free)` on unpinned
+  `Free()` DOFs even though boundary density DOFs are pinned (`mdot[bnd] = 0`). The resulting
+  boundary flux diverges from `MetriplecticMHDVelocity` Type B (`dK_p = +0.001389` vs
+  `dK_v = +0.005646` at `6×6`; `+0.002528` vs `+0.004521` at `12×12`).
+- **kind:** upstream
+- **found:** 2026-12-08 (`MetriplecticMHDVelocity` discrete isomorphism clause)
+
+### K56 · Consistent `L^2_V` projection `T_hat` can undershoot negative on coarse `4×3` `p = 2` grids with sharp default `blob_metriplectic_mhd`
+
+- **location:** `src/models/metriplectic_velocity_mhd.jl:1300`
+- **evidence:** On a coarse `4×3` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`),
+  `blob_metriplectic_mhd(m; phi0 = 0.02)` (default sharp width `w = 0.08`, `A_T = 20`) has
+  strictly positive pointwise density and temperature (`min_density = 0.10002`,
+  `min_temperature = 0.1095`), but its consistent `L^2_V` B-spline projection `T_hat` undershoots
+  negative (`minimum(Th_q) = -69.89`), propagating `NaN` in dissipative `residual!` and `jvp!`
+  because the decided non-clamping contract never clamps `T <= 0`.
+- **kind:** found late
+- **found:** 2026-12-08 (`MetriplecticMHDVelocity` non-clamping and consistent-projection clauses)
+
+### K57 · `OnsagerDiffusion` entropy production rate scales quartically (`~ w^4`), overflowing `Float64` (`w >= 1e100`) and `Float32` (`w >= 1e15`)
+
+- **location:** `src/models/metriplectic_velocity_mhd.jl:1925-1943`
+- **evidence:** Because `Hn ~ |w|^2`, `Xm ~ |w|^2`, and `Jm ~ |w|^2`, the Onsager entropy
+  production density `XmR * JmR + XmZ * JmZ` scales as `|w|^4`. On a `4×3` `p = 2` mesh with
+  `OnsagerDiffusion(0.02, 0.01; coupling = :type_a)`, `residual!` remains finite up to
+  `w = 1e75` in `Float64` (`maximum(abs, rS) = 7.72e304`), then overflows to `Inf - Inf = NaN`
+  at `w >= 1e100` (`Float64`) and `w >= 1e15` (`Float32`) where the mathematical result itself
+  exceeds `floatmax(T)`.
+- **kind:** found late
+- **found:** 2026-12-08 (`MetriplecticMHDVelocity` `OnsagerDiffusion` residual and JVP clause)
+
+### K58 · `leray_project!` loses precision or PCG convergence under extreme `Float64` density contrasts (`C >= 1.3e156`) on random inputs or interior DOFs
+
+- **location:** `src/models/metriplectic_velocity_mhd.jl:825-1147`
+- **evidence:** Outside the deterministic extreme-contrast unit tests
+  (`test/models/metriplectic_velocity_mhd.jl:445-463`), `leray_project!` at single-DOF contrast
+  `C = 1.3e156` in `Float64` reaches relative `L^2_n` idempotency error `47.1 * eps(Float64)` on
+  `6/100` random velocity draws with `n[1, 1] = 1.3e156` (`Float32` at `C = 1.3f20` passes
+  `100/100` with max `4.88 * eps(Float32)`). Placing `1.3e156` on an interior DOF
+  (`n[2, 2] = 1.3e156` in `Float64`) fails PCG convergence (`relative residual = 0.00434`), and
+  `n[1, 1] = floatmax(T) / 4` against unit background throws
+  `Leray elliptic operator is not symmetric positive definite` because `D^2` overflows.
+- **kind:** found late
+- **found:** 2026-12-09 (`leray_project!` idempotency and extreme density-contrast clause)
+
+### K59 · High-order `JorekViscosity(1e-4; order = 2)` at `dt = 0.05` exceeds default `f_abstol` roundoff floor on `DiscreteGradient` and `MetriplecticStrangSplitting`
+
+- **location:** `src/models/metriplectic_dissipation.jl` `function _add_jorek_residual!(`
 - **evidence:** On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) with
   `JorekViscosity(1e-4; order = 2)` and `blob_metriplectic_mhd(mod; phi0 = 0.05)` at `dt = 0.05`,
   the fourth-order hyperviscosity residual has initial norm `fnorm ≈ 2.45e5` (`O(h^-4 * R^6)`).
@@ -605,29 +656,34 @@
 - **kind:** found late
 - **found:** 2026-12-08 (`MetriplecticStrangSplitting` hyperviscosity clause)
 
-### K56 · `dual_mass_heat_step!` with strong `:fickian` Soret cross-coupling (`D = 1`) fails to converge on extreme temperature-contrast profiles without `D`-homotopy globalization
+### K60 · `dual_mass_heat_step!` with strong `:fickian` Soret cross-coupling (`D = 1`) fails to converge on extreme temperature-contrast profiles without `D`-homotopy globalization
 
-- **location:** `src/integrators/positivity_solvers.jl:1461-1503`
+- **location:** `src/integrators/positivity_solvers.jl` `function dual_mass_heat_step!(`
 - **evidence:** On the 4-cell chain Laplacian with `m_prev = ones(T, 4)`, `D = 1`, `kappa = 1`,
   `dt = 1`, and `cross_coupling = :fickian`, `dual_mass_heat_step!` returns `MAXITERS (200)` on
   `Float32[1.0f-35, 1.0f30, 1.0f30, 1.0f0]`, `Float64[1e-100, 1e200, 1e200, 1.0]`, and
   `Float32[nextfloat(0.0f0), floatmax(Float32)/4, floatmax(Float32)/4, 1.0f0]`, and
-  `LINESEARCH_FAILED (21)` on `Float64[nextfloat(0.0), floatmax(Float64)/4, floatmax(Float64)/4, 1.0]`,
-  whereas `D = 0` and small `D` (`1e-6` in `Float64`, `1.0f-5` in `Float32`) converge in both
-  precisions. 512-bit `BigFloat` continuation in `D` from `0` to `1` shows that finite
-  positive roots exist (`Float32` wide: `log10(m) = [0.05, -0.04, -0.04, 0.02]`,
-  `log10(T) = [29.50, -23.14, -20.28, 30.19]`, `dS = 3.36`; `Float64` wide:
-  `log10(m) = [0.01, -0.01, -0.01, 0.01]`, `log10(T) = [199.43, -58.53, -50.64, 200.23]`,
-  `dS = 0.80`; `Float32` `T_sub_fmax`: `log10(m) = [0.04, -0.04, -0.03, 0.02]`,
-  `log10(T) = [37.34, -28.65, -25.13, 38.14]`, `dS = 3.41`), with the hot interior cells
-  cooling by 50–258 decades under Soret transport; damped Newton from the `D = 0`
+  `LINESEARCH_FAILED (21)` on `Float64[nextfloat(0.0), floatmax(Float64)/4, floatmax(Float64)/4, 1.0]`.
+  For `Float64[1e-100, 1e200, 1e200, 1.0]` and the two `Float32` profiles, `D = 0` and small `D`
+  (`1e-6` in `Float64`, `1.0f-5` in `Float32`) converge; for
+  `Float64[nextfloat(0.0), floatmax(Float64)/4, floatmax(Float64)/4, 1.0]`, `D = 0` (`SUCCESS (5)`)
+  and `D <= 1e-8` (`SUCCESS (6)` at `D = 1e-8`) converge whereas `D = 1e-6` returns
+  `LINESEARCH_FAILED (60)` (`LINESEARCH_FAILED (14)` at `D = 1e-7`). 512-bit `BigFloat`
+  continuation in `D` from `0` to `1` shows that finite positive roots exist (`Float32` wide:
+  `log10(m) = [0.05, -0.04, -0.04, 0.02]`, `log10(T) = [29.50, -23.14, -20.28, 30.19]`,
+  `dS = 3.36`; `Float64` wide: `log10(m) = [0.01, -0.01, -0.01, 0.01]`,
+  `log10(T) = [199.43, -58.53, -50.64, 200.23]`, `dS = 0.80`; `Float32` `T_sub_fmax`:
+  `log10(m) = [0.04, -0.04, -0.03, 0.02]`, `log10(T) = [37.34, -28.65, -25.13, 38.14]`,
+  `dS = 3.41`; `Float64` `T_sub_fmax`: `log10(m) = [0.01, -0.01, -0.01, 0.00]`,
+  `log10(T) = [306.57, -176.75, -156.21, 307.93]`, `dS = 5.34`), with the hot interior cells
+  cooling by 50–485 decades under Soret transport; damped Newton from the `D = 0`
   backward-Euler heat predictor lacks `D`-homotopy globalization to reach that basin.
 - **kind:** found late
 - **found:** 2026-12-09 (`dual_mass_heat_step!` wide-range Soret cross-coupling clause)
 
-### K57 · `dual_mass_heat_step!` fails with `LINESEARCH_FAILED` in the ultra-stiff `:fickian` regime `alpha_D >> alpha_kappa >> 1`
+### K61 · `dual_mass_heat_step!` fails with `LINESEARCH_FAILED` in the ultra-stiff `:fickian` regime `alpha_D >> alpha_kappa >> 1`
 
-- **location:** `src/integrators/positivity_solvers.jl:1436-1448, 1535-1542`
+- **location:** `src/integrators/positivity_solvers.jl` `function dual_mass_heat_step!(`
 - **evidence:** On the 4-cell chain Laplacian with `m_prev = T[1, 2, 1.5, 0.8]`,
   `T_prev = T[1, 4, 2, 1.5]`, `mu = R = fill(convert(T, 3.7e-8), 4)`, `D = 0.4`, `kappa = 0.2`,
   and `dt = 0.3`, dimensionless transport scales satisfy `alpha_D ~ 1e22 >> alpha_kappa ~ 1e7 >> 1`.
@@ -638,9 +694,9 @@
 - **kind:** found late
 - **found:** 2026-12-09 (`dual_mass_heat_step!` non-power-of-two `mu`/`R` scaling clause)
 
-### K58 · `logmean_heat_step!` returns `SINGULAR` in ultra-stiff regimes because it lacks conservation-row replacement
+### K62 · `logmean_heat_step!` returns `SINGULAR` in ultra-stiff regimes because it lacks conservation-row replacement
 
-- **location:** `src/integrators/positivity_solvers.jl:515-535`
+- **location:** `src/integrators/positivity_solvers.jl` `function logmean_heat_step!(`
 - **evidence:** On the 4-cell chain Laplacian with `T_prev = T[1, 4, 2, 1.5]` and
   `m = ones(T, 4)`, `logmean_heat_step!` returns `SINGULAR` at iteration 1 in both `Float64`
   and `Float32` when `dt = 1e20` (`Float64`) / `1.0f8` (`Float32`), when `L` is scaled by
@@ -650,3 +706,41 @@
   pivot because `logmean_heat_step!` does not apply a `replace_last` energy-conservation row.
 - **kind:** found late
 - **found:** 2026-12-09 (`logmean_heat_step!` ultra-stiff limit clause)
+
+### K63 · `dual_mass_heat_step!` returns `NONFINITE` at iteration 0 when `T_prev` spans the full `[nextfloat(zero(T)), floatmax(T)]` exponent range simultaneously
+
+- **location:** `src/integrators/positivity_solvers.jl` `function _pos_scale_exp(`
+- **evidence:** On the 4-cell chain Laplacian with `m_prev = ones(T, 4)`,
+  `T_prev = T[nextfloat(zero(T)), floatmax(T), floatmax(T), one(T)]`, `D = zero(T)`,
+  `kappa = one(T)`, and `dt = one(T)`, `_pos_scale_exp` is pinned at `k_T = 0` so
+  `nextfloat(zero(T))` does not underflow, leaving `Ti_h = floatmax(T)` unscaled; `dual_mass_heat_step!`
+  returns `NONFINITE` at iteration 0 in both `Float64` and `Float32` without mutating the
+  caller's state.
+- **kind:** found late
+- **found:** 2026-12-09 (`dual_mass_heat_step!` full-range temperature scaling clause)
+
+### K64 · `dual_mass_heat_step!` returns `SINGULAR` at iteration 1 on disconnected multi-component graphs whose cold component falls below `nextfloat(zero(T)) * scale_u`
+
+- **location:** `src/integrators/positivity_solvers.jl` `function _dual_mh_eval!(`
+- **evidence:** On a disconnected 2-component 4-cell graph `L = [1 -1 0 0; -1 1 0 0; 0 0 1 -1; 0 0 -1 1]`
+  with `m_prev = ones(T, 4)`, `D = zero(T)`, `kappa = one(T)`, `dt = one(T)`, and
+  `T_prev = Float64[ldexp(1.0, -600), ldexp(1.0, -599), ldexp(1.0, 600), ldexp(1.0, 601)]`
+  (`Float32[ldexp(1.0f0, -80), ldexp(1.0f0, -79), ldexp(1.0f0, 80), ldexp(1.0f0, 81)]`), the
+  global energy scale `scale_u` is set by the hot component, so every energy-row entry of the
+  cold component (`u_i / scale_u < nextfloat(zero(T))`) underflows to `0` and LU returns
+  `SINGULAR` at iteration 1 in both `Float64` and `Float32`.
+- **kind:** found late
+- **found:** 2026-12-09 (`dual_mass_heat_step!` multi-component scaling clause)
+
+### K65 · `_viscous_solve_heating!` returns `NONFINITE` on negative B-spline `m_prev` with quadrature `m_q` spanning subnormals to `~1e304`
+
+- **location:** `src/integrators/metriplectic_splitting.jl` `function _viscous_solve_heating!(`
+- **evidence:** On a `6×6` `p = 2` `MetriplecticMHDPotential` with `JorekViscosity(0.08)`,
+  setting `m_prev .= 1e-322`, `m_prev[1, 1] = -1e-323`, and `m_prev[end, end] = 1e305` produces
+  strictly positive quadrature density `m_q` spanning `3.0e-323 .. 6.20e304` (`Float64`). Because
+  `k_m = _pos_scale_exp(exponent(m_min), exponent(m_max), Float64)` is clamped near `0` to avoid
+  overflowing `m_max`, `ms = ldexp(m_q[idx], -k_m)` remains subnormal and `gm1 / ms` overflows
+  to `Inf`, so `_viscous_solve_heating!` and `viscous_substep!` return `NONFINITE` at iteration 0
+  without mutating the caller's state.
+- **kind:** found late
+- **found:** 2026-12-09 (`viscous_substep!` negative B-spline control-coefficient clause)
