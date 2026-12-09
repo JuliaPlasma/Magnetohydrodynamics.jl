@@ -601,7 +601,7 @@
 
 ### K56 · Consistent `L^2_V` projection `T_hat` can undershoot negative on coarse `4×3` `p = 2` grids with sharp default `blob_metriplectic_mhd`
 
-- **location:** `src/models/metriplectic_velocity_mhd.jl:1277`
+- **location:** `src/models/metriplectic_velocity_mhd.jl:1300`
 - **evidence:** On a coarse `4×3` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`),
   `blob_metriplectic_mhd(m; phi0 = 0.02)` (default sharp width `w = 0.08`, `A_T = 20`) has
   strictly positive pointwise density and temperature (`min_density = 0.10002`,
@@ -622,3 +622,17 @@
   exceeds `floatmax(T)`.
 - **kind:** found late
 - **found:** 2026-12-08 (`MetriplecticMHDVelocity` `OnsagerDiffusion` residual and JVP clause)
+
+### K58 · `leray_project!` loses precision or PCG convergence under extreme `Float64` density contrasts (`C >= 1.3e156`) on random inputs or interior DOFs
+
+- **location:** `src/models/metriplectic_velocity_mhd.jl:825-1147`
+- **evidence:** Outside the deterministic extreme-contrast unit tests
+  (`test/models/metriplectic_velocity_mhd.jl:445-463`), `leray_project!` at single-DOF contrast
+  `C = 1.3e156` in `Float64` reaches relative `L^2_n` idempotency error `47.1 * eps(Float64)` on
+  `6/100` random velocity draws with `n[1, 1] = 1.3e156` (`Float32` at `C = 1.3f20` passes
+  `100/100` with max `4.88 * eps(Float32)`). Placing `1.3e156` on an interior DOF
+  (`n[2, 2] = 1.3e156` in `Float64`) fails PCG convergence (`relative residual = 0.00434`), and
+  `n[1, 1] = floatmax(T) / 4` against unit background throws
+  `Leray elliptic operator is not symmetric positive definite` because `D^2` overflows.
+- **kind:** found late
+- **found:** 2026-12-09 (`leray_project!` idempotency and extreme density-contrast clause)
