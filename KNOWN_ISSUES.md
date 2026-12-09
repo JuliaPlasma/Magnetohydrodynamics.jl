@@ -585,3 +585,40 @@
   naming the other floating-point precision still passes the assertion.
 - **kind:** missing test
 - **found:** 2026-12-08 (`JorekViscosity` `R^3` domain-guard clause)
+
+### K55 · `_verify_jvp` finite-difference `fd_scale` overflows to `Inf` on near-`floatmin` `Float64` states
+
+- **location:** `src/models/metriplectic_clebsch_mhd.jl:4829-4836` (shared with `src/models/metriplectic_mhd.jl:2338-2345`)
+- **evidence:** On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) at
+  `n_bg = floatmin(Float64) * 1.7e3`, `T_bg = 1.0`, `phi0 = 1.3e-3` (`blobs = ()`),
+  the positive-density step clamp produces a subnormal step `h = 1.30076e-308` (`h / 2 = 6.50382e-309`),
+  so `(norm(r_plus) + norm(r_minus)) / (2 * h_half)` overflows `fd_scale` to `Inf` and
+  `_verify_jvp` returns `(false, 0.0)` on `MetriplecticMHDAugmentedClebsch` and `(false, NaN)`
+  on `MetriplecticMHDPotential` even though `_verify_invariants` passes (`energy = 7.70e-17`
+  and `1.25e-16`, respectively).
+- **kind:** found late
+- **found:** 2026-12-09 (`MetriplecticMHDAugmentedClebsch` and `MetriplecticMHDPotential` `verify_structure` extreme-scale clause)
+
+### K56 · `MetriplecticMHDPotential` `_verify_invariants` forms unscaled `ml2_scale`, `sl2_scale`, and `ms_scale` that overflow to `Inf` near `1e120`
+
+- **location:** `src/models/metriplectic_mhd.jl:2496-2515`
+- **evidence:** On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) with
+  `MetriplecticMHDPotential` at `n_bg = 1.3e120`, `T_bg = 1.7e120`, `phi0 = 1.1e60` (`blobs = ()`),
+  `sl2_scale = 2 * norm(stilde) * norm(r_st)` overflows to `Inf`, causing `_verify_invariants`
+  and `verify_structure` to return `false` (`stilde_l2 = 1.91e-16`, `energy = 5.84e-16`).
+- **kind:** found late
+- **found:** 2026-12-09 (`MetriplecticMHDPotential` `_verify_invariants` extreme-scale clause)
+
+### K57 · `MetriplecticMHDPotential` `invariants` and `_verify_invariants` form unscaled `kinetic_energy` and `ke_quad` that lose precision or underflow/overflow at extreme `phi` scales
+
+- **location:** `src/models/metriplectic_mhd.jl:2094, 2394-2395`
+- **evidence:** On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) with
+  `MetriplecticMHDPotential`: at `(n_bg = 1.0, T_bg = 1e160, phi0 = 1e-160)` (`Float64`),
+  unscaled `dot(phi, w.tmp_d)` and `p_R.^2 + p_Z.^2` lose subnormal mantissa bits, giving
+  `ke = 2.47504e-317` and `_verify_invariants` `energy = 3.59e-6` (`1.51e-6` with two blobs)
+  with `passed === false`; at `(n_bg = 1e150, T_bg = 1.0, phi0 = 1e-165)` (`Float64`) and
+  `(n_bg = 1f15, T_bg = 1f0, phi0 = 1f-25)` (`Float32`), true kinetic energy is normal
+  (`2.47504e-177` and `2.47504f-32`) while unscaled `p_R.^2 + p_Z.^2` underflows `ke_quad` to
+  `0`, causing `_verify_invariants` to fail with `energy = 1.0`.
+- **kind:** found late
+- **found:** 2026-12-09 (`MetriplecticMHDPotential` `invariants` and `_verify_invariants` extreme-scale clause)

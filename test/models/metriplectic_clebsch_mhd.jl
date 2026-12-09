@@ -658,13 +658,22 @@ end
         aug_ob = MetriplecticMHDAugmentedClebsch(
             mR, mZ, 3;
             dissipation = OnsagerDiffusion(
-                convert(T, 0.02), convert(T, 0.01); coupling = :type_b))
+                convert(T, 0.02), convert(T, 0.01);
+                coupling = :type_b, cross_coupling = :fickian))
+        aug_ob_diag = MetriplecticMHDAugmentedClebsch(
+            mR, mZ, 3;
+            dissipation = OnsagerDiffusion(
+                convert(T, 0.02), convert(T, 0.01);
+                coupling = :type_b, cross_coupling = :diagonal))
         u_ab = _mt6_make_nontrivial_state(aug_oa; deform = false)
         br_oa = Magnetohydrodynamics._clebsch_metric_bracket(
             aug_oa, u_ab, F_derivs, F_derivs)
         br_ob = Magnetohydrodynamics._clebsch_metric_bracket(
             aug_ob, u_ab, F_derivs, F_derivs)
+        br_ob_diag = Magnetohydrodynamics._clebsch_metric_bracket(
+            aug_ob_diag, u_ab, F_derivs, F_derivs)
         @test abs(br_ob - br_oa) > convert(T, 1e-4) * br_oa
+        @test abs(br_ob - br_ob_diag) > convert(T, 0.25) * br_ob_diag
 
         # Negative control: omitting -w_F . grad(lambda) leaves Htilde_stilde != T and breaks (F, Htilde) = 0
         @test norm(H_derivs.F_st .- T_q) > convert(T, 1e-3) * norm(T_q)
@@ -919,6 +928,14 @@ end
         @test !e_ok_c
         @test e_rel_c > rtol_T
 
+        # (c2) perturb :pi_b residual in isolation (kills omitting (:b, :pi_b) from pairs)
+        r_pib = copy(r_valid)
+        field_view(r_pib, lay, :pi_b) .+= convert(T, 0.5)
+        e_ok_pib, e_rel_pib = Magnetohydrodynamics._clebsch_rev_energy_rate(
+            aug_lo, u_ctl, r_pib, m_q, st_q, p_R, p_Z, zero(T), rtol_T)
+        @test !e_ok_pib
+        @test e_rel_pib > rtol_T
+
         # (d) garbage residual
         r_garbage = convert.(T, collect(1:state_length(aug_lo)) .* 0.123)
         e_ok_d, e_rel_d = Magnetohydrodynamics._clebsch_rev_energy_rate(
@@ -945,15 +962,29 @@ end
             -one(T), zero(T), zero(T), rtol_T)
         @test !sl_ok4 && sl_rel4 === one(T)
 
+        # Positive atol honored when s_scale == 0
+        sl_ok4b, sl_rel4b = Magnetohydrodynamics._clebsch_check_second_law(
+            -convert(T, 1e-8), zero(T), convert(T, 1e-4), zero(T))
+        @test sl_ok4b && sl_rel4b === convert(T, 1e-8)
+        sl_ok4c, sl_rel4c = Magnetohydrodynamics._clebsch_check_second_law(
+            -convert(T, 1e-3), zero(T), convert(T, 1e-4), zero(T))
+        @test !sl_ok4c && sl_rel4c === convert(T, 1e-3)
+
         sl_ok5, sl_rel5 = Magnetohydrodynamics._clebsch_check_second_law(
             convert(T, NaN), one(T), zero(T), rtol_T)
         @test !sl_ok5 && isnan(sl_rel5) && typeof(sl_rel5) === T
 
-        # Branch coverage: rest state and zero-residual early exit
+        # Branch coverage: rest state, single-pair-zero, and zero-residual early exit
         u_rest = blob_metriplectic_mhd(aug_lo; blobs = ())
         vs_rest = verify_structure(aug_lo, u_rest)
         @test vs_rest.passed
         @test vs_rest.invariant_errors.energy == zero(T)
+
+        u_zero_phi = blob_metriplectic_mhd(
+            aug_lo; blobs = _mt6_asymmetric_blobs(T), phi0 = zero(T))
+        vs_zp = verify_structure(aug_lo, u_zero_phi)
+        @test vs_zp.passed
+        @test vs_zp.invariant_errors.energy == zero(T)
 
         m_q_r = fs_f.X0T * field_view(u_rest, lay, :m) * fs_f.Y0
         st_q_r = fs_f.X0T * field_view(u_rest, lay, :stilde) * fs_f.Y0
@@ -1003,21 +1034,29 @@ end
             @test vs_fm.invariant_errors.energy <= rtol_T
         end
 
-        # Near-floatmax / overflow boundary probes (including unscaled dot-product overflow)
+        # Near-floatmax / overflow boundary probes (including unscaled dot-product and Casimir overflow)
         if T === Float64
-            mR_2, mZ_2 = _mt6_mesh(T, 2, 2)
-            aug_hi_vs = MetriplecticMHDAugmentedClebsch(
-                mR_2, mZ_2, 2; n_bg = 1.3e120, T_bg = 1.7e120)
-            u_hi_vs = blob_metriplectic_mhd(aug_hi_vs; blobs = (), phi0 = 1.1e60)
-            vs_hi = verify_structure(aug_hi_vs, u_hi_vs)
-            @test vs_hi.passed
-            @test vs_hi.invariant_errors.energy <= rtol_T
+            aug_hi_4 = MetriplecticMHDAugmentedClebsch(
+                mR_lo, mZ_lo, 2; n_bg = 1.3e120, T_bg = 1.7e120)
+            u_hi_4 = blob_metriplectic_mhd(aug_hi_4; blobs = (), phi0 = 1.1e60)
+            vs_hi_4 = verify_structure(aug_hi_4, u_hi_4)
+            @test vs_hi_4.passed
+            @test vs_hi_4.invariant_errors.energy <= rtol_T
+            @test vs_hi_4.invariant_errors.stilde_l2 <= rtol_T
 
             hi_cases = (
                 (1.3e120, 1.7e120, 1.1e60),
                 (1.3e124, 1.7e124, 1.1e61)
             )
         else
+            aug_hi_4 = MetriplecticMHDAugmentedClebsch(
+                mR_lo, mZ_lo, 2; n_bg = 1.3f13, T_bg = 1.7f13)
+            u_hi_4 = blob_metriplectic_mhd(aug_hi_4; blobs = (), phi0 = 1.1f6)
+            vs_hi_4 = verify_structure(aug_hi_4, u_hi_4)
+            @test vs_hi_4.passed
+            @test vs_hi_4.invariant_errors.energy <= rtol_T
+            @test vs_hi_4.invariant_errors.stilde_l2 <= rtol_T
+
             hi_cases = (
                 (1.3f13, 1.7f13, 1.1f6),
                 (1.3f15, 1.7f15, 1.1f6)
@@ -1027,6 +1066,13 @@ end
             aug_hi = MetriplecticMHDAugmentedClebsch(
                 mR_lo, mZ_lo, 2; n_bg = nb_hi, T_bg = tb_hi)
             u_hi = blob_metriplectic_mhd(aug_hi; blobs = (), phi0 = p0_hi)
+            inv_ok_hi, inv_errs_hi = Magnetohydrodynamics._verify_invariants(
+                aug_hi, u_hi, zero(T), rtol_T)
+            @test inv_ok_hi
+            @test inv_errs_hi.energy <= rtol_T
+            @test inv_errs_hi.m_l2 <= rtol_T
+            @test inv_errs_hi.stilde_l2 <= rtol_T
+            @test inv_errs_hi.m_stilde_cross <= rtol_T
             lay_hi = layout(aug_hi)
             fs_f_hi = field_space(aug_hi).dynamical.m
             fs_d_hi = field_space(aug_hi).algebraic.phi
@@ -1042,6 +1088,151 @@ end
             @test e_ok_hi
             @test e_rel_hi <= rtol_T
         end
+
+        # Opposite-scale mismatches (valid verify_structure + corrupted r_alpha detection)
+        d10_valid_cases = T === Float64 ?
+                          Any[
+            (MetriplecticMHDAugmentedClebsch, 1.0, 1e160, 1e-160, :phi0),
+            (MetriplecticMHDClebsch, 1.0, 1e160, 1e-160, :alpha0),
+            (MetriplecticMHDAugmentedClebsch, 1.0, 1e-160, 1e80, :phi0),
+            (MetriplecticMHDAugmentedClebsch, 1e-160, 1.0, 1e40, :phi0)
+        ] :
+                          Any[
+            (MetriplecticMHDAugmentedClebsch, 1.0f0, 1.0f15, 1.0f-30, :phi0),
+            (MetriplecticMHDAugmentedClebsch, 1.0f0, 1.0f20, 1.0f-25, :phi0),
+            (MetriplecticMHDAugmentedClebsch, 1.0f0, 1.0f30, 1.0f-15, :phi0),
+            (MetriplecticMHDAugmentedClebsch, 1.0f0, 1.0f-20, 1.0f12, :phi0)
+        ]
+        for (cls_d10, nb_d, tb_d, sv_d, kw_d) in d10_valid_cases
+            mod_d = cls_d10(mR_lo, mZ_lo, 2; n_bg = nb_d, T_bg = tb_d)
+            blobs_d = (
+                (convert(T, 9.90), convert(T, 0.06), convert(T, 0.18),
+                    convert(T, 0.7) * nb_d, convert(T, 0.8) * tb_d),
+                (convert(T, 10.12), convert(T, -0.08), convert(T, 0.20),
+                    convert(T, 0.4) * nb_d, convert(T, 0.5) * tb_d)
+            )
+            u_d = kw_d === :phi0 ?
+                  blob_metriplectic_mhd(mod_d; blobs = blobs_d, phi0 = sv_d) :
+                  blob_metriplectic_mhd(mod_d; blobs = blobs_d, alpha0 = sv_d)
+            vs_d = verify_structure(mod_d, u_d)
+            @test vs_d.passed
+            @test vs_d.invariant_errors.energy <= rtol_T
+            @test typeof(vs_d.invariant_errors.energy) === T
+        end
+
+        d10_corrupt_cases = T === Float64 ?
+                            Any[
+            (MetriplecticMHDAugmentedClebsch, 1.0, 1e200, 1e-150, :phi0)
+        ] :
+                            Any[
+            (MetriplecticMHDAugmentedClebsch, 1.0f0, 1.0f30, 1.0f-30, :phi0),
+            (MetriplecticMHDClebsch, 1.0f0, 1.0f20, 1.0f-25, :alpha0)
+        ]
+        for (cls_d10, nb_d, tb_d, sv_d, kw_d) in d10_corrupt_cases
+            mod_d = cls_d10(mR_lo, mZ_lo, 2; n_bg = nb_d, T_bg = tb_d)
+            blobs_d = (
+                (convert(T, 9.90), convert(T, 0.06), convert(T, 0.18),
+                    convert(T, 0.7) * nb_d, convert(T, 0.8) * tb_d),
+                (convert(T, 10.12), convert(T, -0.08), convert(T, 0.20),
+                    convert(T, 0.4) * nb_d, convert(T, 0.5) * tb_d)
+            )
+            u_d = kw_d === :phi0 ?
+                  blob_metriplectic_mhd(mod_d; blobs = blobs_d, phi0 = sv_d) :
+                  blob_metriplectic_mhd(mod_d; blobs = blobs_d, alpha0 = sv_d)
+            lay_d = layout(mod_d)
+            fs_fd = field_space(mod_d).dynamical.m
+            fs_dd = field_space(mod_d).algebraic.phi
+            mq_d = fs_fd.X0T * field_view(u_d, lay_d, :m) * fs_fd.Y0
+            stq_d = fs_fd.X0T * field_view(u_d, lay_d, :stilde) * fs_fd.Y0
+            pR_d = fs_dd.X1T * field_view(u_d, lay_d, :phi) * fs_dd.Y0
+            pZ_d = fs_dd.X0T * field_view(u_d, lay_d, :phi) * fs_dd.Y1
+            r_d = Vector{T}(undef, state_length(mod_d))
+            residual!(r_d, mod_d, u_d)
+            r_d_bad = copy(r_d)
+            field_view(r_d_bad, lay_d, :alpha) .+= mod_d.work.load_hm
+            ok_dv, rel_dv = Magnetohydrodynamics._clebsch_rev_energy_rate(
+                mod_d, u_d, r_d, mq_d, stq_d, pR_d, pZ_d, zero(T), rtol_T)
+            ok_db, rel_db = Magnetohydrodynamics._clebsch_rev_energy_rate(
+                mod_d, u_d, r_d_bad, mq_d, stq_d, pR_d, pZ_d, zero(T), rtol_T)
+            @test ok_dv && rel_dv <= rtol_T
+            @test !ok_db && rel_db > rtol_T
+        end
+
+        # Subnormal m_dot and direct subnormal pair scaling (kills dropping -exponent(floatmax(T)) floor)
+        sub_cases = T === Float64 ?
+                    ((1e-160, 1.0, 1e-151),) :
+                    ((1.0f-20, 1.0f0, 1.0f-20), (1.0f-20, 1.0f0, 1.0f-22))
+        for (nb_sub, tb_sub, p0_sub) in sub_cases
+            aug_sub = MetriplecticMHDAugmentedClebsch(
+                mR_lo, mZ_lo, 2; n_bg = nb_sub, T_bg = tb_sub)
+            u_sub = blob_metriplectic_mhd(aug_sub; blobs = (), phi0 = p0_sub)
+            lay_s = layout(aug_sub)
+            fs_fs = field_space(aug_sub).dynamical.m
+            fs_ds = field_space(aug_sub).algebraic.phi
+            r_sub = Vector{T}(undef, state_length(aug_sub))
+            residual!(r_sub, aug_sub, u_sub)
+            e_ok_sub, e_rel_sub = Magnetohydrodynamics._clebsch_rev_energy_rate(
+                aug_sub, u_sub, r_sub,
+                fs_fs.X0T * field_view(u_sub, lay_s, :m) * fs_fs.Y0,
+                fs_fs.X0T * field_view(u_sub, lay_s, :stilde) * fs_fs.Y0,
+                fs_ds.X1T * field_view(u_sub, lay_s, :phi) * fs_ds.Y0,
+                fs_ds.X0T * field_view(u_sub, lay_s, :phi) * fs_ds.Y1,
+                zero(T), rtol_T)
+            @test e_ok_sub && e_rel_sub <= rtol_T
+        end
+        if T === Float64
+            aug_deep = MetriplecticMHDAugmentedClebsch(
+                mR_lo, mZ_lo, 2; n_bg = 1e-160, T_bg = 1.0)
+            u_deep = blob_metriplectic_mhd(aug_deep; blobs = (), phi0 = 1e-155)
+            lay_dp = layout(aug_deep)
+            fs_fdp = field_space(aug_deep).dynamical.m
+            fs_ddp = field_space(aug_deep).algebraic.phi
+            r_dp = Vector{T}(undef, state_length(aug_deep))
+            residual!(r_dp, aug_deep, u_deep)
+            _, e_rel_dp = Magnetohydrodynamics._clebsch_rev_energy_rate(
+                aug_deep, u_deep, r_dp,
+                fs_fdp.X0T * field_view(u_deep, lay_dp, :m) * fs_fdp.Y0,
+                fs_fdp.X0T * field_view(u_deep, lay_dp, :stilde) * fs_fdp.Y0,
+                fs_ddp.X1T * field_view(u_deep, lay_dp, :phi) * fs_ddp.Y0,
+                fs_ddp.X0T * field_view(u_deep, lay_dp, :phi) * fs_ddp.Y1,
+                zero(T), rtol_T)
+            @test isfinite(e_rel_dp) && e_rel_dp < 1e-9
+        end
+        sub_mat = fill(nextfloat(zero(T)), 2, 2)
+        one_mat = ones(T, 2, 2)
+        k_floor = -exponent(floatmax(T))
+        for (A_sub, B_sub, k_exp) in (
+            (sub_mat, sub_mat, 2 * k_floor),
+            (sub_mat, one_mat, k_floor),
+            (one_mat, sub_mat, k_floor)
+        )
+            act_s, dot_s, na_s, nb_s,
+            k_s = Magnetohydrodynamics._clebsch_pair_dot_and_norms(
+                A_sub, B_sub)
+            @test act_s && isfinite(dot_s) && dot_s > 0.0
+            @test isfinite(na_s) && na_s > 0.0 && isfinite(nb_s) && nb_s > 0.0
+            @test k_s == k_exp
+        end
+
+        # Absolute-tolerance scaling check with rtol == 0 (kills replacing ldexp(1.0, kmax) by 1.0)
+        nb_at, tb_at, p0_at = T === Float64 ? (1e8, 1e8, 1e4) : (1.0f4, 1.0f4, 1.0f2)
+        aug_at = MetriplecticMHDAugmentedClebsch(
+            mR_lo, mZ_lo, 2; n_bg = nb_at, T_bg = tb_at)
+        u_at = blob_metriplectic_mhd(aug_at; blobs = (), phi0 = p0_at)
+        lay_at = layout(aug_at)
+        fs_fat = field_space(aug_at).dynamical.m
+        fs_dat = field_space(aug_at).algebraic.phi
+        r_at = Vector{T}(undef, state_length(aug_at))
+        residual!(r_at, aug_at, u_at)
+        field_view(r_at, lay_at, :pi_a) .+= one(T)
+        e_ok_at, e_rel_at = Magnetohydrodynamics._clebsch_rev_energy_rate(
+            aug_at, u_at, r_at,
+            fs_fat.X0T * field_view(u_at, lay_at, :m) * fs_fat.Y0,
+            fs_fat.X0T * field_view(u_at, lay_at, :stilde) * fs_fat.Y0,
+            fs_dat.X1T * field_view(u_at, lay_at, :phi) * fs_dat.Y0,
+            fs_dat.X0T * field_view(u_at, lay_at, :phi) * fs_dat.Y1,
+            convert(T, 1e-4), zero(T))
+        @test !e_ok_at && isfinite(e_rel_at)
 
         # Minimal 1x1 p = 2 element mesh (AugClebsch and Clebsch)
         mR_1, mZ_1 = _mt6_mesh(T, 1, 1)
@@ -1081,6 +1272,104 @@ end
         @test e_ok_c1
         @test e_rel_c1 <= rtol_T
 
+        # Subnormal kinetic energy and normal-KE ke_quad overflow/underflow regimes
+        u_sub_phi = blob_metriplectic_mhd(aug_lo; blobs = (), phi0 = nextfloat(zero(T)))
+        inv_ok_sp, inv_errs_sp = Magnetohydrodynamics._verify_invariants(
+            aug_lo, u_sub_phi, zero(T), rtol_T)
+        @test inv_ok_sp
+        @test invariants(aug_lo, u_sub_phi).kinetic_energy === zero(T)
+        @test inv_errs_sp.energy == zero(T)
+
+        u_sub_direct = copy(u_sub_phi)
+        field_view(u_sub_direct, lay, :phi) .= nextfloat(zero(T))
+        @test invariants(aug_lo, u_sub_direct).kinetic_energy === zero(T)
+        pR_sd = fs_d.X1T * field_view(u_sub_direct, lay, :phi) * fs_d.Y0
+        pZ_sd = fs_d.X0T * field_view(u_sub_direct, lay, :phi) * fs_d.Y1
+        @test zero(T) < maximum(abs, pR_sd) < floatmin(T)
+        @test Magnetohydrodynamics._clebsch_ke_quad(
+            fs_f.X0T * field_view(u_sub_direct, lay, :m) * fs_f.Y0,
+            aug_lo.RW_u, pR_sd, pZ_sd) === zero(T)
+        @test Magnetohydrodynamics._clebsch_ke_quad(
+            ones(T, 2, 2), ones(T, 2, 2),
+            fill(nextfloat(zero(T)), 2, 2), zeros(T, 2, 2)) === zero(T)
+
+        if T === Float32
+            aug_s32 = MetriplecticMHDAugmentedClebsch(
+                mR_lo, mZ_lo, 2; n_bg = 1.0f0, T_bg = 1.0f0)
+            blobs_s32 = (
+                (9.90f0, 0.06f0, 0.18f0, 0.7f0, 0.8f0),
+                (10.12f0, -0.08f0, 0.20f0, 0.4f0, 0.5f0)
+            )
+            u_s32 = blob_metriplectic_mhd(aug_s32; blobs = blobs_s32, phi0 = 1.0f-23)
+            vs_s32 = verify_structure(aug_s32, u_s32)
+            @test vs_s32.passed
+            @test vs_s32.invariant_errors.energy <= rtol_T
+            @test invariants(aug_s32, u_s32).kinetic_energy > zero(T)
+
+            # Normal-KE ke_quad underflow (1f15, 1f0, 1f-25) and overflow (1f-20, 1f0, 1f20)
+            aug_nk1 = MetriplecticMHDAugmentedClebsch(
+                mR_lo, mZ_lo, 2; n_bg = 1.0f15, T_bg = 1.0f0)
+            u_nk1 = blob_metriplectic_mhd(aug_nk1; blobs = (), phi0 = 1.0f-25)
+            ok_nk1, errs_nk1 = Magnetohydrodynamics._verify_invariants(
+                aug_nk1, u_nk1, zero(T), rtol_T)
+            @test ok_nk1 && errs_nk1.energy <= rtol_T
+            @test invariants(aug_nk1, u_nk1).kinetic_energy > zero(T)
+
+            aug_nk2 = MetriplecticMHDAugmentedClebsch(
+                mR_lo, mZ_lo, 2; n_bg = 1.0f-20, T_bg = 1.0f0)
+            u_nk2 = blob_metriplectic_mhd(aug_nk2; blobs = (), phi0 = 1.0f20)
+            ke_nk2 = invariants(aug_nk2, u_nk2).kinetic_energy
+            lay_nk2 = layout(aug_nk2)
+            fs_fnk2 = field_space(aug_nk2).dynamical.m
+            fs_dnk2 = field_space(aug_nk2).algebraic.phi
+            ke_q_nk2 = Magnetohydrodynamics._clebsch_ke_quad(
+                fs_fnk2.X0T * field_view(u_nk2, lay_nk2, :m) * fs_fnk2.Y0,
+                aug_nk2.RW_u,
+                fs_dnk2.X1T * field_view(u_nk2, lay_nk2, :phi) * fs_dnk2.Y0,
+                fs_dnk2.X0T * field_view(u_nk2, lay_nk2, :phi) * fs_dnk2.Y1)
+            @test isfinite(ke_nk2) && ke_nk2 > zero(T)
+            @test isfinite(ke_q_nk2) && isapprox(ke_q_nk2, ke_nk2; rtol = rtol_T)
+        else
+            # Normal-KE ke_quad underflow (1e150, 1.0, 1e-165)
+            aug_nk64 = MetriplecticMHDAugmentedClebsch(
+                mR_lo, mZ_lo, 2; n_bg = 1e150, T_bg = 1.0)
+            u_nk64 = blob_metriplectic_mhd(aug_nk64; blobs = (), phi0 = 1e-165)
+            _, errs_nk64 = Magnetohydrodynamics._verify_invariants(
+                aug_nk64, u_nk64, zero(T), rtol_T)
+            ke_nk64 = invariants(aug_nk64, u_nk64).kinetic_energy
+            @test isfinite(ke_nk64) && ke_nk64 > zero(T)
+            @test errs_nk64.energy <= rtol_T
+        end
+
+        # NaN / Inf / -Inf propagation in invariants and _clebsch_ke_quad with m == 0 and phi == 0
+        for bad_val in (convert(T, NaN), convert(T, Inf), convert(T, -Inf))
+            u_m0 = zeros(T, state_length(aug_lo))
+            field_view(u_m0, lay, :phi)[1, 1] = bad_val
+            @test isnan(invariants(aug_lo, u_m0).kinetic_energy)
+            ok_m0, errs_m0 = Magnetohydrodynamics._verify_invariants(
+                aug_lo, u_m0, zero(T), rtol_T)
+            @test !ok_m0 && isnan(errs_m0.energy)
+
+            u_p0 = zeros(T, state_length(aug_lo))
+            field_view(u_p0, lay, :m)[1, 1] = bad_val
+            @test isnan(invariants(aug_lo, u_p0).kinetic_energy)
+            ok_p0, errs_p0 = Magnetohydrodynamics._verify_invariants(
+                aug_lo, u_p0, zero(T), rtol_T)
+            @test !ok_p0 && isnan(errs_p0.energy)
+
+            # Isolate each conjunct of all(isfinite, m_q) && all(isfinite, p_R) && all(isfinite, p_Z)
+            z_q = zeros(T, size(m_q)...)
+            mq_bad = zeros(T, size(m_q)...)
+            mq_bad[1, 1] = bad_val
+            @test isnan(Magnetohydrodynamics._clebsch_ke_quad(mq_bad, aug_lo.RW_u, z_q, z_q))
+            pR_bad = zeros(T, size(p_R)...)
+            pR_bad[1, 1] = bad_val
+            @test isnan(Magnetohydrodynamics._clebsch_ke_quad(z_q, aug_lo.RW_u, pR_bad, z_q))
+            pZ_bad = zeros(T, size(p_Z)...)
+            pZ_bad[1, 1] = bad_val
+            @test isnan(Magnetohydrodynamics._clebsch_ke_quad(z_q, aug_lo.RW_u, z_q, pZ_bad))
+        end
+
         # NaN / Inf refusal in verify_structure and non-finite propagation in _clebsch_rev_energy_rate
         for bad_val in (convert(T, NaN), convert(T, Inf))
             u_bad = copy(u_ctl)
@@ -1093,6 +1382,13 @@ end
             ok_nf, rel_nf = Magnetohydrodynamics._clebsch_rev_energy_rate(
                 aug_lo, u_ctl, r_bad, m_q, st_q, p_R, p_Z, zero(T), rtol_T)
             @test !ok_nf && isnan(rel_nf) && typeof(rel_nf) === T
+
+            # Isolated :pi_a-only non-finite entry (kills dropping all(isfinite, vp_dot_load))
+            r_bad_pia = copy(r_valid)
+            field_view(r_bad_pia, lay, :pi_a)[1, 1] = bad_val
+            ok_nf_pia, rel_nf_pia = Magnetohydrodynamics._clebsch_rev_energy_rate(
+                aug_lo, u_ctl, r_bad_pia, m_q, st_q, p_R, p_Z, zero(T), rtol_T)
+            @test !ok_nf_pia && isnan(rel_nf_pia) && typeof(rel_nf_pia) === T
         end
     end
 end
@@ -1675,6 +1971,7 @@ end
                     GeometricSolvers.apply_preconditioner!, z, pc, v_sub) == 0
                 step!(u_pc, cache_pc)
                 @test _mt6_alloc2(step!, u_pc, cache_pc) == 0
+                @test _mt6_alloc2(invariants, model, u) == 0
             end
         end
 

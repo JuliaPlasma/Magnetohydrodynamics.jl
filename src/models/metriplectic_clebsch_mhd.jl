@@ -4562,7 +4562,12 @@ function _clebsch_common_invariants(
     phi = field_view(u, lay, :phi)
 
     _mt_clebsch_apply_S_m!(w.tmp_d, model, m, phi, w; add = false)
-    kinetic_energy = convert(T, inv(convert(T, 2)) * LinearAlgebra.dot(phi, w.tmp_d))
+    if all(isfinite, phi) && all(isfinite, w.tmp_d)
+        act_ke, ke_dot_s, _, _, k_ke = _clebsch_pair_dot_and_norms(phi, w.tmp_d)
+        kinetic_energy = act_ke ? convert(T, ldexp(ke_dot_s, k_ke - 1)) : zero(T)
+    else
+        kinetic_energy = convert(T, inv(convert(T, 2)) * LinearAlgebra.dot(phi, w.tmp_d))
+    end
 
     LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, stilde)
     LinearAlgebra.mul!(w.st_q, w.tmp_qR_f, fs_f.Y0)
@@ -4844,6 +4849,54 @@ function _verify_jvp(
     return all_ok, convert(T, max_rel)
 end
 
+@inline function _clebsch_pair_dot_and_norms(
+        A::AbstractArray, B::AbstractArray
+)
+    T = float(promote_type(eltype(A), eltype(B)))
+    max_A = convert(T, maximum(abs, A))
+    max_B = convert(T, maximum(abs, B))
+    if iszero(max_A) || iszero(max_B)
+        return false, zero(Float64), zero(Float64), zero(Float64), 0
+    end
+    kA = max(exponent(max_A), -exponent(floatmax(T)))
+    kB = max(exponent(max_B), -exponent(floatmax(T)))
+    sA = ldexp(one(T), -kA)
+    sB = ldexp(one(T), -kB)
+    dot_s = zero(Float64)
+    sum_a2 = zero(Float64)
+    sum_b2 = zero(Float64)
+    @inbounds for idx in eachindex(A, B)
+        a = Float64(convert(T, A[idx]) * sA)
+        b = Float64(convert(T, B[idx]) * sB)
+        dot_s += a * b
+        sum_a2 += a * a
+        sum_b2 += b * b
+    end
+    return true, dot_s, sqrt(sum_a2), sqrt(sum_b2), kA + kB
+end
+
+@inline function _clebsch_ke_quad(
+        m_q::Matrix{T}, RW_u::Matrix{T}, p_R::Matrix{T}, p_Z::Matrix{T}
+) where {T}
+    if !(all(isfinite, m_q) && all(isfinite, p_R) && all(isfinite, p_Z))
+        return convert(
+            T, inv(convert(T, 2)) * sum(m_q .* RW_u .* (p_R .* p_R .+ p_Z .* p_Z)))
+    end
+    max_p = max(maximum(abs, p_R), maximum(abs, p_Z))
+    if iszero(max_p)
+        return zero(T)
+    end
+    kp = max(exponent(max_p), -exponent(floatmax(T)))
+    sp = ldexp(one(T), -kp)
+    ke_acc = zero(Float64)
+    @inbounds for idx in eachindex(m_q, RW_u, p_R, p_Z)
+        pr_s = Float64(p_R[idx] * sp)
+        pz_s = Float64(p_Z[idx] * sp)
+        ke_acc += Float64(m_q[idx]) * Float64(RW_u[idx]) * (pr_s * pr_s + pz_s * pz_s)
+    end
+    return convert(T, ldexp(ke_acc, 2 * kp - 1))
+end
+
 @noinline function _clebsch_rev_energy_rate(
         model::_MetriplecticClebschModel{T},
         u::Vector{T},
@@ -4912,11 +4965,18 @@ end
     for (qn, pn) in pairs
         q_mat = field_view(u, lay, qn)
         p_mat = field_view(u, lay, pn)
-        SimpleSplines.mass_solve!(
-            q_dot, model.M_free_mu, field_view(r_rev, lay, qn), w.work_free)
+        if qn === :m
+            q_dot_cur = m_dot
+        elseif qn === :stilde
+            q_dot_cur = st_dot
+        else
+            SimpleSplines.mass_solve!(
+                q_dot, model.M_free_mu, field_view(r_rev, lay, qn), w.work_free)
+            q_dot_cur = q_dot
+        end
         SimpleSplines.mass_solve!(
             p_dot, model.M_free_mu, field_view(r_rev, lay, pn), w.work_free)
-        bracket!(br_tmp, br, q_dot, p_mat)
+        bracket!(br_tmp, br, q_dot_cur, p_mat)
         @inbounds for j in 1:nZ_d, i in 1:nR_d
 
             vp_dot_load[i, j] += br_tmp[i + 1, j + 1]
@@ -4934,45 +4994,35 @@ end
         return false, nanT
     end
 
-    max_A = max(
-        maximum(abs, load_hm_ref),
-        maximum(abs, load_T_ref),
-        maximum(abs, phi))
-    max_B = max(
-        maximum(abs, m_dot),
-        maximum(abs, st_dot),
-        maximum(abs, vp_dot_load))
-    if iszero(max_A) || iszero(max_B)
+    act_m, dm_s, na_m, nb_m, k_m = _clebsch_pair_dot_and_norms(load_hm_ref, m_dot)
+    act_s, ds_s, na_s, nb_s, k_s = _clebsch_pair_dot_and_norms(load_T_ref, st_dot)
+    act_k, dk_s, na_k, nb_k, k_k = _clebsch_pair_dot_and_norms(phi, vp_dot_load)
+    if !(act_m || act_s || act_k)
         return true, zero(T)
     end
 
-    kA = max(exponent(max_A), -exponent(floatmax(T)))
-    kB = max(exponent(max_B), -exponent(floatmax(T)))
-    sA = ldexp(one(T), -kA)
-    sB = ldexp(one(T), -kB)
+    kmax = typemin(Int)
+    if act_m
+        kmax = max(kmax, k_m)
+    end
+    if act_s
+        kmax = max(kmax, k_s)
+    end
+    if act_k
+        kmax = max(kmax, k_k)
+    end
 
-    hm_s = load_hm_ref .* sA
-    T_s = load_T_ref .* sA
-    phi_s = phi .* sA
-    md_s = m_dot .* sB
-    sd_s = st_dot .* sB
-    vp_s = vp_dot_load .* sB
+    tm = act_m ? ldexp(dm_s, k_m - kmax) : zero(Float64)
+    ts = act_s ? ldexp(ds_s, k_s - kmax) : zero(Float64)
+    tk = act_k ? ldexp(dk_s, k_k - kmax) : zero(Float64)
+    sm = act_m ? ldexp(na_m * nb_m, k_m - kmax) : zero(Float64)
+    ss = act_s ? ldexp(na_s * nb_s, k_s - kmax) : zero(Float64)
+    sk = act_k ? ldexp(na_k * nb_k, k_k - kmax) : zero(Float64)
 
-    tm = convert(T, LinearAlgebra.dot(hm_s, md_s))
-    ts = convert(T, LinearAlgebra.dot(T_s, sd_s))
-    tk = convert(T, LinearAlgebra.dot(phi_s, vp_s))
-
-    e_rate_hat = abs(convert(T, tm + ts + tk))
-    e_scale_hat = max(
-        abs(tm) + abs(ts) + abs(tk),
-        convert(T,
-            LinearAlgebra.norm(hm_s) * LinearAlgebra.norm(md_s) +
-            LinearAlgebra.norm(T_s) * LinearAlgebra.norm(sd_s) +
-            LinearAlgebra.norm(phi_s) * LinearAlgebra.norm(vp_s)))
-    e_ok = _check_scaled_tol(e_rate_hat, e_scale_hat, ldexp(1.0, kA + kB), atol, rtol)
-    e_rel = iszero(e_scale_hat) ?
-            (iszero(e_rate_hat) ? zero(T) : convert(T, Inf)) :
-            convert(T, e_rate_hat / e_scale_hat)
+    e_rate_hat = convert(T, abs(tm + ts + tk))
+    e_scale_hat = convert(T, max(abs(tm) + abs(ts) + abs(tk), sm + ss + sk))
+    e_ok = _check_scaled_tol(e_rate_hat, e_scale_hat, ldexp(1.0, kmax), atol, rtol)
+    e_rel = convert(T, e_rate_hat / e_scale_hat)
     return e_ok, e_rel
 end
 
@@ -4983,7 +5033,7 @@ end
         return false, convert(T, NaN)
     elseif s_signed < zero(T)
         s_neg = abs(s_signed)
-        s_ok = iszero(s_scale) ? iszero(s_neg) : _check_tol(s_neg, s_scale, atol, rtol)
+        s_ok = _check_tol(s_neg, s_scale, atol, rtol)
         s_rel = iszero(s_scale) ? s_neg : convert(T, s_neg / s_scale)
         return s_ok, s_rel
     else
@@ -5018,8 +5068,7 @@ function _verify_invariants(
     ml2_quad = convert(T, sum(W_w .* (m_q .* m_q)))
     sl2_quad = convert(T, sum(W_w .* (st_q .* st_q)))
     ms_quad = convert(T, sum(W_w .* (m_q .* st_q)))
-    ke_quad = convert(
-        T, inv(convert(T, 2)) * sum(m_q .* model.RW_u .* (p_R .* p_R .+ p_Z .* p_Z)))
+    ke_quad = _clebsch_ke_quad(m_q, model.RW_u, p_R, p_Z)
 
     ke_abs = abs(iu.kinetic_energy - ke_quad)
     ke_scale = max(abs(iu.kinetic_energy), abs(ke_quad))
@@ -5157,28 +5206,61 @@ function _verify_invariants(
                    _check_tol(s_rate, s_scale, atol, rtol)
             s_rel = iszero(s_scale) ? s_rate : s_rate / s_scale
 
-            two = convert(T, 2)
-            ml2_rate = two * abs(convert(T, LinearAlgebra.dot(m, r_m)))
-            ml2_scale = two * convert(T, LinearAlgebra.norm(m) * LinearAlgebra.norm(r_m))
-            ml2_ok = iszero(ml2_scale) ? iszero(ml2_rate) :
-                     _check_tol(ml2_rate, ml2_scale, atol, rtol)
-            ml2_rel = iszero(ml2_scale) ? ml2_rate : ml2_rate / ml2_scale
+            if !(all(isfinite, m) && all(isfinite, r_m))
+                ml2_ok = false
+                ml2_rel = convert(T, NaN)
+            else
+                act_ml2, dm_l2, na_ml2, nb_ml2, k_ml2 = _clebsch_pair_dot_and_norms(m, r_m)
+                if act_ml2
+                    ml2_rate_hat = convert(T, abs(dm_l2))
+                    ml2_scale_hat = convert(T, max(abs(dm_l2), na_ml2 * nb_ml2))
+                    ml2_ok = _check_scaled_tol(
+                        ml2_rate_hat, ml2_scale_hat, ldexp(1.0, k_ml2 + 1), atol, rtol)
+                    ml2_rel = convert(T, ml2_rate_hat / ml2_scale_hat)
+                end
+            end
 
-            sl2_rate = two * abs(convert(T, LinearAlgebra.dot(stilde, r_st)))
-            sl2_scale = two *
-                        convert(T, LinearAlgebra.norm(stilde) * LinearAlgebra.norm(r_st))
-            sl2_ok = iszero(sl2_scale) ? iszero(sl2_rate) :
-                     _check_tol(sl2_rate, sl2_scale, atol, rtol)
-            sl2_rel = iszero(sl2_scale) ? sl2_rate : sl2_rate / sl2_scale
+            if !(all(isfinite, stilde) && all(isfinite, r_st))
+                sl2_ok = false
+                sl2_rel = convert(T, NaN)
+            else
+                act_sl2, ds_l2, na_sl2, nb_sl2, k_sl2 = _clebsch_pair_dot_and_norms(
+                    stilde, r_st)
+                if act_sl2
+                    sl2_rate_hat = convert(T, abs(ds_l2))
+                    sl2_scale_hat = convert(T, max(abs(ds_l2), na_sl2 * nb_sl2))
+                    sl2_ok = _check_scaled_tol(
+                        sl2_rate_hat, sl2_scale_hat, ldexp(1.0, k_sl2 + 1), atol, rtol)
+                    sl2_rel = convert(T, sl2_rate_hat / sl2_scale_hat)
+                end
+            end
 
-            ms_rate = abs(convert(
-                T, LinearAlgebra.dot(stilde, r_m) + LinearAlgebra.dot(m, r_st)))
-            ms_scale = convert(T,
-                LinearAlgebra.norm(stilde) * LinearAlgebra.norm(r_m) +
-                LinearAlgebra.norm(m) * LinearAlgebra.norm(r_st))
-            ms_ok = iszero(ms_scale) ? iszero(ms_rate) :
-                    _check_tol(ms_rate, ms_scale, atol, rtol)
-            ms_rel = iszero(ms_scale) ? ms_rate : ms_rate / ms_scale
+            if !(all(isfinite, m) && all(isfinite, stilde) &&
+                 all(isfinite, r_m) && all(isfinite, r_st))
+                ms_ok = false
+                ms_rel = convert(T, NaN)
+            else
+                act_ms1, d_ms1, na_ms1, nb_ms1, k_ms1 = _clebsch_pair_dot_and_norms(
+                    stilde, r_m)
+                act_ms2, d_ms2, na_ms2, nb_ms2, k_ms2 = _clebsch_pair_dot_and_norms(
+                    m, r_st)
+                if act_ms1 || act_ms2
+                    kmax_ms = (act_ms1 && act_ms2) ? max(k_ms1, k_ms2) :
+                              (act_ms1 ? k_ms1 : k_ms2)
+                    t_ms1 = act_ms1 ? ldexp(d_ms1, k_ms1 - kmax_ms) : zero(Float64)
+                    t_ms2 = act_ms2 ? ldexp(d_ms2, k_ms2 - kmax_ms) : zero(Float64)
+                    s_ms1 = act_ms1 ? ldexp(na_ms1 * nb_ms1, k_ms1 - kmax_ms) :
+                            zero(Float64)
+                    s_ms2 = act_ms2 ? ldexp(na_ms2 * nb_ms2, k_ms2 - kmax_ms) :
+                            zero(Float64)
+                    ms_rate_hat = convert(T, abs(t_ms1 + t_ms2))
+                    ms_scale_hat = convert(
+                        T, max(abs(t_ms1) + abs(t_ms2), s_ms1 + s_ms2))
+                    ms_ok = _check_scaled_tol(
+                        ms_rate_hat, ms_scale_hat, ldexp(1.0, kmax_ms), atol, rtol)
+                    ms_rel = convert(T, ms_rate_hat / ms_scale_hat)
+                end
+            end
         else
             # Second Law: instantaneous entropy production dS/dt >= 0 (within tolerance)
             s_ok, s_rel = _clebsch_check_second_law(s_signed, s_scale, atol, rtol)
