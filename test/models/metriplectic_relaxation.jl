@@ -144,10 +144,45 @@ function (f::_TestSDCFn{T})(z) where {T}
         return -f.c0
     elseif f.mode === :nan
         return convert(T, NaN)
+    elseif f.mode === :const_val
+        return f.c0
+    elseif f.mode === :concrete_T
+        return _test_concrete_scalar(z.T)
     else
         return true
     end
 end
+
+_test_concrete_scalar(t::Float64) = t * t
+_test_concrete_scalar(t::Float32) = t * t
+
+struct _TestConcretePot{T <: AbstractFloat} end
+function (::_TestConcretePot{T})(X::NTuple{2, T}, z) where {T}
+    return convert(T, 0.01) * (X[1] * X[1] + X[2] * X[2])
+end
+
+struct _TestDualOnlyPot{T <: AbstractFloat} end
+function (::_TestDualOnlyPot{T})(
+        X::NTuple{2, Union{T, Magnetohydrodynamics._ScalarDual{T}}}, z) where {T}
+    return convert(T, 0.01) * (X[1] * X[1] + X[2] * X[2])
+end
+
+struct _TestConcreteGrad{T <: AbstractFloat} end
+function (::_TestConcreteGrad{T})(X::NTuple{2, T}, z) where {T}
+    c = convert(T, 0.02)
+    return (c * X[1], c * X[2])
+end
+
+struct _TestConstPot{T <: AbstractFloat}
+    val::T
+end
+(p::_TestConstPot{T})(X, z) where {T} = p.val
+
+struct _TestConstGrad{T <: AbstractFloat}
+    vR::T
+    vZ::T
+end
+(g::_TestConstGrad{T})(X, z) where {T} = (g.vR, g.vZ)
 
 struct _TestCustomPot{T <: AbstractFloat}
     mode::Symbol
@@ -167,6 +202,10 @@ function (p::_TestCustomPot{T})(X, z) where {T}
         return p.c1 * z.T * (X[1]^one(T) + X[2]^2)
     elseif p.mode === :pow1_shifted
         return (one(T) + X[1]^one(T))^2 + X[1]^2 + X[2]^2
+    elseif p.mode === :fma_cancel
+        fmax = floatmax(T)
+        coeff = fma(fmax, convert(T, 2) + zero(X[1]), -fmax) / fmax
+        return coeff * (X[1] * X[1] + X[2] * X[2])
     else
         return -(p.c1 * X[1] + p.c2 * X[2])
     end
@@ -621,14 +660,20 @@ function _check_mdb_enstrophy_and_mu1(
     # Spatially varying alpha(R, Z) differs from constant corner value via residual!
     @test norm(rvp .- rvp_corner) > convert(T, 0.5) * norm(rvp)
 
-    # Residual-level vorticity integral int varpi dmu: wall-vanishing vs constant alpha
+    # Discrete vorticity integral rate d/dt int varpi dmu = iota_d' * (M_dir_mu \ r_varpi)
     fs_d = model_id.space.algebraic.phi
     iota_d = fs_d.X0 * fs_d.W_weighted * fs_d.Y0T
-    g1_wall = abs(convert(T, dot(iota_d, rvp))) /
-              max(convert(T, norm(iota_d) * norm(rvp)), one(T))
-    g1_const = abs(convert(T, dot(iota_d, rvp_const))) /
-               max(convert(T, norm(iota_d) * norm(rvp_const)), one(T))
-    @test g1_const > convert(T, 5) * g1_wall
+    vpdot_wall = similar(rvp)
+    vpdot_const = similar(rvp_const)
+    SimpleSplines.mass_solve!(vpdot_wall, model_id.M_dir_mu, rvp, model_id.work.work_dir)
+    SimpleSplines.mass_solve!(
+        vpdot_const, model_id.M_dir_mu, rvp_const, model_id.work.work_dir)
+    g1_wall = abs(convert(T, dot(iota_d, vpdot_wall))) /
+              max(convert(T, norm(iota_d) * norm(vpdot_wall)), one(T))
+    g1_const = abs(convert(T, dot(iota_d, vpdot_const))) /
+               max(convert(T, norm(iota_d) * norm(vpdot_const)), one(T))
+    @test g1_wall < convert(T, 5e-3)
+    @test g1_const > convert(T, 1.5) * g1_wall
 
     # Failing control: pure energy-losing double-bracket loses energy
     phi = field_view(u, lay, :phi)
@@ -897,6 +942,69 @@ function _test_sdc_validation(::Type{T}) where {T <: AbstractFloat}
     _check_residual_throws(
         r"^ArgumentError: StateDependentClosure: eta\(z\) returned negative",
         m_neg_rt, u)
+
+    # Concrete-float-only callbacks rejected at setup; constant scalar callbacks remain valid
+    re_dual_eta = r"^ArgumentError: StateDependentClosure: eta\(z\) must accept generic Number \(dual\)"
+    re_dual_zb = r"^ArgumentError: StateDependentClosure: zeta_b\(z\) must accept generic Number \(dual\)"
+    re_dual_al = r"^ArgumentError: StateDependentClosure: alpha\(z\) must accept generic Number \(dual\)"
+    conc_fn = _TestSDCFn(:concrete_T, one(T), zero(T))
+    _check_throws(
+        re_dual_eta,
+        () -> MetriplecticMHDPotential(
+            mR, mZ, 2; dissipation = StateDependentClosure(eta = conc_fn)))
+    _check_throws(
+        re_dual_zb,
+        () -> MetriplecticMHDPotential(
+            mR, mZ, 2; dissipation = StateDependentClosure(zeta_b = conc_fn)))
+    _check_throws(
+        re_dual_al,
+        () -> MetriplecticMHDPotential(
+            mR, mZ, 2; dissipation = StateDependentClosure(alpha = conc_fn)))
+
+    m_const_sdc = MetriplecticMHDPotential(
+        mR, mZ, 2;
+        dissipation = StateDependentClosure(
+            eta = _TestSDCFn(:const_val, convert(T, 1e-4), zero(T)),
+            zeta_b = _TestSDCFn(:const_val, convert(T, 2e-4), zero(T)),
+            alpha = _TestSDCFn(:const_val, convert(T, 1e-5), zero(T))))
+    v_const = _det_perturbation(model_ideal, 409)
+    jv_const = similar(u)
+    _check_residual_finite(m_const_sdc, u)
+    jvp!(jv_const, m_const_sdc, u, v_const)
+    @test all(isfinite, jv_const)
+
+    # Overflow-safe and subnormal-preserving T-symmetrization mean
+    MHD = Magnetohydrodynamics
+    SD = MHD._ScalarDual{T}
+    z_sym = MHD._sdc_state_tuple(
+        convert(T, 10), zero(T), convert(T, 100), zero(T), zero(T), zero(T),
+        one(T), one(T), zero(T), zero(T), zero(T), zero(T), zero(T), zero(T))
+    z_sym_d = MHD._sdc_state_tuple(
+        SD(convert(T, 10), zero(T)), SD(zero(T), zero(T)),
+        SD(convert(T, 100), zero(T)), SD(zero(T), zero(T)),
+        SD(zero(T), zero(T)), SD(zero(T), zero(T)),
+        SD(one(T), zero(T)), SD(floatmax(T), floatmax(T)),
+        SD(zero(T), zero(T)), SD(zero(T), zero(T)),
+        SD(zero(T), zero(T)), SD(zero(T), zero(T)),
+        SD(zero(T), zero(T)), SD(zero(T), zero(T)))
+    fmax = floatmax(T)
+    subn = nextfloat(zero(T))
+    @test MHD._eval_sdc_coeff(
+        _TestSDCFn(:const_val, fmax, zero(T)), "eta", z_sym, true, T) == fmax
+    @test MHD._eval_sdc_coeff(
+        _TestSDCFn(:const_val, subn, zero(T)), "eta", z_sym, true, T) == subn
+    val_fm, der_fm = MHD._eval_sdc_coeff_dual(z -> z.T, "eta", z_sym_d, true, T)
+    @test val_fm == fmax && der_fm == fmax
+    z_sub_d = MHD._sdc_state_tuple(
+        SD(convert(T, 10), zero(T)), SD(zero(T), zero(T)),
+        SD(convert(T, 100), zero(T)), SD(zero(T), zero(T)),
+        SD(zero(T), zero(T)), SD(zero(T), zero(T)),
+        SD(one(T), zero(T)), SD(subn, subn),
+        SD(zero(T), zero(T)), SD(zero(T), zero(T)),
+        SD(zero(T), zero(T)), SD(zero(T), zero(T)),
+        SD(zero(T), zero(T)), SD(zero(T), zero(T)))
+    val_sub, der_sub = MHD._eval_sdc_coeff_dual(z -> z.T, "eta", z_sub_d, true, T)
+    @test val_sub == subn && der_sub == subn
 end
 
 @noinline function _test_sdc_concrete(model_sym::MetriplecticMHDPotential{T},
@@ -1963,6 +2071,126 @@ function _test_scalardual_extremes(::Type{T}, mR, mZ) where {T <: AbstractFloat}
         zero(T), zero(T), zero(T), zero(T), zero(T), zero(T),
         one(T), zero(T), one(T), zero(T))
     @test isfinite(djr_p1s) && isfinite(djz_p1s)
+
+    # 5. _ScalarDual2 fma fused primal + end-to-end custom potential fused cancellation
+    fmax = floatmax(T)
+    fma_sd2 = fma(
+        SD2{T}(fmax, zero(T), zero(T), zero(T)),
+        SD2{T}(convert(T, 2), one(T), zero(T), zero(T)),
+        SD2{T}(-fmax, zero(T), zero(T), zero(T)))
+    @test fma_sd2.val == fmax && fma_sd2.d1 == fmax &&
+          iszero(fma_sd2.d2) && iszero(fma_sd2.d12)
+    fma_all = fma(
+        SD2{T}(convert(T, 3), convert(T, 2), convert(T, 5), convert(T, 7)),
+        SD2{T}(convert(T, 4), convert(T, 11), convert(T, 13), convert(T, 17)),
+        SD2{T}(convert(T, 19), convert(T, 23), convert(T, 29), convert(T, 31)))
+    @test fma_all.val == convert(T, 31) && fma_all.d1 == convert(T, 64) &&
+          fma_all.d2 == convert(T, 88) && fma_all.d12 == convert(T, 191)
+    cdp_fma = ConvexDissipationPotential(_TestCustomPot(:fma_cancel, zero(T), zero(T)))
+    z_pt_fma = (;
+        R = convert(T, 10.0), Z = zero(T), m = convert(T, 100.0),
+        stilde = zero(T), varpi = zero(T), phi = zero(T),
+        n = one(T), T = one(T))
+    JR_fm, JZ_fm = MHD._eval_potential_flux(
+        cdp_fma, (convert(T, 1.5), -convert(T, 2.5)), z_pt_fma)
+    @test isapprox(JR_fm, convert(T, 3.0); rtol = convert(T, 8) * eps(T)) &&
+          isapprox(JZ_fm, -convert(T, 5.0); rtol = convert(T, 8) * eps(T))
+    JR_fj, JZ_fj, dJR_fj, dJZ_fj = MHD._eval_potential_flux_jvp(
+        cdp_fma, convert(T, 1.5), -convert(T, 2.5), convert(T, 0.7), -convert(T, 0.3),
+        convert(T, 10), zero(T), convert(T, 100), zero(T),
+        zero(T), zero(T), zero(T), zero(T), zero(T), zero(T),
+        one(T), zero(T), one(T), zero(T))
+    @test isfinite(JR_fj) && isfinite(JZ_fj) && isfinite(dJR_fj) && isfinite(dJZ_fj)
+    @test isapprox(JR_fj, convert(T, 3.0); rtol = convert(T, 8) * eps(T)) &&
+          isapprox(JZ_fj, -convert(T, 5.0); rtol = convert(T, 8) * eps(T)) &&
+          isapprox(dJR_fj, convert(T, 1.4); rtol = convert(T, 8) * eps(T)) &&
+          isapprox(dJZ_fj, -convert(T, 0.6); rtol = convert(T, 8) * eps(T))
+
+    # 6. _ScalarDual2 sqrt/cbrt/log/log1p inactive direction guard (Inf*0 -> 0, NaN propagates)
+    for x_inf in (
+        SD2{T}(one(T), T(Inf), zero(T), zero(T)),
+        SD2{T}(one(T), zero(T), T(Inf), zero(T))
+    )
+        for fn in (sqrt, cbrt, log, log1p)
+            r_inf = fn(x_inf)
+            @test iszero(r_inf.d12)
+        end
+    end
+    for x_nan in (
+        SD2{T}(one(T), T(NaN), zero(T), zero(T)),
+        SD2{T}(one(T), zero(T), T(NaN), zero(T))
+    )
+        for fn in (sqrt, cbrt, log, log1p)
+            r_nan = fn(x_nan)
+            @test isnan(r_nan.d12)
+        end
+    end
+
+    # 7. SOL flux limiter cross-term cancellation before unit-vector normalization
+    kappa_rad = T === Float64 ? 1.0e20 : 1.0f12
+    lim_rad = MHD._SOLFluxLimiter{T}(kappa_rad, one(T))
+    XR_r, XZ_r = one(T), convert(T, 14)
+    _, _, dJR_rad, dJZ_rad = MHD._sol_flux_jvp(
+        lim_rad, XR_r, XZ_r, XR_r, XZ_r, one(T), zero(T), one(T), zero(T))
+    @test isfinite(dJR_rad) && isfinite(dJZ_rad)
+    # Exact radial perturbation has zero transverse cross term (dJ parallel to X)
+    perp_leak = abs(XZ_r * dJR_rad - XR_r * dJZ_rad) / hypot(XR_r, XZ_r)
+    @test perp_leak <= convert(T, 8) * eps(T) * hypot(dJR_rad, dJZ_rad)
+    @test hypot(dJR_rad, dJZ_rad) < (T === Float64 ? 1.0e-20 : 1.0f-12)
+    # Nonparallel (orthogonal) perturbation retains full transverse response q_fs / |X|
+    _, _, dJR_orth, dJZ_orth = MHD._sol_flux_jvp(
+        lim_rad, XR_r, XZ_r, XZ_r, -XR_r, one(T), zero(T), one(T), zero(T))
+    @test isfinite(dJR_orth) && isfinite(dJZ_orth)
+    sX_r = hypot(XR_r, XZ_r)
+    @test isapprox(dJR_orth, XZ_r / sX_r; rtol = convert(T, 16) * eps(T)) &&
+          isapprox(dJZ_orth, -XR_r / sX_r; rtol = convert(T, 16) * eps(T))
+    # Extreme-scale radial perturbation stays finite without overflow
+    XR_ex, XZ_ex = fmax / convert(T, 32), fmax / convert(T, 4)
+    _, _, dJR_ex, dJZ_ex = MHD._sol_flux_jvp(
+        lim_rad, XR_ex, XZ_ex, XR_ex, XZ_ex, one(T), zero(T), one(T), zero(T))
+    @test isfinite(dJR_ex) && isfinite(dJZ_ex) && iszero(dJR_ex) && iszero(dJZ_ex)
+
+    # 8. Custom potential / gradient dual-signature setup guards and constant callbacks
+    _check_throws(
+        r"^ArgumentError: ConvexDissipationPotential: potential\(X, z\) must accept generic Number \(dual\)",
+        () -> MetriplecticMHDPotential(
+            mR, mZ, 2; dissipation = ConvexDissipationPotential(_TestConcretePot{T}())))
+    _check_throws(
+        r"^ArgumentError: ConvexDissipationPotential: potential\(X, z\) must accept generic Number \(hyperdual\)",
+        () -> MetriplecticMHDPotential(
+            mR, mZ, 2; dissipation = ConvexDissipationPotential(_TestDualOnlyPot{T}())))
+    _check_throws(
+        r"^ArgumentError: ConvexDissipationPotential: gradient\(X, z\) must accept generic Number \(dual\)",
+        () -> MetriplecticMHDPotential(
+            mR, mZ, 2;
+            dissipation = ConvexDissipationPotential(
+                _TestCustomPot(:quartic, convert(T, 0.01), convert(T, 0.02));
+                gradient = _TestConcreteGrad{T}())))
+    # Concrete potential paired with generic analytic gradient is valid (dual inputs only reach gradient)
+    m_cg = MetriplecticMHDPotential(
+        mR, mZ, 2;
+        dissipation = ConvexDissipationPotential(
+            _TestConcretePot{T}();
+            gradient = _TestCustomGrad(convert(T, 0.01), convert(T, 0.02))))
+    u_cg = _nontrivial_mt_state(m_cg)
+    v_cg = _det_perturbation(m_cg, 513)
+    _check_residual_finite(m_cg, u_cg)
+    jv_cg = similar(u_cg)
+    jvp!(jv_cg, m_cg, u_cg, v_cg)
+    @test all(isfinite, jv_cg)
+    # Constant potential and constant gradient remain valid
+    m_const_p = MetriplecticMHDPotential(
+        mR, mZ, 2; dissipation = ConvexDissipationPotential(_TestConstPot(zero(T))))
+    _check_residual_finite(m_const_p, u_cg)
+    jvp!(jv_cg, m_const_p, u_cg, v_cg)
+    @test all(isfinite, jv_cg)
+    m_const_g = MetriplecticMHDPotential(
+        mR, mZ, 2;
+        dissipation = ConvexDissipationPotential(
+            _TestConstPot(zero(T)); gradient = _TestConstGrad(zero(T), zero(T))))
+    _check_residual_finite(m_const_g, u_cg)
+    jvp!(jv_cg, m_const_g, u_cg, v_cg)
+    @test all(isfinite, jv_cg)
     return nothing
 end
 
@@ -2092,6 +2320,85 @@ function _test_cdp_laws(::Type{T}) where {T <: AbstractFloat}
     rates_lin = _tendency_rates(model_lin, u, rd_lin)
     @test abs(rates_lin.dH) <= tol * max(rates_lin.dH_scale, one(T))
     @test rates_lin.dS < -convert(T, 1e-4)
+
+    # Dirichlet wall boundary condition pins stilde (leaving m active) for active conductive potentials
+    _test_cdp_dirichlet_wall(T, mR, mZ, dt)
+end
+
+function _test_cdp_dirichlet_wall(::Type{T}, mR, mZ, dt::T) where {T <: AbstractFloat}
+    MHD = Magnetohydrodynamics
+    sol_active = ConvexDissipationPotential(;
+        kappa = convert(T, 0.02), alpha_fs = convert(T, 0.25))
+    sol_zero = ConvexDissipationPotential(;
+        kappa = zero(T), alpha_fs = convert(T, 0.25))
+    cust_active = ConvexDissipationPotential(
+        _TestCustomPot(:quartic, convert(T, 0.015), convert(T, 0.04)))
+
+    m_sol_iso = MetriplecticMHDPotential(
+        mR, mZ, 2; dissipation = sol_active, wall_bc = :isolated)
+    m_sol_dir = MetriplecticMHDPotential(
+        mR, mZ, 2; dissipation = sol_active, wall_bc = :dirichlet)
+    m_zero_dir = MetriplecticMHDPotential(
+        mR, mZ, 2; dissipation = sol_zero, wall_bc = :dirichlet)
+    m_cust_dir = MetriplecticMHDPotential(
+        mR, mZ, 2; dissipation = cust_active, wall_bc = :dirichlet)
+    m_comp_dir = MetriplecticMHDPotential(
+        mR, mZ, 2;
+        dissipation = CompositeDissipation(
+            MetriplecticDoubleBracket(convert(T, 1e-5)), sol_active),
+        wall_bc = :dirichlet)
+
+    @test MHD._pins_wall_stilde(sol_active)
+    @test !MHD._pins_wall_stilde(sol_zero)
+    @test MHD._pins_wall_stilde(cust_active)
+    @test !MHD._metriplectic_pin_wall_stilde(m_sol_iso)
+    @test !MHD._metriplectic_pin_wall_m(m_sol_iso)
+    @test MHD._metriplectic_pin_wall_stilde(m_sol_dir)
+    @test !MHD._metriplectic_pin_wall_m(m_sol_dir)
+    @test !MHD._metriplectic_pin_wall_stilde(m_zero_dir)
+    @test MHD._metriplectic_pin_wall_stilde(m_cust_dir)
+    @test !MHD._metriplectic_pin_wall_m(m_cust_dir)
+    @test MHD._metriplectic_pin_wall_stilde(m_comp_dir)
+
+    for m_dir in (m_sol_dir, m_cust_dir)
+        u_dir = _nontrivial_mt_state(m_dir)
+        v_dir = _det_perturbation(m_dir, 519)
+        Mu = Vector{T}(undef, state_length(m_dir))
+        r_dir = Vector{T}(undef, state_length(m_dir))
+        mass_apply!(Mu, m_dir, u_dir)
+        residual!(r_dir, m_dir, u_dir)
+
+        lay = m_dir.layout
+        Mu_st = field_view(Mu, lay, :stilde)
+        Mu_m = field_view(Mu, lay, :m)
+        r_st = field_view(r_dir, lay, :stilde)
+        st_u = field_view(u_dir, lay, :stilde)
+        lift_st = m_dir.space.dynamical.stilde.lift
+        nR_f, nZ_f = size(Mu_st)
+        for j in 1:nZ_f, i in 1:nR_f
+
+            if i == 1 || i == nR_f || j == 1 || j == nZ_f
+                @test iszero(Mu_st[i, j])
+                @test r_st[i, j] == st_u[i, j] - lift_st[i, j]
+            end
+        end
+        # Mass boundary DOFs remain unpinned (nonzero mass row)
+        @test abs(Mu_m[1, 1]) > zero(T)
+
+        u_step_dir = copy(u_dir)
+        cache_dir = _make_dg_cache(m_dir, u_dir, dt)
+        @test step!(u_step_dir, cache_dir).code == GeometricSolvers.SUCCESS
+        st_next = field_view(u_step_dir, lay, :stilde)
+        bnd_tol = T === Float64 ? 1e-11 : 1.0f-4
+        for j in 1:nZ_f, i in 1:nR_f
+
+            if i == 1 || i == nR_f || j == 1 || j == nZ_f
+                @test isapprox(st_next[i, j], lift_st[i, j]; atol = bnd_tol, rtol = bnd_tol)
+            end
+        end
+        _check_forwarddiff_jvp(m_dir, u_dir, u_step_dir, v_dir, dt)
+    end
+    return nothing
 end
 
 @testset "ConvexDissipationPotential" begin
@@ -2247,6 +2554,16 @@ function _test_alloc_precision(::Type{T}) where {T <: AbstractFloat}
         T, mR, mZ,
         ConvexDissipationPotential(
             _TestCustomPot(:quartic, convert(T, 0.015), convert(T, 0.04))))
+    _test_alloc_concrete(MetriplecticMHDPotential(
+        mR, mZ, 2;
+        dissipation = ConvexDissipationPotential(;
+            kappa = convert(T, 0.015), alpha_fs = convert(T, 0.3)),
+        wall_bc = :dirichlet))
+    _test_alloc_concrete(MetriplecticMHDPotential(
+        mR, mZ, 2;
+        dissipation = ConvexDissipationPotential(
+            _TestCustomPot(:quartic, convert(T, 0.015), convert(T, 0.04))),
+        wall_bc = :dirichlet))
 
     comp_step = CompositeDissipation(
         MetriplecticDoubleBracket(convert(T, 2e-6)),

@@ -637,44 +637,36 @@
 - **kind:** found late
 - **found:** 2026-12-09 (`leray_project!` idempotency and extreme density-contrast clause)
 
-### K59 · `_ScalarDual2` `sqrt`, `cbrt`, and `log`/`log1p` return `d12 = NaN` on `(1, Inf, 0, 0)` (aligned with `ForwardDiff`)
+### K59 · Literal negative integer powers on `_ScalarDual`/`_ScalarDual2` lower via `Base.literal_pow` to `inv(a)^k`, overflowing intermediate `inv(a).d12`
 
-- **location:** `src/models/metriplectic_relaxation.jl:720, 747, 856`
-- **evidence:** Calling `sqrt(SD2{T}(one(T), T(Inf), zero(T), zero(T)))`, `cbrt(...)`, or
-  `log(...)` in `Float64` or `Float32` evaluates `_sd_mul_sc(-m_a1, e_a1, m_a2, e_a2)` (or
-  `_sd_mul_sc(m_r1, e_r1, m_r2, e_r2)`) on `Inf * 0` without zero-guarding, returning `d12 = NaN`
-  (matching `ForwardDiff.Dual` on the same `(1, Inf, 0, 0)` input).
-- **kind:** defect
-- **found:** 2026-12-08 (`ConvexDissipationPotential` custom-AD clause)
-
-### K60 · Literal negative integer powers on `_ScalarDual`/`_ScalarDual2` lower via `Base.literal_pow` to `inv(a)^k`, overflowing intermediate `inv(a).d12`
-
-- **location:** `src/models/metriplectic_relaxation.jl:410-425, 918-949`
+- **location:** `src/models/metriplectic_relaxation.jl` `function Base.:^(a::_ScalarDual2{R}, n::Integer)`
 - **evidence:** Evaluating `SD2{Float32}(1.0f10, 1.0f35, 1.0f35, 0.0f0)^(-2)` with a literal
   exponent lowers to `Base.literal_pow(^, a, Val(-2)) = inv(a)^2`, overflowing `inv(a).d12` to
-  `Inf32` (matching `ForwardDiff.Dual`), whereas a runtime exponent `n = -2; a^n` dispatches to
-  `Base.:^(a, n::Integer)` and returns the finite scaled value `6.0f30` (and `1.2f21` for `n = -3`);
-  overloading non-public `Base.literal_pow` is disallowed by
+  `Inf32` (matching `ForwardDiff.Dual`), whereas binding a runtime integer exponent (`n = -2; a^n`)
+  dispatches to `Base.:^(a, n::Integer)` and returns the finite scaled value `6.0f30` (and `1.2f21`
+  for `n = -3`). Custom-potential authors should bind an integer exponent variable (`n = -2; a^n`)
+  instead of writing literal negative powers such as `a^(-2)` to avoid mixed-tangent overflow
+  during `jvp!` and `dg_jvp!`; overloading non-public `Base.literal_pow` is disallowed by
   `ExplicitImports.check_all_qualified_accesses_are_public`.
 - **kind:** defect
 - **found:** 2026-12-08 (`ConvexDissipationPotential` custom-AD clause)
 
-### K61 · `_ScalarDual2` division `/` tests do not isolate direct scaled quotient from `a * inv(b)`
+### K60 · `_ScalarDual2` division `/` tests do not isolate direct scaled quotient from `a * inv(b)`
 
-- **location:** `src/models/metriplectic_relaxation.jl:655-657`
-- **evidence:** Replacing lines 655–657 of `Base.:/(a::_ScalarDual2{R}, b::_ScalarDual2{R})` with
-  `return a * inv(b)` leaves all `1,584/1,584` tests in `test/models/metriplectic_relaxation.jl`
-  passing, because the test suite does not exercise an extreme-scale quotient `a / b` where
-  `inv(b)` overflows or underflows intermediate derivatives while the direct scaled 5-term
-  quotient remains finite.
+- **location:** `src/models/metriplectic_relaxation.jl` `function Base.:/(a::_ScalarDual2{R}, b::_ScalarDual2{R})`
+- **evidence:** Replacing the scaled quotient path in `Base.:/(a::_ScalarDual2{R}, b::_ScalarDual2{R})`
+  with `return a * inv(b)` leaves all tests in `test/models/metriplectic_relaxation.jl` passing,
+  because the test suite does not exercise an extreme-scale quotient `a / b` where `inv(b)`
+  overflows or underflows intermediate derivatives while the direct scaled 5-term quotient remains
+  finite.
 - **kind:** missing test
 - **found:** 2026-12-09 (`ConvexDissipationPotential` custom-AD clause)
 
-### K62 · `_ScalarDual2` constant-exponent power `^` tests do not catch dropping the `iszero(m_a1a2)` guard
+### K61 · `_ScalarDual2` constant-exponent power `^` tests do not catch dropping the `iszero(m_a1a2)` guard
 
-- **location:** `src/models/metriplectic_relaxation.jl:994-1003`
-- **evidence:** Replacing `if iszero(m_a1a2)` with `if false` at
-  `src/models/metriplectic_relaxation.jl:994` leaves all `1,584/1,584` tests in
+- **location:** `src/models/metriplectic_relaxation.jl` `function Base.:^(a::_ScalarDual2{R}, b::_ScalarDual2{R})`
+- **evidence:** Replacing `if iszero(m_a1a2)` with `if false` in the constant-exponent branch of
+  `Base.:^(a::_ScalarDual2{R}, b::_ScalarDual2{R})` leaves all tests in
   `test/models/metriplectic_relaxation.jl` passing, because no test exercises a constant-exponent
   `_ScalarDual2` power `a^b` with `iszero(m_a1a2)` where the unguarded `m_p2` / `m_d2f` path
   differs from the early zero return.

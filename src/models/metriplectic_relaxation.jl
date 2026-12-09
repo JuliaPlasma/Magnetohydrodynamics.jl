@@ -717,7 +717,7 @@ end
         m_sa0, e_sa0 = _sd_mul_sc(m_s, e_s, m_a0, e_a0)
         m_4sa0, e_4sa0 = (iszero(m_sa0) || !isfinite(m_sa0)) ? (m_sa0, 0) :
                          (m_sa0, e_sa0 + 2)
-        m_t1, e_t1 = _sd_div_sc(_sd_mul_sc(-m_a1, e_a1, m_a2, e_a2)..., m_4sa0, e_4sa0)
+        m_t1, e_t1 = _sd_div_sc(_sd_zmul_sc(-m_a1, e_a1, m_a2, e_a2)..., m_4sa0, e_4sa0)
         m_d12, e_d12 = _sd_add_sc(m_t1, e_t1, m_t2, e_t2)
         return _ScalarDual2{R}(
             s, _sd_unsc(m_d1, e_d1), _sd_unsc(m_d2, e_d2), _sd_unsc(m_d12, e_d12))
@@ -744,7 +744,7 @@ end
         m_d1, e_d1 = _sd_div_sc(m_a1, e_a1, m_3c2, e_3c2)
         m_d2, e_d2 = _sd_div_sc(m_a2, e_a2, m_3c2, e_3c2)
         m_t2, e_t2 = _sd_div_sc(m_a12, e_a12, m_3c2, e_3c2)
-        m_p12, e_p12 = _sd_mul_sc(-m_a1, e_a1, m_a2, e_a2)
+        m_p12, e_p12 = _sd_zmul_sc(-m_a1, e_a1, m_a2, e_a2)
         m_2p12, e_2p12 = (iszero(m_p12) || !isfinite(m_p12)) ? (m_p12, 0) :
                          (m_p12, e_p12 + 1)
         m_t1, e_t1 = _sd_div_sc(m_2p12, e_2p12, m_9c2a0, e_9c2a0)
@@ -853,7 +853,7 @@ end
         m_r1, e_r1 = _sd_div_sc(_sd_sc(a1)..., m_u, e_u)
         m_r2, e_r2 = _sd_div_sc(_sd_sc(a2)..., m_u, e_u)
         m_r12, e_r12 = _sd_div_sc(_sd_sc(a12)..., m_u, e_u)
-        m_p12, e_p12 = _sd_mul_sc(m_r1, e_r1, m_r2, e_r2)
+        m_p12, e_p12 = _sd_zmul_sc(m_r1, e_r1, m_r2, e_r2)
         m_d12, e_d12 = _sd_add_sc(m_r12, e_r12, -m_p12, e_p12)
         return _ScalarDual2{R}(
             v, _sd_unsc(m_r1, e_r1), _sd_unsc(m_r2, e_r2), _sd_unsc(m_d12, e_d12))
@@ -861,7 +861,7 @@ end
     r1 = iszero(a1) ? zero(R) : a1 / u
     r2 = iszero(a2) ? zero(R) : a2 / u
     r12 = iszero(a12) ? zero(R) : a12 / u
-    d12 = r12 - ((iszero(r1) || iszero(r2)) ? zero(R) : r1 * r2)
+    d12 = r12 - _sd_zmul(r1, r2)
     return _ScalarDual2{R}(v, r1, r2, d12)
 end
 @inline function Base.log(a::_ScalarDual2{R}) where {R <: Real}
@@ -1090,11 +1090,21 @@ function Base.:^(a::_ScalarDual2{R}, b::_ScalarDual2{R}) where {R <: Real}
 end
 @inline function Base.muladd(
         a::_ScalarDual2{R}, b::_ScalarDual2{R}, c::_ScalarDual2{R}) where {R <: Real}
-    return a * b + c
+    return _ScalarDual2{R}(
+        muladd(a.val, b.val, c.val),
+        a.d1 * b.val + a.val * b.d1 + c.d1,
+        a.d2 * b.val + a.val * b.d2 + c.d2,
+        a.d12 * b.val + a.d1 * b.d2 + a.d2 * b.d1 + a.val * b.d12 + c.d12
+    )
 end
 @inline function Base.fma(
         a::_ScalarDual2{R}, b::_ScalarDual2{R}, c::_ScalarDual2{R}) where {R <: Real}
-    return a * b + c
+    return _ScalarDual2{R}(
+        fma(a.val, b.val, c.val),
+        a.d1 * b.val + a.val * b.d1 + c.d1,
+        a.d2 * b.val + a.val * b.d2 + c.d2,
+        a.d12 * b.val + a.d1 * b.d2 + a.d2 * b.d1 + a.val * b.d12 + c.d12
+    )
 end
 
 # ---------------------------------------------------------------------------
@@ -1166,11 +1176,18 @@ Implements the symmetric positive-semidefinite bracket with vorticity advection 
 (F, G)_{\mathrm{MDB}} = \int_\Omega T\,\alpha\left(\{\varpi, F_\varpi\} - \frac{F_{\tilde{s}}}{T}\{\varpi, \Phi\}\right)\left(\{\varpi, G_\varpi\} - \frac{G_{\tilde{s}}}{T}\{\varpi, \Phi\}\right) d\mu,
 ```
 
-conserving total energy ``H_h``, total mass ``M_h``, and pure-mass Casimirs identically while
-producing nonnegative entropy ``\Delta S_h \ge 0`` under both semi-discrete evolution and
-[`DiscreteGradient`](@ref). Preserves vorticity functionals ``\int g(\varpi)\,d\mu`` when
-``\alpha|_{\partial\Omega} = 0``, vanishes cleanly at equilibrium ``\{\varpi, \Phi\} = 0``
-without ``0 / 0``, and short-circuits bit-for-bit to ideal dynamics when ``\alpha = 0``.
+conserving total energy ``H_h``, total mass ``M_h``, pure-mass Casimirs, and discrete
+enstrophy ``\frac{1}{2}\int_\Omega \varpi_h^2\,d\mu`` identically while producing nonnegative
+entropy ``\Delta S_h \ge 0`` under both semi-discrete evolution and
+[`DiscreteGradient`](@ref). In the continuum, wall-vanishing ``\alpha|_{\partial\Omega} = 0``
+removes the boundary vorticity flux so all vorticity functionals ``\int_\Omega g(\varpi)\,d\mu``
+are preserved; in the discrete homogeneous Dirichlet space ``V^0_0``, general vorticity
+functionals (such as ``\int_\Omega \varpi_h\,d\mu``, whose discrete rate is
+``\iota_{\mathrm{dir}}^\top M_{\mathrm{dir},\mu}^{-1} r_\varpi`` because ``1 \notin V^0_0``)
+incur homogeneous-Dirichlet projection error that wall-vanishing ``\alpha|_{\partial\Omega} = 0``
+suppresses relative to constant ``\alpha > 0``. The bracket vanishes cleanly at equilibrium
+``\{\varpi, \Phi\} = 0`` without ``0 / 0``, and short-circuits bit-for-bit to ideal dynamics
+when ``\alpha = 0``.
 """
 struct MetriplecticDoubleBracket{A} <: AbstractMetriplecticDissipation
     alpha::A
@@ -1873,8 +1890,14 @@ relaxation.
 
 Each callable receives a stack-allocated local state `NamedTuple`
 `z = (; R, Z, m, stilde, varpi, phi, n, T, phi_R, phi_Z, varpi_R, varpi_Z, v_R, v_Z)` at each
-quadrature point. With `symmetrize = true` (the default), every coefficient is algebraically
-symmetrized under the Onsager–Casimir time-reversal involution ``\mathcal{T}``,
+quadrature point. During `residual!`/`dg_residual!` the fields of `z` are plain scalars of
+model precision `T`, whereas `jvp!`/`dg_jvp!` pass internal scalar dual `Number`s; each
+callable must therefore accept generic `Number` inputs (untyped or `::Number`, not concrete
+`::Float64`/`::Float32` or `::Real`), while constant callbacks returning ordinary `Real`
+scalars remain valid. Workspace setup probes both plain and dual invocation and throws an
+`ArgumentError` if a callback rejects dual inputs. With `symmetrize = true` (the default),
+every coefficient is algebraically symmetrized under the Onsager–Casimir time-reversal
+involution ``\mathcal{T}``,
 
 ```math
 \mathcal{R}^{\mathcal{T}}(z) = \frac{1}{2}\bigl(\mathcal{R}(z) + \mathcal{R}(\mathcal{T}z)\bigr),
@@ -1968,6 +1991,12 @@ end
            isfinite(z.varpi_R) && isfinite(z.varpi_Z)
 end
 
+@inline function _safe_half_sum(a::R, b::R) where {R <: Real}
+    half = inv(convert(R, 2))
+    s = a + b
+    return isfinite(s) ? half * s : half * a + half * b
+end
+
 @inline function _eval_sdc_coeff(
         ::Nothing, name::String, z, symmetrize::Bool, ::Type{R}
 ) where {R}
@@ -1983,8 +2012,7 @@ end
         if (cz < zero(R) || cTz < zero(R)) && _sdc_all_finite(z)
             _throw_sdc_negative(name, cz < zero(R) ? cz : cTz)
         end
-        half = inv(convert(R, 2))
-        return half * (cz + cTz)
+        return _safe_half_sum(cz, cTz)
     else
         if cz < zero(R) && _sdc_all_finite(z)
             _throw_sdc_negative(name, cz)
@@ -2008,8 +2036,7 @@ end
         if (cz.val < zero(R) || cTz.val < zero(R)) && _sdc_all_finite(z_dual)
             _throw_sdc_negative(name, cz.val < zero(R) ? cz.val : cTz.val)
         end
-        half = inv(convert(R, 2))
-        return half * (cz.val + cTz.val), half * (cz.deriv + cTz.deriv)
+        return _safe_half_sum(cz.val, cTz.val), _safe_half_sum(cz.deriv, cTz.deriv)
     else
         if cz.val < zero(R) && _sdc_all_finite(z_dual)
             _throw_sdc_negative(name, cz.val)
@@ -2018,7 +2045,8 @@ end
     end
 end
 
-function _probe_sdc_fn(f, name::String, z_bg, ::Type{T}) where {T <: AbstractFloat}
+function _probe_sdc_fn(
+        f, name::String, z_bg, z_bg_dual, ::Type{T}) where {T <: AbstractFloat}
     f === nothing && return nothing
     if !applicable(f, z_bg)
         throw(ArgumentError(
@@ -2033,6 +2061,19 @@ function _probe_sdc_fn(f, name::String, z_bg, ::Type{T}) where {T <: AbstractFlo
     if !isfinite(v_T) || v_T < zero(T)
         throw(ArgumentError(
             "StateDependentClosure: $(name)(z) overflows or is invalid in $T, got $(repr(val))"))
+    end
+    val_d = try
+        f(z_bg_dual)
+    catch err
+        if err isa MethodError
+            throw(ArgumentError(
+                "StateDependentClosure: $(name)(z) must accept generic Number (dual) state fields for JVP differentiation; got MethodError on _ScalarDual{$T}"))
+        end
+        rethrow()
+    end
+    if !((val_d isa Real && !(val_d isa Bool)) || val_d isa _ScalarDual)
+        throw(ArgumentError(
+            "StateDependentClosure: $(name)(z) must return a Real (not Bool) or dual scalar on dual inputs, got $(typeof(val_d))"))
     end
     return nothing
 end
@@ -2155,9 +2196,15 @@ function _build_metriplectic_workspace(d::StateDependentClosure, model_data)
     st_bg = m_bg * s_bg
     z0 = zero(T)
     z_bg = _sdc_state_tuple(R0, Z0, m_bg, st_bg, z0, z0, n_bg, T_bg, z0, z0, z0, z0, z0, z0)
-    _probe_sdc_fn(d.eta, "eta", z_bg, T)
-    _probe_sdc_fn(d.zeta_b, "zeta_b", z_bg, T)
-    _probe_sdc_fn(d.alpha, "alpha", z_bg, T)
+    sd0 = _ScalarDual{T}(z0, z0)
+    z_bg_dual = _sdc_state_tuple(
+        _ScalarDual{T}(R0, z0), _ScalarDual{T}(Z0, z0),
+        _ScalarDual{T}(m_bg, z0), _ScalarDual{T}(st_bg, z0),
+        sd0, sd0, _ScalarDual{T}(n_bg, z0), _ScalarDual{T}(T_bg, z0),
+        sd0, sd0, sd0, sd0, sd0, sd0)
+    _probe_sdc_fn(d.eta, "eta", z_bg, z_bg_dual, T)
+    _probe_sdc_fn(d.zeta_b, "zeta_b", z_bg, z_bg_dual, T)
+    _probe_sdc_fn(d.alpha, "alpha", z_bg, z_bg_dual, T)
 
     has_d2 = d.eta !== nothing
     if has_d2
@@ -2803,11 +2850,14 @@ function _sol_scaled_eval(
         _sd_mul_sc(_sd_sc(coef_T)..., m_dTT, e_dTT)...)
     m_c_eta2, e_c_eta2 = _sd_mul_sc(m_cX, e_cX, m_eta2, e_eta2)
     m_c_hu2, e_c_hu2 = _sd_mul_sc(m_cX, e_cX, m_hu2, e_hu2)
+    m_XR, e_XR = _sd_sc(XR)
+    m_XZ, e_XZ = _sd_sc(XZ)
     m_dXR, e_dXR = _sd_sc(dXR)
     m_dXZ, e_dXZ = _sd_sc(dXZ)
-    m_pp, e_pp = _sd_add_sc(
-        _sd_mul_sc(m_uZ, e_uZ, m_dXR, e_dXR)...,
-        _sd_mul_sc(-m_uR, e_uR, m_dXZ, e_dXZ)...)
+    m_det, e_det = _sd_add_sc(
+        _sd_zmul_sc(m_XZ, e_XZ, m_dXR, e_dXR)...,
+        _sd_zmul_sc(-m_XR, e_XR, m_dXZ, e_dXZ)...)
+    m_pp, e_pp = _sd_div_sc(m_det, e_det, m_X, e_X)
     m_chp, e_chp = _sd_mul_sc(m_c_hu2, e_c_hu2, m_pp, e_pp)
     m_dXR_term, e_dXR_term = _sd_add_sc(
         _sd_mul_sc(m_c_eta2, e_c_eta2, m_dXR, e_dXR)...,
@@ -2884,7 +2934,7 @@ function _sol_dual_eval(
         hu2 = invDs * invDs
         half = inv(convert(R, 2))
         dlog = hu2 * (dnv / nv) + (convert(R, 3) * half + half * eta2) * (dTv / Tv)
-        p_perp = uZ0 * dXR - uR0 * dXZ
+        p_perp = (XZ * dXR - XR * dXZ) / sX
         c_X = q_Ds / sX
         dJR = dlog * JR + c_X * (eta2 * dXR + hu2 * p_perp * uZ0)
         dJZ = dlog * JZ + c_X * (eta2 * dXZ - hu2 * p_perp * uR0)
@@ -2958,7 +3008,17 @@ Non-quadratic GENERIC dissipation potential operator ``\Xi^*(\vec{X}; z)`` for
 - **Custom potential** (`ConvexDissipationPotential(potential; gradient = nothing)`): wraps any
   callable `potential(X, z)` taking `X = (XR, XZ)` and local state `z = (; R, Z, m, stilde,
   varpi, phi, n, T)` (with optional analytic `gradient(X, z) -> (JR, JZ)`). Calling
-  `op(X, z)` evaluates ``\Xi^*(X, z)``.
+  `op(X, z)` evaluates ``\Xi^*(X, z)``. When `gradient === nothing`, `potential(X, z)` must
+  accept generic `NTuple{2, Number}` forces and generic `Number` state fields (internal scalar
+  dual numbers in `residual!`/`dg_residual!` and hyperdual numbers in `jvp!`/`dg_jvp!`);
+  constant callbacks returning ordinary `Real` scalars remain valid. Supplying an analytic
+  `gradient` moves the dual-input requirement from `potential` to `gradient` (called with plain
+  scalars in `residual!`/`dg_residual!` and internal scalar dual `Number`s in
+  `jvp!`/`dg_jvp!`). Workspace setup checks these signatures and throws an `ArgumentError` if a
+  required callback rejects dual or hyperdual inputs. Inside custom potentials, avoid literal
+  negative integer powers such as `a^(-2)` (which lower via `Base.literal_pow` to `inv(a)^2`
+  and can overflow mixed tangents at extreme scales); bind an integer variable instead
+  (`n = -2; a^n`) to dispatch to the scaled integer-power path.
 
 Every potential satisfies exact discrete energy conservation ``\dot{H}_h = 0`` and mass
 conservation ``\dot{M}_h = 0`` (and ``\Delta H_h = \Delta M_h = 0`` under
@@ -3028,6 +3088,11 @@ end
     return !iszero(d.potential.kappa)
 end
 @inline _has_active_metriplectic_dissipation(::ConvexDissipationPotential) = true
+@inline function _pins_wall_stilde(
+        d::ConvexDissipationPotential{_SOLFluxLimiter{T}, Nothing}) where {T}
+    return !iszero(d.potential.kappa)
+end
+@inline _pins_wall_stilde(::ConvexDissipationPotential) = true
 
 function _adapt_metriplectic_dissipation(
         d::ConvexDissipationPotential{_SOLFluxLimiter{S}, Nothing},
@@ -3241,7 +3306,46 @@ function _build_metriplectic_workspace(d::ConvexDissipationPotential, model_data
             throw(ArgumentError(
                 "ConvexDissipationPotential: potential((0, 0), z) must return a finite Real, got $(repr(v0))"))
         end
-        if d.gradient !== nothing
+        if d.gradient === nothing
+            sd0 = _ScalarDual{T}(zero(T), zero(T))
+            z_bg_d = _cdp_state_tuple(
+                _ScalarDual{T}(R0, zero(T)), _ScalarDual{T}(Z0, zero(T)),
+                _ScalarDual{T}(m_bg, zero(T)), _ScalarDual{T}(st_bg, zero(T)),
+                sd0, sd0, _ScalarDual{T}(n_bg, zero(T)), _ScalarDual{T}(T_bg, zero(T)))
+            X0_d = (sd0, sd0)
+            vd = try
+                d.potential(X0_d, z_bg_d)
+            catch err
+                if err isa MethodError
+                    throw(ArgumentError(
+                        "ConvexDissipationPotential: potential(X, z) must accept generic Number (dual) inputs for residual! differentiation; got MethodError on _ScalarDual{$T}"))
+                end
+                rethrow()
+            end
+            if !((vd isa Real && !(vd isa Bool)) || vd isa _ScalarDual)
+                throw(ArgumentError(
+                    "ConvexDissipationPotential: potential(X, z) must return a Real (not Bool) or dual scalar on dual inputs, got $(typeof(vd))"))
+            end
+            hd0 = _ScalarDual2{T}(zero(T))
+            z_bg_h = _cdp_state_tuple(
+                _ScalarDual2{T}(R0), _ScalarDual2{T}(Z0),
+                _ScalarDual2{T}(m_bg), _ScalarDual2{T}(st_bg),
+                hd0, hd0, _ScalarDual2{T}(n_bg), _ScalarDual2{T}(T_bg))
+            X0_h = (hd0, hd0)
+            vh = try
+                d.potential(X0_h, z_bg_h)
+            catch err
+                if err isa MethodError
+                    throw(ArgumentError(
+                        "ConvexDissipationPotential: potential(X, z) must accept generic Number (hyperdual) inputs for JVP differentiation; got MethodError on _ScalarDual2{$T}"))
+                end
+                rethrow()
+            end
+            if !((vh isa Real && !(vh isa Bool)) || vh isa _ScalarDual2)
+                throw(ArgumentError(
+                    "ConvexDissipationPotential: potential(X, z) must return a Real (not Bool) or hyperdual scalar on hyperdual inputs, got $(typeof(vh))"))
+            end
+        else
             if !applicable(d.gradient, X0, z_bg)
                 throw(ArgumentError(
                     "ConvexDissipationPotential: gradient must accept ((XR, XZ), z), got $(typeof(d.gradient))"))
@@ -3252,6 +3356,27 @@ function _build_metriplectic_workspace(d::ConvexDissipationPotential, model_data
                g0[1] isa Bool || g0[2] isa Bool || !isfinite(g0[1]) || !isfinite(g0[2])
                 throw(ArgumentError(
                     "ConvexDissipationPotential: gradient((0, 0), z) must return a 2-tuple of finite Reals (not Bool), got $(repr(g0))"))
+            end
+            sd0 = _ScalarDual{T}(zero(T), zero(T))
+            z_bg_d = _cdp_state_tuple(
+                _ScalarDual{T}(R0, zero(T)), _ScalarDual{T}(Z0, zero(T)),
+                _ScalarDual{T}(m_bg, zero(T)), _ScalarDual{T}(st_bg, zero(T)),
+                sd0, sd0, _ScalarDual{T}(n_bg, zero(T)), _ScalarDual{T}(T_bg, zero(T)))
+            X0_d = (sd0, sd0)
+            gd = try
+                d.gradient(X0_d, z_bg_d)
+            catch err
+                if err isa MethodError
+                    throw(ArgumentError(
+                        "ConvexDissipationPotential: gradient(X, z) must accept generic Number (dual) inputs for JVP differentiation; got MethodError on _ScalarDual{$T}"))
+                end
+                rethrow()
+            end
+            if !(gd isa Tuple) || length(gd) != 2 ||
+               !((gd[1] isa Real && !(gd[1] isa Bool)) || gd[1] isa _ScalarDual) ||
+               !((gd[2] isa Real && !(gd[2] isa Bool)) || gd[2] isa _ScalarDual)
+                throw(ArgumentError(
+                    "ConvexDissipationPotential: gradient(X, z) must return a 2-tuple of Real (not Bool) or dual scalars on dual inputs, got $(typeof(gd))"))
             end
         end
     end

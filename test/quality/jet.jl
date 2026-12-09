@@ -826,6 +826,46 @@ end
                 target_modules = (Magnetohydrodynamics,))
             @test isempty(JET.get_reports(r_dgj))
         end
+
+        for cdp_op in (
+            ConvexDissipationPotential(; kappa = convert(T, 0.015), alpha_fs = convert(T, 0.3)),
+            ConvexDissipationPotential(_jet_pot)
+        )
+            m_dir = MetriplecticMHDPotential(
+                mR, mZ, 2; dissipation = cdp_op, wall_bc = :dirichlet)
+            n = state_length(m_dir)
+            u = zeros(T, n)
+            u2 = zeros(T, n)
+            v = zeros(T, n)
+            out = zeros(T, n)
+
+            r_mass = JET.report_opt(
+                mass_apply!, (typeof(out), typeof(m_dir), typeof(u));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_mass))
+
+            r_res = JET.report_opt(
+                residual!, (typeof(out), typeof(m_dir), typeof(u));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_res))
+
+            r_jvp = JET.report_opt(
+                jvp!, (typeof(out), typeof(m_dir), typeof(u), typeof(v));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_jvp))
+
+            r_dgr = JET.report_opt(
+                Magnetohydrodynamics.dg_residual!,
+                (typeof(out), typeof(m_dir), typeof(u), typeof(u2), T);
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_dgr))
+
+            r_dgj = JET.report_opt(
+                Magnetohydrodynamics.dg_jvp!,
+                (typeof(out), typeof(m_dir), typeof(u), typeof(u2), typeof(v), T);
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_dgj))
+        end
     end
 end
 
