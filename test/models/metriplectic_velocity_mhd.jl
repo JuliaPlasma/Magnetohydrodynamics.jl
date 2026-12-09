@@ -439,6 +439,28 @@ end
                               sqrt(max(_vel_l2n_inner(m_sp, n_sp, ws1, ws1), zero(T)))
                         @test norm(d_sp) <= 32 * eps(T) * max(norm(ws1), one(T))
                     end
+
+                    # Extreme single-DOF density contrast exercises symmetric power-of-2
+                    # centering of the congruent preconditioner scaling D
+                    n_contrast = ones(T, size(m_sp.space.dynamical.n))
+                    n_contrast[1, 1] = T === Float64 ? 1.3e156 : 1.3f20
+                    for w_in in (ones(T, nw_sp), _vel_rand_vec(T, nw_sp, 209))
+                        ws1 = Vector{T}(undef, nw_sp)
+                        ws2 = Vector{T}(undef, nw_sp)
+                        leray_project!(ws1, m_sp, n_contrast, w_in)
+                        leray_project!(ws2, m_sp, n_contrast, ws1)
+                        @test eltype(ws1) === T && all(isfinite, ws1) && all(isfinite, ws2)
+                        @test norm(m_sp.complex.C * ws1) <=
+                              32 * eps(T) * max(norm(ws1), one(T))
+                        d_con = ws2 .- ws1
+                        @test sqrt(max(_vel_l2n_inner(m_sp, n_contrast, d_con, d_con),
+                            zero(T))) <=
+                              32 * eps(T) *
+                              max(
+                                  sqrt(max(_vel_l2n_inner(m_sp, n_contrast, ws1, ws1),
+                                      zero(T))),
+                                  one(T))
+                    end
                 end
             end
 
