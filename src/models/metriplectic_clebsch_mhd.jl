@@ -5598,10 +5598,10 @@ Construct a flat initial state vector `(m, stilde, a, b, alpha, lambda, pi_a, pi
 ``(a, b) = (\ln R, Z)`` (domain-averaged ``\{a, b\} = 1`` to machine precision; pointwise
 `label_jacobian_error` reflects B-spline approximation accuracy of ``\ln R``) and Gaussian
 density and temperature blobs above `(n_bg, T_bg)`. Under `wall_bc === :dirichlet`, pins `m`
-and/or `stilde` boundary DOFs to their lifts only when the corresponding dissipation channel
-activates wall pinning (`_pins_wall_m` / `_pins_wall_stilde`; with `dissipation = nothing` or
-viscosity-only dissipation, both remain unpinned), then projects ``\Phi`` via
-[`project_constraints!`](@ref).
+boundary DOFs to their wall lift when [`OnsagerDiffusion`](@ref) has `D != 0` and pins `stilde`
+boundary DOFs when [`OnsagerDiffusion`](@ref) has `kappa != 0` (either standalone or inside
+[`CompositeDissipation`](@ref); with `dissipation = nothing` or viscosity-only dissipation, both
+remain unpinned), then projects ``\Phi`` via [`project_constraints!`](@ref).
 
 Two mutually exclusive modes initialize the Lin-label momenta ``(\pi_a, \pi_b)``:
 
