@@ -57,6 +57,113 @@ end
     return mn, e_base + dm
 end
 
+@inline function _sd_fma_sc(
+        m_a::R, e_a::Int, m_b::R, e_b::Int, m_c::R, e_c::Int) where {R <: AbstractFloat}
+    if !isfinite(m_a) || !isfinite(m_b) || !isfinite(m_c) || iszero(m_a) || iszero(m_b) ||
+       iszero(m_c)
+        return _sd_add_sc(_sd_mul_sc(m_a, e_a, m_b, e_b)..., m_c, e_c)
+    end
+    ep = e_a + e_b
+    diff_e = ep - e_c
+    if -2 <= diff_e <= 2
+        if diff_e >= 0
+            r = fma(ldexp(m_a, diff_e), m_b, m_c)
+            e_base = e_c
+        else
+            r = fma(m_a, m_b, ldexp(m_c, -diff_e))
+            e_base = ep
+        end
+        if iszero(r) || !isfinite(r)
+            return r, 0
+        end
+        mn, dm = frexp(r)
+        return mn, e_base + dm
+    end
+    return _sd_add_sc(_sd_mul_sc(m_a, e_a, m_b, e_b)..., m_c, e_c)
+end
+
+@inline function _sd_fma_3_sc(
+        a1::R, b1::R, a2::R, b2::R, c0::R) where {R <: AbstractFloat}
+    m_a1, e_a1 = _sd_sc(a1)
+    m_b1, e_b1 = _sd_sc(b1)
+    m_a2, e_a2 = _sd_sc(a2)
+    m_b2, e_b2 = _sd_sc(b2)
+    m_c, e_c = _sd_sc(c0)
+    if iszero(m_a2) || iszero(m_b2)
+        m_p2, e_p2 = _sd_mul_sc(m_a2, e_a2, m_b2, e_b2)
+        m_1c, e_1c = _sd_fma_sc(m_a1, e_a1, m_b1, e_b1, m_c, e_c)
+        return _sd_unsc(_sd_add_sc(m_1c, e_1c, m_p2, e_p2)...)
+    end
+    m_p1, e_p1 = _sd_mul_sc(m_a1, e_a1, m_b1, e_b1)
+    m_2c, e_2c = _sd_fma_sc(m_a2, e_a2, m_b2, e_b2, m_c, e_c)
+    return _sd_unsc(_sd_add_sc(m_p1, e_p1, m_2c, e_2c)...)
+end
+
+@inline function _sd_fma_5_sc(
+        a12::R, b0::R, a1::R, b2::R, a2::R, b1::R, a0::R,
+        b12::R, c12::R
+) where {R <: AbstractFloat}
+    m_a12, e_a12 = _sd_sc(a12)
+    m_b0, e_b0 = _sd_sc(b0)
+    m_a1, e_a1 = _sd_sc(a1)
+    m_b2, e_b2 = _sd_sc(b2)
+    m_a2, e_a2 = _sd_sc(a2)
+    m_b1, e_b1 = _sd_sc(b1)
+    m_a0, e_a0 = _sd_sc(a0)
+    m_b12, e_b12 = _sd_sc(b12)
+    m_c, e_c = _sd_sc(c12)
+    m_p2, e_p2 = _sd_mul_sc(m_a1, e_a1, m_b2, e_b2)
+    m_p3, e_p3 = _sd_mul_sc(m_a2, e_a2, m_b1, e_b1)
+    m_mid, e_mid = _sd_add_sc(m_p2, e_p2, m_p3, e_p3)
+    if iszero(m_a0) || iszero(m_b12)
+        m_p4, e_p4 = _sd_mul_sc(m_a0, e_a0, m_b12, e_b12)
+        m_1c, e_1c = _sd_fma_sc(m_a12, e_a12, m_b0, e_b0, m_c, e_c)
+        m_s1, e_s1 = _sd_add_sc(m_1c, e_1c, m_p4, e_p4)
+        return _sd_unsc(_sd_add_sc(m_s1, e_s1, m_mid, e_mid)...)
+    end
+    m_p1, e_p1 = _sd_mul_sc(m_a12, e_a12, m_b0, e_b0)
+    m_4c, e_4c = _sd_fma_sc(m_a0, e_a0, m_b12, e_b12, m_c, e_c)
+    m_s1, e_s1 = _sd_add_sc(m_p1, e_p1, m_4c, e_4c)
+    return _sd_unsc(_sd_add_sc(m_s1, e_s1, m_mid, e_mid)...)
+end
+
+@inline function _sd_det_sc(
+        m_a::R, e_a::Int, m_d::R, e_d::Int,
+        m_b::R, e_b::Int, m_c::R, e_c::Int
+) where {R <: AbstractFloat}
+    if !isfinite(m_a) || !isfinite(m_d) || !isfinite(m_b) || !isfinite(m_c) ||
+       iszero(m_a) || iszero(m_d) || iszero(m_b) || iszero(m_c)
+        return _sd_add_sc(
+            _sd_zmul_sc(m_a, e_a, m_d, e_d)...,
+            _sd_zmul_sc(-m_b, e_b, m_c, e_c)...)
+    end
+    ep1 = e_a + e_d
+    ep2 = e_b + e_c
+    diff_e = ep1 - ep2
+    if -2 <= diff_e <= 2
+        if diff_e >= 0
+            a_s = ldexp(m_a, diff_e)
+            b_s = m_b
+            e_base = ep2
+        else
+            a_s = m_a
+            b_s = ldexp(m_b, -diff_e)
+            e_base = ep1
+        end
+        w = b_s * m_c
+        err = fma(-b_s, m_c, w)
+        diff = fma(a_s, m_d, -w) + err
+        if iszero(diff) || !isfinite(diff)
+            return diff, 0
+        end
+        mn, dm = frexp(diff)
+        return mn, e_base + dm
+    end
+    return _sd_add_sc(
+        _sd_zmul_sc(m_a, e_a, m_d, e_d)...,
+        _sd_zmul_sc(-m_b, e_b, m_c, e_c)...)
+end
+
 @inline function _sd_sqrt_sc(m::R, e::Int) where {R <: AbstractFloat}
     if iszero(m) || !isfinite(m) || m < zero(R)
         return sqrt(m), 0
@@ -481,8 +588,13 @@ end
 end
 @inline function Base.fma(
         a::_ScalarDual{R}, b::_ScalarDual{R}, c::_ScalarDual{R}) where {R <: Real}
-    return _ScalarDual{R}(fma(a.val, b.val, c.val), a.deriv * b.val + a.val * b.deriv +
-                                                    c.deriv)
+    if R <: AbstractFloat
+        return _ScalarDual{R}(
+            fma(a.val, b.val, c.val),
+            _sd_fma_3_sc(a.deriv, b.val, a.val, b.deriv, c.deriv))
+    end
+    return _ScalarDual{R}(
+        fma(a.val, b.val, c.val), a.deriv * b.val + a.val * b.deriv + c.deriv)
 end
 
 # 2-tangent hyperdual: val + d1 * e1 + d2 * e2 + d12 * e1 * e2 (e1^2 = e2^2 = 0)
@@ -1099,6 +1211,14 @@ end
 end
 @inline function Base.fma(
         a::_ScalarDual2{R}, b::_ScalarDual2{R}, c::_ScalarDual2{R}) where {R <: Real}
+    if R <: AbstractFloat
+        return _ScalarDual2{R}(
+            fma(a.val, b.val, c.val),
+            _sd_fma_3_sc(a.d1, b.val, a.val, b.d1, c.d1),
+            _sd_fma_3_sc(a.d2, b.val, a.val, b.d2, c.d2),
+            _sd_fma_5_sc(a.d12, b.val, a.d1, b.d2, a.d2, b.d1, a.val, b.d12, c.d12)
+        )
+    end
     return _ScalarDual2{R}(
         fma(a.val, b.val, c.val),
         a.d1 * b.val + a.val * b.d1 + c.d1,
@@ -1184,8 +1304,12 @@ removes the boundary vorticity flux so all vorticity functionals ``\int_\Omega g
 are preserved; in the discrete homogeneous Dirichlet space ``V^0_0``, general vorticity
 functionals (such as ``\int_\Omega \varpi_h\,d\mu``, whose discrete rate is
 ``\iota_{\mathrm{dir}}^\top M_{\mathrm{dir},\mu}^{-1} r_\varpi`` because ``1 \notin V^0_0``)
-incur homogeneous-Dirichlet projection error that wall-vanishing ``\alpha|_{\partial\Omega} = 0``
-suppresses relative to constant ``\alpha > 0``. The bracket vanishes cleanly at equilibrium
+incur homogeneous-Dirichlet projection error; because the operator samples ``\alpha(R, Z)``
+only at interior Gauss–Legendre quadrature nodes, vanishing strictly on ``\partial\Omega``
+alone does not guarantee error reduction, whereas smooth profiles decaying toward zero near
+``\partial\Omega`` across the boundary elements (for example, ``\sin^2`` wall-vanishing
+profiles) reduce this projection error relative to constant ``\alpha > 0``. The bracket
+vanishes cleanly at equilibrium
 ``\{\varpi, \Phi\} = 0`` without ``0 / 0``, and short-circuits bit-for-bit to ideal dynamics
 when ``\alpha = 0``.
 """
@@ -2854,9 +2978,7 @@ function _sol_scaled_eval(
     m_XZ, e_XZ = _sd_sc(XZ)
     m_dXR, e_dXR = _sd_sc(dXR)
     m_dXZ, e_dXZ = _sd_sc(dXZ)
-    m_det, e_det = _sd_add_sc(
-        _sd_zmul_sc(m_XZ, e_XZ, m_dXR, e_dXR)...,
-        _sd_zmul_sc(-m_XR, e_XR, m_dXZ, e_dXZ)...)
+    m_det, e_det = _sd_det_sc(m_XZ, e_XZ, m_dXR, e_dXR, m_XR, e_XR, m_dXZ, e_dXZ)
     m_pp, e_pp = _sd_div_sc(m_det, e_det, m_X, e_X)
     m_chp, e_chp = _sd_mul_sc(m_c_hu2, e_c_hu2, m_pp, e_pp)
     m_dXR_term, e_dXR_term = _sd_add_sc(
@@ -2934,10 +3056,11 @@ function _sol_dual_eval(
         hu2 = invDs * invDs
         half = inv(convert(R, 2))
         dlog = hu2 * (dnv / nv) + (convert(R, 3) * half + half * eta2) * (dTv / Tv)
-        p_perp = (XZ * dXR - XR * dXZ) / sX
-        c_X = q_Ds / sX
-        dJR = dlog * JR + c_X * (eta2 * dXR + hu2 * p_perp * uZ0)
-        dJZ = dlog * JZ + c_X * (eta2 * dXZ - hu2 * p_perp * uR0)
+        dXR_s = dXR / sX
+        dXZ_s = dXZ / sX
+        p_perp_s = uZ0 * dXR_s - uR0 * dXZ_s
+        dJR = dlog * JR + q_Ds * (eta2 * dXR_s + hu2 * p_perp_s * uZ0)
+        dJZ = dlog * JZ + q_Ds * (eta2 * dXZ_s - hu2 * p_perp_s * uR0)
         return _sol_pack(Val(:jvp), pot, JR, JZ, dJR, dJZ)
     end
 end
@@ -3020,10 +3143,13 @@ Non-quadratic GENERIC dissipation potential operator ``\Xi^*(\vec{X}; z)`` for
   and can overflow mixed tangents at extreme scales); bind an integer variable instead
   (`n = -2; a^n`) to dispatch to the scaled integer-power path.
 
-Every potential satisfies exact discrete energy conservation ``\dot{H}_h = 0`` and mass
-conservation ``\dot{M}_h = 0`` (and ``\Delta H_h = \Delta M_h = 0`` under
-[`DiscreteGradient`](@ref)); nonnegative convex potentials with ``\Xi^*(0) = 0`` satisfy
-``\dot{S}_h \ge 0``.
+Under isolated closed-system boundaries (`wall_bc = :isolated`), every potential satisfies
+exact discrete energy conservation ``\dot{H}_h = 0`` and mass conservation ``\dot{M}_h = 0``
+(and ``\Delta H_h = \Delta M_h = 0`` under [`DiscreteGradient`](@ref)), and nonnegative
+convex potentials with ``\Xi^*(0) = 0`` satisfy ``\dot{S}_h \ge 0``. Under
+`wall_bc = :dirichlet`, any active potential pins boundary DOFs of ``\tilde{s}`` to their
+`FieldSpace.lift` background values (fixed-temperature heat exchange at the wall), keeping
+mass conserved while total energy and entropy are no longer closed-system invariants.
 """
 struct ConvexDissipationPotential{P, G} <: AbstractMetriplecticDissipation
     potential::P

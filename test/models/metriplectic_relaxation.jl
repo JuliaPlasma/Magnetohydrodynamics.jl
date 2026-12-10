@@ -235,6 +235,10 @@ function (p::_TestCustomPot{T})(X, z) where {T}
         fmax = floatmax(T)
         coeff = fma(fmax, convert(T, 2) + zero(X[1]), -fmax) / fmax
         return coeff * (X[1] * X[1] + X[2] * X[2])
+    elseif p.mode === :fma_abs2
+        fmax = floatmax(T)
+        x2 = abs2(X[1])
+        return fma(fmax, x2, -(fmax / convert(T, 2)) * x2) / fmax
     else
         return -(p.c1 * X[1] + p.c2 * X[2])
     end
@@ -2140,6 +2144,80 @@ function _test_scalardual_extremes(::Type{T}, mR, mZ) where {T <: AbstractFloat}
             isapprox(dJR_fj, convert(T, 1.4); rtol = convert(T, 8) * eps(T)) &&
             isapprox(dJZ_fj, -convert(T, 0.6); rtol = convert(T, 8) * eps(T))
 
+    # Scaled _ScalarDual / _ScalarDual2 fma derivative accumulation avoids premature overflow
+    fma_sd1_a = fma(
+        SD{T}(fmax, zero(T)),
+        SD{T}(convert(T, 0.5625), convert(T, 1.5)),
+        SD{T}(-convert(T, 0.28125) * fmax, -convert(T, 0.75) * fmax))
+    @_check isfinite(fma_sd1_a.val) && isfinite(fma_sd1_a.deriv) &&
+            isapprox(fma_sd1_a.deriv, convert(T, 0.75) * fmax; rtol = convert(T, 8) *
+                                                                      eps(T))
+    fma_sd1_b = fma(
+        SD{T}(convert(T, 0.5625), convert(T, 1.5)),
+        SD{T}(fmax, zero(T)),
+        SD{T}(-convert(T, 0.28125) * fmax, -convert(T, 0.75) * fmax))
+    @_check isfinite(fma_sd1_b.val) && isfinite(fma_sd1_b.deriv) &&
+            isapprox(fma_sd1_b.deriv, convert(T, 0.75) * fmax; rtol = convert(T, 8) *
+                                                                      eps(T))
+    fma_sd2_d12 = fma(
+        SD2{T}(fmax, zero(T), zero(T), zero(T)),
+        SD2{T}(convert(T, 0.0625), convert(T, 0.5), convert(T, 0.5), convert(T, 2)),
+        SD2{T}(-convert(T, 0.03125) * fmax, -convert(T, 0.25) * fmax,
+            -convert(T, 0.25) * fmax, -fmax))
+    @_check isfinite(fma_sd2_d12.val) && isfinite(fma_sd2_d12.d1) &&
+            isfinite(fma_sd2_d12.d2) && isfinite(fma_sd2_d12.d12) &&
+            isapprox(fma_sd2_d12.d12, fmax; rtol = convert(T, 8) * eps(T))
+    fma_sd2_sw = fma(
+        SD2{T}(convert(T, 0.0625), convert(T, 0.5), convert(T, 0.5), convert(T, 2)),
+        SD2{T}(fmax, zero(T), zero(T), zero(T)),
+        SD2{T}(-convert(T, 0.03125) * fmax, -convert(T, 0.25) * fmax,
+            -convert(T, 0.25) * fmax, -fmax))
+    @_check isfinite(fma_sd2_sw.d12) &&
+            isapprox(fma_sd2_sw.d12, fmax; rtol = convert(T, 8) * eps(T))
+    fma_sd2_cross = fma(
+        SD2{T}(zero(T), fmax, fmax, zero(T)),
+        SD2{T}(zero(T), one(T), one(T), zero(T)),
+        SD2{T}(zero(T), zero(T), zero(T), -fmax))
+    @_check isfinite(fma_sd2_cross.d12) &&
+            isapprox(fma_sd2_cross.d12, fmax; rtol = convert(T, 8) * eps(T))
+    cdp_fma2 = ConvexDissipationPotential(_TestCustomPot(:fma_abs2, zero(T), zero(T)))
+    JR_fa75, JZ_fa75 = MHD._eval_potential_flux(
+        cdp_fma2, (convert(T, 0.75), zero(T)), z_pt_fma)
+    @_check isfinite(JR_fa75) &&
+            isapprox(JR_fa75, convert(T, 0.75); rtol = convert(T, 8) * eps(T)) &&
+            iszero(JZ_fa75)
+    JR_fa25, JZ_fa25, dJR_fa25, dJZ_fa25 = MHD._eval_potential_flux_jvp(
+        cdp_fma2, convert(T, 0.25), zero(T), one(T), zero(T),
+        convert(T, 10), zero(T), convert(T, 100), zero(T),
+        zero(T), zero(T), zero(T), zero(T), zero(T), zero(T),
+        one(T), zero(T), one(T), zero(T))
+    @_check isfinite(JR_fa25) && isfinite(dJR_fa25) && iszero(JZ_fa25) &&
+            iszero(dJZ_fa25) &&
+            isapprox(JR_fa25, convert(T, 0.25); rtol = convert(T, 8) * eps(T)) &&
+            isapprox(dJR_fa25, one(T); rtol = convert(T, 8) * eps(T))
+    # Exact FMA cancellation of (1 + eps) * (1 - eps) - 1 == -eps^2 in both argument orders
+    eps_fm = eps(T)
+    e2_fm = -(eps_fm * eps_fm)
+    f1_a = fma(
+        SD{T}(one(T) + eps_fm, zero(T)),
+        SD{T}(one(T) - eps_fm, one(T) - eps_fm),
+        SD{T}(-one(T), -one(T)))
+    f1_b = fma(
+        SD{T}(one(T) - eps_fm, one(T) - eps_fm),
+        SD{T}(one(T) + eps_fm, zero(T)),
+        SD{T}(-one(T), -one(T)))
+    @_check f1_a.deriv == e2_fm && f1_b.deriv == e2_fm
+    f2_a = fma(
+        SD2{T}(one(T) + eps_fm, zero(T), zero(T), zero(T)),
+        SD2{T}(one(T) - eps_fm, one(T) - eps_fm, one(T) - eps_fm, one(T) - eps_fm),
+        SD2{T}(-one(T), -one(T), -one(T), -one(T)))
+    f2_b = fma(
+        SD2{T}(one(T) - eps_fm, one(T) - eps_fm, one(T) - eps_fm, one(T) - eps_fm),
+        SD2{T}(one(T) + eps_fm, zero(T), zero(T), zero(T)),
+        SD2{T}(-one(T), -one(T), -one(T), -one(T)))
+    @_check f2_a.d1 == e2_fm && f2_a.d2 == e2_fm && f2_a.d12 == e2_fm &&
+            f2_b.d1 == e2_fm && f2_b.d2 == e2_fm && f2_b.d12 == e2_fm
+
     # 6. _ScalarDual2 sqrt/cbrt/log/log1p inactive direction guard (Inf*0 -> 0, NaN propagates)
     for x_inf in (
         SD2{T}(one(T), T(Inf), zero(T), zero(T)),
@@ -2183,6 +2261,62 @@ function _test_scalardual_extremes(::Type{T}, mR, mZ) where {T <: AbstractFloat}
     _, _, dJR_ex, dJZ_ex = MHD._sol_flux_jvp(
         lim_rad, XR_ex, XZ_ex, XR_ex, XZ_ex, one(T), zero(T), one(T), zero(T))
     @_check isfinite(dJR_ex) && isfinite(dJZ_ex) && iszero(dJR_ex) && iszero(dJZ_ex)
+    # Nearly parallel perturbation retains compensated determinant accuracy (no product roundoff loss)
+    eps_np = eps(T)
+    for (XR_np, XZ_np, dXR_np, dXZ_np) in (
+        (one(T) + eps_np, one(T), one(T), one(T) - eps_np),
+        (one(T), one(T) + eps_np, one(T) - eps_np, one(T))
+    )
+        _, _, dJR_np, dJZ_np = MHD._sol_flux_jvp(
+            lim_rad, XR_np, XZ_np, dXR_np, dXZ_np, one(T), zero(T), one(T), zero(T))
+        XR_b, XZ_b = big(XR_np), big(XZ_np)
+        dXR_b, dXZ_b = big(dXR_np), big(dXZ_np)
+        sX_b = hypot(XR_b, XZ_b)
+        uR_b, uZ_b = XR_b / sX_b, XZ_b / sX_b
+        tau_b = big(kappa_rad) * sX_b
+        w_b = inv(tau_b)
+        Ds_b = hypot(w_b, big(1))
+        invDs_b = inv(Ds_b)
+        hu2_b = invDs_b * invDs_b
+        eta2_b = (w_b * invDs_b)^2
+        pp_b = (XZ_b * dXR_b - XR_b * dXZ_b) / sX_b
+        cX_b = invDs_b / sX_b
+        dJR_ref = T(cX_b * (eta2_b * dXR_b + hu2_b * pp_b * uZ_b))
+        dJZ_ref = T(cX_b * (eta2_b * dXZ_b - hu2_b * pp_b * uR_b))
+        @_check isfinite(dJR_np) && isfinite(dJZ_np) &&
+                isapprox(dJR_np, dJR_ref; rtol = convert(T, 16) * eps(T)) &&
+                isapprox(dJZ_np, dJZ_ref; rtol = convert(T, 16) * eps(T))
+    end
+    # Exact parallel perturbation with non-unit mantissa stays parallel (zero transverse leak)
+    XR_ep, XZ_ep = one(T) + eps_np, one(T)
+    _, _, dJR_ep, dJZ_ep = MHD._sol_flux_jvp(
+        lim_rad, XR_ep, XZ_ep, XR_ep, XZ_ep, one(T), zero(T), one(T), zero(T))
+    perp_leak_ep = abs(XZ_ep * dJR_ep - XR_ep * dJZ_ep) / hypot(XR_ep, XZ_ep)
+    @_check perp_leak_ep <= convert(T, 8) * eps(T) * hypot(dJR_ep, dJZ_ep)
+    # Generic Dual-typed SOL JVP at extreme Tv avoids XZ*dXR overflow and q_Ds/sX underflow
+    Tv_du = T === Float64 ? ldexp(one(T), -300) : ldexp(one(T), -40)
+    XR_du = (one(T) / Tv_du) / Tv_du
+    XZ_du = XR_du
+    nv_q1 = T === Float64 ? ldexp(one(T), 450) : ldexp(one(T), 60)
+    for (lim_du, nv_du, dXR_du, dXZ_du) in (
+        (MHD._SOLFluxLimiter{T}(one(T), one(T)), one(T), XR_du, zero(T)),
+        (MHD._SOLFluxLimiter{T}(kappa_rad, one(T)), nv_q1, XR_du, convert(T, 0.5) * XR_du)
+    )
+        _, _, dJR_sc, dJZ_sc = MHD._sol_flux_jvp(
+            lim_du, XR_du, XZ_du, dXR_du, dXZ_du, nv_du, zero(T), Tv_du, zero(T))
+        _, _, dJR_du, dJZ_du = MHD._sol_flux_jvp(
+            lim_du, ForwardDiff.Dual(XR_du, zero(T)), ForwardDiff.Dual(XZ_du, zero(T)),
+            ForwardDiff.Dual(dXR_du, one(T)), ForwardDiff.Dual(dXZ_du, zero(T)),
+            ForwardDiff.Dual(nv_du, zero(T)), ForwardDiff.Dual(zero(T), zero(T)),
+            ForwardDiff.Dual(Tv_du, zero(T)), ForwardDiff.Dual(zero(T), zero(T)))
+        @_check isfinite(ForwardDiff.value(dJR_du)) &&
+                isfinite(ForwardDiff.value(dJZ_du)) &&
+                isfinite(ForwardDiff.partials(dJR_du, 1)) &&
+                isfinite(ForwardDiff.partials(dJZ_du, 1)) &&
+                isapprox(ForwardDiff.value(dJR_du), dJR_sc; rtol = convert(T, 16) *
+                                                                   eps(T)) &&
+                isapprox(ForwardDiff.value(dJZ_du), dJZ_sc; rtol = convert(T, 16) * eps(T))
+    end
 
     # 8. Custom potential / gradient dual-signature setup guards and constant callbacks
     _check_throws(
@@ -2414,9 +2548,21 @@ function _test_cdp_dirichlet_wall(::Type{T}, mR, mZ, dt::T) where {T <: Abstract
 
             if i == 1 || i == nR_f || j == 1 || j == nZ_f
                 @_check iszero(Mu_st[i, j])
-                @_check r_st[i, j] == st_u[i, j] - lift_st[i, j]
+                @_check r_st[i, j] == -(st_u[i, j] - lift_st[i, j])
             end
         end
+        # Nonzero off-lift boundary perturbation verifies exact boundary residual sign -(u - lift)
+        u_off = copy(u_dir)
+        st_off = field_view(u_off, lay, :stilde)
+        st_off[1, 1] += convert(T, 0.25)
+        st_off[2, 1] -= convert(T, 0.125)
+        r_off = Vector{T}(undef, state_length(m_dir))
+        residual!(r_off, m_dir, u_off)
+        r_st_off = field_view(r_off, lay, :stilde)
+        @_check !iszero(st_off[1, 1] - lift_st[1, 1]) &&
+                r_st_off[1, 1] == -(st_off[1, 1] - lift_st[1, 1])
+        @_check !iszero(st_off[2, 1] - lift_st[2, 1]) &&
+                r_st_off[2, 1] == -(st_off[2, 1] - lift_st[2, 1])
         # Mass boundary DOFs remain unpinned (nonzero mass row)
         @_check abs(Mu_m[1, 1]) > zero(T)
 
