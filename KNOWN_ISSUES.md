@@ -696,3 +696,16 @@
   component to `Inf`.
 - **kind:** found late
 - **found:** 2026-12-10 (`ConvexDissipationPotential` custom-AD clause)
+
+### K64 · Non-`AbstractFloat` fallback of `Base.fma` on `_ScalarDual` and `_ScalarDual2` computes derivative sums without `fma`, losing exact cancellation under `ForwardDiff.Dual`
+
+- **location:** `src/models/metriplectic_relaxation.jl` `fma(a.val, b.val, c.val), a.deriv * b.val + a.val * b.deriv + c.deriv)`
+- **evidence:** When `R` is not an `AbstractFloat` (for example `R === ForwardDiff.Dual` when
+  differentiating `residual!` with `ForwardDiff`), the fallback branch of `Base.fma` on
+  `_ScalarDual{R}` and `_ScalarDual2{R}` evaluates `a.deriv * b.val + a.val * b.deriv + c.deriv`
+  (and the analogous `d1`, `d2`, and `d12` sums) without `fma` or scaled expansion summation.
+  Differentiating a custom `ConvexDissipationPotential` that relies on exact FMA cancellation
+  (such as `(1 + eps(T)) * (1 - eps(T)) - 1 == -eps(T)^2`) through `ForwardDiff.Dual` therefore
+  loses exact `-eps(T)^2` cancellation in the derivative components.
+- **kind:** found late
+- **found:** 2026-12-10 (`ConvexDissipationPotential` custom-AD clause)
