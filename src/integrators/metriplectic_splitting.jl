@@ -1505,7 +1505,13 @@ function _viscous_substep_core!(
     _mt_apply_S_m_precomputed!(pw.Ap, model, x, w; add = false)
     SimpleSplines.mass_solve!(pw.tmp_ps, model.M_dir_mu, pw.Ap, w.work_dir)
 
-    if !(all(isfinite, x) && all(isfinite, pw.tmp_ps) && all(isfinite, w.H_m_hat))
+    dx = w.H_m_hat
+    @inbounds for idx in eachindex(w.tmp_f2, st_prev, dx)
+        w.tmp_f2[idx] = st_prev[idx] + dx[idx]
+    end
+
+    if !(all(isfinite, x) && all(isfinite, pw.tmp_ps) && all(isfinite, dx) &&
+         all(isfinite, w.tmp_f2))
         return (;
             converged = false,
             status = GeometricSolvers.NONFINITE,
@@ -1521,22 +1527,16 @@ function _viscous_substep_core!(
     st_next = field_view(u_next, lay, :stilde)
     vp_next = field_view(u_next, lay, :varpi)
     phi_next = field_view(u_next, lay, :phi)
-    dx = w.H_m_hat
 
     if partial_alias
         copyto!(w.tmp_f, m_prev)
-        @inbounds for idx in eachindex(w.tmp_f2, st_prev, dx)
-            w.tmp_f2[idx] = st_prev[idx] + dx[idx]
-        end
         copyto!(m_next, w.tmp_f)
         copyto!(st_next, w.tmp_f2)
     else
         if u_next !== u_prev
             copyto!(m_next, m_prev)
         end
-        @inbounds for idx in eachindex(st_next, st_prev, dx)
-            st_next[idx] = st_prev[idx] + dx[idx]
-        end
+        copyto!(st_next, w.tmp_f2)
     end
     copyto!(vp_next, pw.tmp_ps)
     copyto!(phi_next, x)

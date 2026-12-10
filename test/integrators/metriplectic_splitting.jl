@@ -3316,3 +3316,68 @@ end
     U16_2_1 = sum(Float32.(m16_2) .* Float32.(T16_2_out))
     @test abs(U16_2_1 - U16_2_0) / U16_2_0 <= Float32(4 * eps(Float16))
 end
+
+@testset "viscous_substep!: post-heating stilde + dx overflow returns NONFINITE without mutation (Float64 & Float32)" begin
+    for T in (Float64, Float32)
+        mR, mZ = _mt4_meshes(T, 4, 4)
+        gamma_ov = T === Float64 ? 1.0 + 1e-12 : 1.0f0 + 1.0f-5
+        model = MetriplecticMHDPotential(
+            mR, mZ, 2; gamma = gamma_ov, dissipation = JorekViscosity(convert(T, 0.05)))
+        n = state_length(model)
+        lay = layout(model)
+
+        u_prev = zeros(T, n)
+        field_view(u_prev, lay, :m) .= (T === Float64 ? 1e296 : 1.0f33)
+        field_view(u_prev, lay, :stilde) .= prevfloat(floatmax(T), 10)
+        field_view(u_prev, lay, :phi)[2, 2] = one(T)
+        dt_sub = T === Float64 ? 1e290 : 1.0f30
+
+        # Disjoint output sentinel remains completely untouched on stilde + dx overflow
+        sentinel = fill(convert(T, -7.25), n)
+        u_out = copy(sentinel)
+        res = viscous_substep!(u_out, model, u_prev, dt_sub)
+        @test !res.converged
+        @test res.status == GeometricSolvers.NONFINITE
+        @test u_out == sentinel
+        @test eltype(u_out) === T
+
+        # In-place aliasing (u_next === u_prev) preserves u_prev on stilde + dx overflow
+        u_inp = copy(u_prev)
+        res_inp = viscous_substep!(u_inp, model, u_inp, dt_sub)
+        @test !res_inp.converged
+        @test res_inp.status == GeometricSolvers.NONFINITE
+        @test u_inp == u_prev
+        @test eltype(u_inp) === T
+
+        # Partial-overlap aliasing preserves the entire backing buffer on stilde + dx overflow
+        buf = fill(convert(T, -3.5), n + 4)
+        u_p1 = @view buf[1:n]
+        u_p2 = @view buf[2:(n + 1)]
+        copyto!(u_p1, u_prev)
+        buf_orig = copy(buf)
+        res_pa = viscous_substep!(u_p2, model, u_p1, dt_sub)
+        @test !res_pa.converged
+        @test res_pa.status == GeometricSolvers.NONFINITE
+        @test buf == buf_orig
+        @test eltype(u_p2) === T
+
+        # MetriplecticStrangSplitting(; viscous_substep = true) catches overflow in the first half-step
+        u_prev_proj = copy(u_prev)
+        field_view(u_prev_proj, lay, :varpi)[2, 2] = T === Float64 ? 1e301 : 1.0f38
+        project_constraints!(u_prev_proj, model)
+        r_direct = viscous_substep!(copy(u_prev_proj), model, u_prev_proj, dt_sub)
+        @test !r_direct.converged && r_direct.status == GeometricSolvers.NONFINITE
+
+        meth = MetriplecticStrangSplitting(; viscous_substep = true)
+        u_str = copy(u_prev_proj)
+        cache = init_integrator(model, meth, u_str, convert(T, 2) * dt_sub)
+        st = step!(u_str, cache; throw_on_failure = false)
+        @test st.code == GeometricSolvers.NONFINITE
+        @test u_str == u_prev_proj
+        @test eltype(u_str) === T
+        @test st.iterations == r_direct.cg_iterations + r_direct.heat_iterations
+        @test isfinite(st.fnorm)
+        @test_throws r"first dissipative half-step failed" step!(
+            copy(u_prev_proj), cache; throw_on_failure = true)
+    end
+end
