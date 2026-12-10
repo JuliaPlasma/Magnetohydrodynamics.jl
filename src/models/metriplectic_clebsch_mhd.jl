@@ -2,14 +2,15 @@
 #   - MetriplecticMHDClebsch (Formulation IIIa): minimal 2-pair thermal-displacement Clebsch
 #     (m, stilde, alpha, lambda, phi) with Noether-momentum entropy S = int stilde dmu.
 #   - MetriplecticMHDAugmentedClebsch (Formulation IIIb): 8-dynamical-field Lin-label Clebsch
-#     (m, stilde, a, b, alpha, lambda, pi_a, pi_b, phi) with {a, b} == 1, polynomial
+#     (m, stilde, a, b, alpha, lambda, pi_a, pi_b, phi) with domain-averaged {a, b} == 1
+#     (pointwise {a, b} approx 1 to B-spline approximation accuracy), polynomial
 #     singularity-free metriplectic lift, gauge-compensated dissipative force supporting
 #     JorekViscosity, NewtonianViscosity, OnsagerDiffusion, and CompositeDissipation,
 #     and exact gauge re-initialization reinitialize_labels!.
 
 # ---------------------------------------------------------------------------
 # Internal helpers: 1D spectral K_R solver, cumulative GL integration, and
-# endpoint-exact canonical Lin-label initialization (a = ln R, b = Z)
+# endpoint-exact canonical Lin-label initialization (a = ln(R / R_min), b = Z)
 # ---------------------------------------------------------------------------
 
 struct _ClebschKRData{T}
@@ -24,7 +25,7 @@ end
 # Build the discrete projected stiffness eigenpairs (K_R_proj, M_R_1) and (K_Z_proj, M_Z_1)
 # where K_R_proj = D_R' M_{R,free,mu}^{-1} D_R and K_Z_proj = D_Z' M_{Z,free}^{-1} D_Z match
 # the exact discrete composition (T_bar(a, M_free_mu^{-1} r_pia) + T_bar(b, M_free_mu^{-1} r_pib))
-# on canonical Lin labels (a, b) = (ln R, Z).
+# on canonical Lin labels (a, b) = (ln(R / R_min), Z).
 function _build_clebsch_kr_data(fs_f::FieldSpace{T}, fs_d::FieldSpace{T}) where {T}
     qR_f, qZ_f = SimpleSplines.quadratures(fs_f.quadrature)
     qR_d, qZ_d = SimpleSplines.quadratures(fs_d.quadrature)
@@ -4547,8 +4548,9 @@ function reinitialize_labels!(
     vp_res = w.tmp_d2
     SimpleSplines.mass_solve!(vp_res, model.M_dir_mu, w.tmp_d, w.work_dir)
 
-    # Stage reset labels (a, b) <- (ln R, Z), reconstructed (pi_a, pi_b), and constraint
-    # projection into a temporary copy and commit to u only after project_constraints! succeeds.
+    # Stage reset labels (a, b) <- (ln(R / R_min), Z), reconstructed (pi_a, pi_b), and
+    # constraint projection into a temporary copy; commit to u only after project_constraints!
+    # succeeds.
     u_tmp = copy(u)
     copyto!(field_view(u_tmp, lay, :a), model.a_init)
     copyto!(field_view(u_tmp, lay, :b), model.b_init)

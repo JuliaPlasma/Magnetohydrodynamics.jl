@@ -677,3 +677,36 @@
   `0`, causing `_verify_invariants` to fail with `energy = 1.0`.
 - **kind:** found late
 - **found:** 2026-12-09 (`MetriplecticMHDPotential` `invariants` and `_verify_invariants` extreme-scale clause)
+
+### K62 · Discrete-gradient thermodynamics helpers multiply `V_eff` outside `exp(...)`, overflowing to `Inf`/`NaN` at extreme `gamma` when `V_eff * exp(...)` is finite
+
+- **location:** `src/models/thermodynamics.jl` `function _dg_s_step_val(`, `src/models/thermodynamics.jl` `function _dg_s_step_with_partials(`, `src/models/thermodynamics.jl` `function _dg_m_step_val(`, and `src/models/thermodynamics.jl` `function _dg_m_step_with_partials(`
+- **evidence:** The shared discrete-gradient helpers evaluate `V_eff * exp(...)` instead of folding
+  `log(V_eff)` inside `exp(...)`. On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) at
+  `gamma = 101.0`, `m .= 2.0`, `stilde .= 13.0` (`V_q[1] = 1.5777972472810775e-198`),
+  `invariants`, `residual!`, and `jvp!` remain finite (`internal_energy = 7.038011528408155e112`,
+  `min_temperature = 2.45437590909682e108`), whereas
+  `dg_internal_energy(2.0, 13.0, 2.0, 13.0, V_q[1], 101.0)` returns
+  `(-Inf, 3.912586909354758e116)`, `_dg_m_step_with_partials(2.0, 2.0, 13.0, V_q[1], 101.0)`
+  returns `(-Inf, Inf, NaN)`, `_dg_s_step_val(2.0, 14.5, 14.5, V_q[1], 101.0)` returns `Inf`,
+  `_dg_s_step_with_partials(2.0, 14.5, 14.5, V_q[1], 101.0)` returns `(Inf, -Inf, Inf)`,
+  `dg_residual!` produces `36` `Inf` entries on `MetriplecticMHDAugmentedClebsch` (`16` `NaN` on
+  `MetriplecticMHDPotential`), and `dg_jvp!` produces `36` `NaN` entries on
+  `MetriplecticMHDAugmentedClebsch`.
+- **kind:** found late
+- **found:** 2026-12-10 (PR #18)
+
+### K63 · `_has_injective_dest` treats non-`SubArray` structured array wrappers such as `vec(Symmetric(...))` as injective destinations in `reinitialize_labels!`
+
+- **location:** `src/models/metriplectic_clebsch_mhd.jl` `function _has_injective_dest(a::AbstractArray)` (called by `src/models/metriplectic_clebsch_mhd.jl` `function reinitialize_labels!(`)
+- **evidence:** The fallback `_has_injective_dest(a::AbstractArray)` recurses into `parent(a)`
+  without inspecting wrapper-induced aliasing outside `SubArray`. On a `3×3` `p = 1`
+  `MetriplecticMHDAugmentedClebsch` (`n = 132`), `S = Symmetric(ones(12, 12))` and
+  `sv = view(vec(S), 1:132)` both return `_has_injective_dest(...) === true` because `parent(S)` is
+  a `Matrix{Float64}`; `reinitialize_labels!(sv, model)` therefore passes the destination aliasing
+  guard, performs the staged reconstruction and `project_constraints!`, and fails during the final
+  `copyto!(u, u_tmp)` with
+  `ArgumentError("Cannot set a non-diagonal index in a symmetric matrix")` (and would allow aliased
+  writes on a mutable custom non-`SubArray` aliasing wrapper).
+- **kind:** found late
+- **found:** 2026-12-10 (PR #18)
