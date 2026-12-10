@@ -765,8 +765,10 @@ function logmean_heat_step!(
                             end
                         end
                         if ok_trial
+                            # Reuse dead derivative buffer dTbar_dT as trial-temperature scratch
+                            # (untouched when need_deriv = false) so T_cur stays intact across halvings.
                             rn_trial = _eval_logmean_heat_residual!(
-                                res_trial, T_cur, T_bar, dTbar_dT, xi_trial, T_prev, c, L,
+                                res_trial, dTbar_dT, T_bar, dTbar_dT, xi_trial, T_prev, c, L,
                                 alpha_L_row, k_T, k_L_row, comp_nodes, comp_offset, nc,
                                 log_min, log_max; need_deriv = false)
                             if isfinite(rn_trial) && (rn_trial < rn || rn_trial <= tol)

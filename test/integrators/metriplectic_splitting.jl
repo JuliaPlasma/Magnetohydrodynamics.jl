@@ -220,7 +220,7 @@ end
             T0_q = _mt4_quad_temperatures(mod, u0)
             dt_big = convert(T, 10.0)
 
-            # Must-fail control (MU1): raw 4-iteration CG without Rayleigh-Ritz breaks First Law by > 1e-4
+            # Must-fail control: raw 4-iteration CG without Rayleigh-Ritz breaks First Law by > 1e-4
             u_raw = similar(u0)
             res_raw = viscous_substep!(
                 u_raw, mod, u0, dt_big; cg_maxiter = 4, rayleigh_ritz = false)
@@ -252,7 +252,7 @@ end
             @test norm(u_rr .- u0) > convert(T, 1e-3)
             @test _mt4_elliptic_residual(mod, u_rr) <= 64 * eps(T)
 
-            # 2D Galerkin optimality (kills 1D-only c2 = 0 projection D1):
+            # 2D Galerkin optimality (rules out a 1D-only c2 = 0 projection):
             # (A_LHS * phi_rr - b_rhs) must be orthogonal to both phi0 and phi_raw
             lay_m = layout(mod)
             phi0_v = field_view(u0, lay_m, :phi)
@@ -555,11 +555,11 @@ end
 # 2. logmean_heat_step! (Theorem 7.3)
 # ---------------------------------------------------------------------------
 
-@testset "logmean_heat_step!: Theorem 7.3 bounds, conservation, MU2 & MU4 controls" begin
+@testset "logmean_heat_step!: Theorem 7.3 bounds, conservation, midpoint & backtracking controls" begin
     for T in (Float64, Float32)
         n = 8
         gamma = convert(T, 5) / convert(T, 3)
-        # Non-unit weights and masses (D12) plus canonical T_blob/T_bg = 100 profile
+        # Canonical T_blob/T_bg = 100 profile on uniform chain Laplacian
         m_unit = ones(T, n)
         L_unit = _mt4_chain_laplacian(T, n)
         T_init = convert.(T, [1.0, 1.0, 1.0, 100.0, 100.0, 1.0, 1.0, 1.0])
@@ -596,14 +596,14 @@ end
             @test maximum(abs.(T_next .- T_init)) > convert(T, 1e-3)
         end
 
-        # Must-fail control (MU2): arithmetic-midpoint Crank-Nicolson at dt = 100 gives T < -1
+        # Must-fail control: arithmetic-midpoint Crank-Nicolson at dt = 100 gives T < -1
         dt_huge = convert(T, 100.0)
         C_diag = Diagonal(c_unit)
         T_cn = (C_diag + convert(T, 0.5) * dt_huge * L_unit) \
                ((C_diag - convert(T, 0.5) * dt_huge * L_unit) * T_init)
         @test minimum(T_cn) < -one(T)
 
-        # Verify MU4: dropping backtracking fails convergence at dt = 1e4 on T_blob/T_bg = 100
+        # Must-fail control: dropping backtracking fails convergence at dt = 1e4 on T_blob/T_bg = 100
         T_nobt = copy(T_init)
         res_nobt = logmean_heat_step!(
             T_nobt, T_init, m_unit, L_unit, convert(T, 1e4);
@@ -611,7 +611,7 @@ end
         @test !res_nobt.converged
         @test T_nobt == T_init
 
-        # Non-unit m, mu, kappa, and weighted L (D12)
+        # Heterogeneous non-unit m, mu, kappa, and weighted L
         m_het = convert.(T, [0.7, 1.3, 2.1, 0.9, 1.8, 1.1, 2.4, 0.8])
         mu_het = convert.(T, [0.5, 0.8, 1.2, 0.9, 1.4, 0.7, 1.1, 0.6])
         L_het = _mt4_chain_laplacian(T, n; weights = [0.6, 1.4, 0.9, 2.1, 0.7, 1.3, 1.1])
@@ -638,7 +638,7 @@ end
         @test res_k0.iterations == 0
         @test T_k0 == T_init
 
-        # Scale invariance across T, m, and kappa + non-default gamma != 5/3 (kills DM3) + reltol != 0
+        # Scale invariance across T, m, and kappa + non-default gamma != 5/3 + reltol != 0
         T_s_lo = convert(T, T === Float64 ? 1e-12 : 1.0f-8) .* T_init
         T_s_lo_out = similar(T_s_lo)
         r_s_lo = logmean_heat_step!(
@@ -667,7 +667,7 @@ end
             T_s_hi_out, T_s_hi, m_unit, L_unit, convert(T, 100.0); workspace = ws)
         @test r_s_hi.converged && r_s_hi.iterations > 0
 
-        # Non-default gamma = 1.4 (distinct from 5/3, kills DM3) and reltol != 0
+        # Non-default gamma = 1.4 (distinct from 5/3) and reltol != 0
         gamma_14 = convert(T, 1.4)
         c_14 = m_unit ./ (gamma_14 - one(T))
         T_g14 = similar(T_init)
@@ -869,7 +869,7 @@ end
             @test norm(J_an .- J_ad) <= 8 * eps(T) * max(opnorm(J_ad, 2), one(T))
         end
 
-        # Soret-dip tests verify intermediate iterate tracking (kills D2 on both min_m and min_T)
+        # Soret-dip tests verify intermediate iterate tracking for both min_m and min_T
         m_uni = ones(T, n)
         T_grad = convert.(T, [1.0, 1.0, 20.0, 20.0, 1.0, 1.0])
         mo_dm = similar(m_uni)
@@ -1049,7 +1049,7 @@ end
 # 4. MetriplecticStrangSplitting (Remark 7.2)
 # ---------------------------------------------------------------------------
 
-@testset "MetriplecticStrangSplitting: 2nd-order accuracy, laws, T-parity, MU3 control" begin
+@testset "MetriplecticStrangSplitting: 2nd-order accuracy, laws, T-parity, Lie-Trotter control" begin
     @test MetriplecticStrangSplitting() isa AbstractTimeIntegrator
     @test stages(MetriplecticStrangSplitting()) == 3
     @test_throws r"^ArgumentError: MetriplecticStrangSplitting: cg_maxiter" MetriplecticStrangSplitting(;
@@ -1192,7 +1192,7 @@ end
             @test norm(Tu_dh2 .- u_dh1) / max(norm(u_dh1), one(T)) < eq_tol
         end
 
-        # 4d. 2nd-order temporal accuracy vs fine-dt DiscreteGradient() reference + Lie-Trotter MU3 control
+        # 4d. 2nd-order temporal accuracy vs fine-dt DiscreteGradient() reference + Lie-Trotter control
         diss_conv = CompositeDissipation(
             JorekViscosity(convert(T, 0.04)),
             NewtonianViscosity(convert(T, 0.01), convert(T, 0.005)),
@@ -1234,7 +1234,7 @@ end
         @test ord1 > 1.85
         @test ord2 > 1.85
 
-        # Must-fail control (MU3): Lie-Trotter (Phi_diss(dt) ∘ Phi_rev(dt)) drops order from 2 to 1!
+        # Must-fail control: Lie-Trotter (Phi_diss(dt) ∘ Phi_rev(dt)) drops order from 2 to 1!
         errs_lt = Float64[]
         for ns in (1, 2, 4)
             dt_s = T_end / convert(T, ns)
@@ -1255,7 +1255,7 @@ end
         @test 0.85 < ord_lt < 1.25
 
         # Also test viscous_substep = true mode inside MetriplecticStrangSplitting against
-        # independent fine-dt DiscreteGradient() reference (kills D1) + rayleigh_ritz = false (kills DM1)
+        # independent fine-dt DiscreteGradient() reference and rayleigh_ritz = false forwarding
         mod_vj = MetriplecticMHDPotential(
             mR, mZ, 2; dissipation = JorekViscosity(convert(T, 0.04)))
         u0_vj = _mt4_blob_state(mod_vj; phi0 = convert(T, 0.06), vp_amp = convert(T, 0.04))
@@ -1290,7 +1290,7 @@ end
         @test log2(errs_vj[1] / errs_vj[2]) > 1.85
         @test errs_vj[2] < 0.03
 
-        # Verify rayleigh_ritz = false is forwarded through MetriplecticStrangSplitting (kills DM1)
+        # Verify rayleigh_ritz = false is forwarded through MetriplecticStrangSplitting
         mR6, mZ6 = _mt4_meshes(T, 6, 6)
         mod_dm1 = MetriplecticMHDPotential(
             mR6, mZ6, 2; dissipation = JorekViscosity(convert(T, 0.08)))
@@ -1312,7 +1312,7 @@ end
         @test abs(inv_dm1_off.energy - inv_dm1_0.energy) / abs(inv_dm1_0.energy) >
               convert(T, 1e-4)
 
-        # Verify step! and integrate! honor dt != cache.dt (kills DM2)
+        # Verify step! and integrate! honor dt != cache.dt
         c_dt_ov = init_integrator(
             mod_conv, MetriplecticStrangSplitting(), u0_c, convert(T, 0.04);
             linsolve = ls_conv, f_abstol = tol_conv)
@@ -2016,6 +2016,84 @@ end
                 similar(m4), T_bad, m4, L4, one(T))
             @test_throws r"^ArgumentError: logmean_heat_step!: dt must be" logmean_heat_step!(
                 similar(m4), T[1, 2, 1, 1], m4, L4, bad_v)
+        end
+
+        # Multi-halving backtracking in logmean_heat_step! (preserves T_cur across rejected trials)
+        let
+            L3 = T[1.0 -1.0 0.0; -1.0 51.0 -50.0; 0.0 -50.0 50.0]
+            Tp3 = T[6000.0, 0.02, 750.0]
+            m3 = T[76.0, 4.0, 0.25]
+            dt3 = convert(T, 2500.0)
+            c3 = m3 ./ (gamma - one(T))
+            ws_lm3 = LogMeanHeatWorkspace(3, T)
+            T_bt = similar(Tp3)
+            res_bt = logmean_heat_step!(
+                T_bt, Tp3, m3, L3, dt3; gamma = gamma, kappa = one(T), workspace = ws_lm3)
+            @test res_bt.converged === true
+            @test res_bt.status == GeometricSolvers.SUCCESS
+            @test eltype(T_bt) === T
+            @test all(isfinite, T_bt)
+            @test minimum(T_bt) > zero(T)
+            @test T_bt != Tp3
+            U_bt0 = dot(c3, Tp3)
+            U_bt1 = dot(c3, T_bt)
+            U_bt_tol = T === Float64 ? 1e-12 : convert(T, 5e-4)
+            @test abs(U_bt1 - U_bt0) / U_bt0 < U_bt_tol
+            dS_bt = sum(c3 .* log.(T_bt ./ Tp3))
+            @test dS_bt >= zero(T)
+            T_bar_bt = logmean.(Tp3, T_bt)
+            T_min_bt = minimum(Tp3)
+            T_max_bt = maximum(Tp3)
+            bd_bt_tol = T === Float64 ? 1e-12 : convert(T, 1e-4)
+            @test minimum(T_bar_bt) >= T_min_bt - bd_bt_tol
+            @test maximum(T_bar_bt) <= T_max_bt + bd_bt_tol
+            @test all(T_bt .>= Tp3 .* exp.(-Tp3 ./ T_min_bt))
+            # Skipped where a run forces --check-bounds=yes
+            if Base.JLOptions().check_bounds != 1
+                f_lm_bt = (tn, tp, mv, Lm, d, w) -> logmean_heat_step!(
+                    tn, tp, mv, Lm, d; gamma = gamma, kappa = one(T), workspace = w)
+                @test _mt4_alloc6(f_lm_bt, T_bt, Tp3, m3, L3, dt3, ws_lm3) == 0
+            end
+
+            # Non-power-of-2 and near-floatmax/floatmin shifted multi-halving profiles
+            scaled_bt_profiles = (
+                convert(T, 3.7e8) .* Tp3,
+                convert(T, 3.7e-8) .* Tp3,
+                (floatmax(T) / convert(T, 1e6)) .* (Tp3 ./ maximum(Tp3)),
+                (floatmin(T) * convert(T, 1e6)) .* (Tp3 ./ minimum(Tp3))
+            )
+            for Tp_sc in scaled_bt_profiles
+                T_sc_out = similar(Tp_sc)
+                res_sc = logmean_heat_step!(
+                    T_sc_out, Tp_sc, m3, L3, dt3;
+                    gamma = gamma, kappa = one(T), workspace = ws_lm3)
+                @test res_sc.converged === true
+                @test res_sc.status == GeometricSolvers.SUCCESS
+                @test eltype(T_sc_out) === T
+                @test all(isfinite, T_sc_out)
+                @test minimum(T_sc_out) > zero(T)
+                k_sc = exponent(maximum(Tp_sc))
+                U_sc0 = dot(c3, ldexp.(Tp_sc, -k_sc))
+                U_sc1 = dot(c3, ldexp.(T_sc_out, -k_sc))
+                @test abs(U_sc1 - U_sc0) / U_sc0 < U_bt_tol
+                dS_sc = sum(c3 .* log.(ldexp.(T_sc_out, -k_sc) ./ ldexp.(Tp_sc, -k_sc)))
+                @test dS_sc >= zero(T)
+            end
+
+            # kappa = 0 exact identity on L3 and n = 1 cell ([0;;])
+            T_bt_k0 = zeros(T, 3)
+            res_bt_k0 = logmean_heat_step!(
+                T_bt_k0, Tp3, m3, L3, dt3;
+                gamma = gamma, kappa = zero(T), workspace = ws_lm3)
+            @test res_bt_k0.converged === true
+            @test res_bt_k0.iterations == 0
+            @test T_bt_k0 == Tp3
+            T_1cell_out = T[-1.0]
+            res_1cell = logmean_heat_step!(
+                T_1cell_out, T[3.25], T[1.5], T[0;;], dt3; gamma = gamma)
+            @test res_1cell.converged === true
+            @test res_1cell.iterations == 0
+            @test T_1cell_out == T[3.25]
         end
 
         # --- dual_mass_heat_step!: decoupled bounds, T_e2-free wide range, log-step cap, non-power-of-2, edge guards ---
