@@ -3118,6 +3118,162 @@ end
     @test r16_8.converged && r16_8.iterations >= 2
     @test T16_8[1] > Float16(1.12) && T16_8[8] < Float16(1.88)
 
+    # Stiff-row gate at delta = 1 and delta = 2 (e_dtkL_a == e_ca + 1 and e_ca + 2):
+    # Float32/Float16 bridged chains exercise the exact e_dtkL_a > e_ca threshold where
+    # bridge residuals sit below roundoff_floor; Float64 companion checks precision parity.
+    Tp32_sr = Float32[1, 1, 1.0f4, 1.0f4]
+    m32_sr = ones(Float32, 4)
+    for (dt_sr, T1_min) in ((ldexp(1.0f0, -17), 1.02f0), (ldexp(1.0f0, -16), 1.05f0))
+        T32_sr = zeros(Float32, 4)
+        r32_sr = logmean_heat_step!(
+            T32_sr, Tp32_sr, m32_sr, L32_b, dt_sr; gamma = 2.0f0)
+        @test r32_sr.converged && r32_sr.iterations >= 1
+        @test eltype(T32_sr) === Float32
+        @test all(isfinite, T32_sr) && all(T32_sr .> zero(Float32))
+        @test T32_sr[1] > T1_min
+        @test isapprox(sum(m32_sr .* T32_sr), sum(m32_sr .* Tp32_sr); rtol = 1.0f-5)
+    end
+
+    Tp16_sr = Float16[1, 1, 2, 2]
+    m16_sr = ones(Float16, 4)
+    for (dt_sr, T1_min) in (
+        (Float16(0.0625), Float16(1.01)), (Float16(0.125), Float16(1.03)))
+        T16_sr = zeros(Float16, 4)
+        r16_sr = logmean_heat_step!(
+            T16_sr, Tp16_sr, m16_sr, L16_32, dt_sr; gamma = Float16(2))
+        @test r16_sr.converged && r16_sr.iterations >= 1
+        @test eltype(T16_sr) === Float16
+        @test all(isfinite, T16_sr) && all(T16_sr .> zero(Float16))
+        @test T16_sr[1] > T1_min
+        U16_sr0 = sum(Float32.(m16_sr) .* Float32.(Tp16_sr))
+        U16_sr1 = sum(Float32.(m16_sr) .* Float32.(T16_sr))
+        @test abs(U16_sr1 - U16_sr0) / U16_sr0 <= Float32(4 * eps(Float16))
+    end
+
+    w64_sr = ldexp(1.0, 46)
+    L64_sr = Float64[w64_sr -w64_sr 0 0; -w64_sr (w64_sr + 1.0) -1.0 0;
+                     0 -1.0 (w64_sr + 1.0) -w64_sr; 0 0 -w64_sr w64_sr]
+    Tp64_sr = Float64[1, 1, 1e4, 1e4]
+    m64_sr = ones(Float64, 4)
+    for (dt_sr, T1_min) in ((ldexp(1.0, -45), 1.0 + 5e-11), (ldexp(1.0, -44), 1.0 + 1e-10))
+        T64_sr = zeros(Float64, 4)
+        r64_sr = logmean_heat_step!(
+            T64_sr, Tp64_sr, m64_sr, L64_sr, dt_sr; gamma = 2.0)
+        @test r64_sr.converged && r64_sr.iterations >= 1
+        @test eltype(T64_sr) === Float64
+        @test all(isfinite, T64_sr) && all(T64_sr .> 0.0)
+        @test T64_sr[1] > T1_min
+        @test isapprox(sum(m64_sr .* T64_sr), sum(m64_sr .* Tp64_sr); rtol = 1e-12)
+    end
+
+    # Weak MST edge detection uses max(k_L_row[e0], k_L_row[p0]): asymmetric stiff-endpoint
+    # chains in both orientations ensure neither endpoint scale alone misses the weak bridge.
+    for (T, w_hi_ep, w_lo_ep, m_hi_ep, dT_ep, tol_ep, min_gain) in (
+        (Float32, ldexp(1.0f0, 18), 8.0f0, 1.0f7, 1.0f-4, 1.0f-5, 4.0f-5),
+        (Float64, ldexp(1.0, 46), 8.0, 1e14, 1e-4, 1e-12, 4e-5),
+        (Float16, Float16(32), Float16(4), Float16(200), Float16(1), Float16(0),
+        Float16(0.4))
+    )
+        L_e0 = zeros(T, 4, 4)
+        for (i, j, w) in ((1, 2, w_hi_ep), (2, 3, one(T)), (3, 4, w_lo_ep))
+            L_e0[i, j] -= w
+            L_e0[j, i] -= w
+            L_e0[i, i] += w
+            L_e0[j, j] += w
+        end
+        Tp_e0 = T[one(T) + dT_ep, one(T) + dT_ep, one(T), one(T)]
+        m_e0 = T[m_hi_ep, m_hi_ep, one(T), one(T)]
+        To_e0 = zeros(T, 4)
+        r_e0 = logmean_heat_step!(
+            To_e0, Tp_e0, m_e0, L_e0, one(T); gamma = convert(T, 2))
+        @test r_e0.converged && r_e0.iterations >= 1
+        @test eltype(To_e0) === T
+        @test all(isfinite, To_e0) && all(To_e0 .> zero(T))
+        @test To_e0[3] - one(T) > min_gain
+        if T === Float16
+            U0_ep = sum(Float32.(m_e0) .* Float32.(Tp_e0))
+            U1_ep = sum(Float32.(m_e0) .* Float32.(To_e0))
+            @test abs(U1_ep - U0_ep) / U0_ep <= Float32(4 * eps(Float16))
+        else
+            @test isapprox(sum(m_e0 .* To_e0), sum(m_e0 .* Tp_e0); rtol = tol_ep)
+        end
+
+        L_p0 = zeros(T, 4, 4)
+        for (i, j, w) in ((1, 2, w_lo_ep), (2, 3, one(T)), (3, 4, w_hi_ep))
+            L_p0[i, j] -= w
+            L_p0[j, i] -= w
+            L_p0[i, i] += w
+            L_p0[j, j] += w
+        end
+        Tp_p0 = T[one(T), one(T), one(T) + dT_ep, one(T) + dT_ep]
+        m_p0 = T[one(T), one(T), m_hi_ep, m_hi_ep]
+        To_p0 = zeros(T, 4)
+        r_p0 = logmean_heat_step!(
+            To_p0, Tp_p0, m_p0, L_p0, one(T); gamma = convert(T, 2))
+        @test r_p0.converged && r_p0.iterations >= 1
+        @test eltype(To_p0) === T
+        @test all(isfinite, To_p0) && all(To_p0 .> zero(T))
+        @test To_p0[2] - one(T) > min_gain
+        if T === Float16
+            U0_ep = sum(Float32.(m_p0) .* Float32.(Tp_p0))
+            U1_ep = sum(Float32.(m_p0) .* Float32.(To_p0))
+            @test abs(U1_ep - U0_ep) / U0_ep <= Float32(4 * eps(Float16))
+        else
+            @test isapprox(sum(m_p0 .* To_p0), sum(m_p0 .* Tp_p0); rtol = tol_ep)
+        end
+    end
+
+    # Weak-cut threshold deduplication ignores earlier non-weak MST edges sharing the same
+    # exponent (Float16 exercises the deduplication guard below roundoff_floor; Float32 and
+    # Float64 companions verify cross-precision agreement).
+    T_gap4_ref64 = zeros(Float64, 5)
+    let
+        L5_64 = zeros(Float64, 5, 5)
+        for (i, j, w) in ((1, 2, 1.0), (2, 3, 1.0), (3, 4, 1.0), (4, 5, 32.0))
+            L5_64[i, j] -= w
+            L5_64[j, i] -= w
+            L5_64[i, i] += w
+            L5_64[j, j] += w
+        end
+        Tp5_64 = Float64[1, 1, 1, 2, 2]
+        m5_64 = Float64[1, 1, 1, 200, 200]
+        r5_64 = logmean_heat_step!(
+            T_gap4_ref64, Tp5_64, m5_64, L5_64, 1.0; gamma = 2.0)
+        @test r5_64.converged && r5_64.iterations >= 2
+        @test eltype(T_gap4_ref64) === Float64
+        @test all(isfinite, T_gap4_ref64) && all(T_gap4_ref64 .> 0.0)
+        @test T_gap4_ref64[3] > 1.55
+        @test isapprox(sum(m5_64 .* T_gap4_ref64), sum(m5_64 .* Tp5_64); rtol = 1e-12)
+    end
+    for T in (Float32, Float16)
+        L5_g4 = zeros(T, 5, 5)
+        for (i, j, w) in (
+            (1, 2, one(T)), (2, 3, one(T)), (3, 4, one(T)), (4, 5, convert(T, 32)))
+            L5_g4[i, j] -= w
+            L5_g4[j, i] -= w
+            L5_g4[i, i] += w
+            L5_g4[j, j] += w
+        end
+        Tp5_g4 = T[1, 1, 1, 2, 2]
+        m5_g4 = T[1, 1, 1, 200, 200]
+        To5_g4 = zeros(T, 5)
+        r5_g4 = logmean_heat_step!(
+            To5_g4, Tp5_g4, m5_g4, L5_g4, one(T); gamma = convert(T, 2))
+        @test r5_g4.converged && r5_g4.iterations >= 2
+        @test eltype(To5_g4) === T
+        @test all(isfinite, To5_g4) && all(To5_g4 .> zero(T))
+        @test To5_g4[3] > convert(T, 1.545)
+        @test isapprox(Float64(To5_g4[3]), T_gap4_ref64[3];
+            rtol = T === Float32 ? 1e-4 : 5e-3)
+        if T === Float16
+            U0_g4 = sum(Float32.(m5_g4) .* Float32.(Tp5_g4))
+            U1_g4 = sum(Float32.(m5_g4) .* Float32.(To5_g4))
+            @test abs(U1_g4 - U0_g4) / U0_g4 <= Float32(4 * eps(Float16))
+        else
+            @test isapprox(sum(m5_g4 .* To5_g4), sum(m5_g4 .* Tp5_g4); rtol = 1.0f-5)
+        end
+    end
+
     # 7. 16x16 Float16 identity matrix and Float16 asymmetric zero-row rejected;
     #    conservative 16x16 and 2x2 Float16 Laplacians transfer heat and conserve weighted energy
     L16_asym0 = Float16[Float16(1) Float16(-1) Float16(0);
