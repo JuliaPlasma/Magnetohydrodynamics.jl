@@ -1130,7 +1130,10 @@ end
         # Must-fail control: omitting T does NOT return to u0
         u_noT = copy(u_tr)
         reset!(c_id, u_noT)
-        integrate!(u_noT, c_id, 3; dt = dt_id)
+        r_noT = integrate!(u_noT, c_id, 3; dt = dt_id)
+        @test r_noT.converged
+        @test r_noT.steps == 3
+        @test norm(u_noT .- u_tr) / norm(u_tr) > convert(T, 1e-4)
         @test norm(u_noT .- u0_id) / norm(u0_id) > convert(T, 1e-4)
 
         # 4c. Thermodynamic laws & T-equivariance of dissipative half-steps across dissipation types
@@ -1898,11 +1901,15 @@ end
             lsc_ov = convert(T, k_T_ov) * ln2_ov
             ws_lm2.xi .= T[lmax_ov - lsc_ov + convert(T, 0.5) * lpad_ov, zero(T)]
             ws_lm2.c .= one(T)
+            ws_lm2.alpha_L_row .= one(T)
+            ws_lm2.k_L_row .= 0
+            ws_lm2.comp_nodes .= [1, 2]
             Tp_ov = T[ldexp(one(T), k_T_ov), ldexp(one(T), k_T_ov)]
             L2_ov = T[1 -1; -1 1]
             rn_ov = Magnetohydrodynamics._eval_logmean_heat_residual!(
                 ws_lm2.res, ws_lm2.T_cur, ws_lm2.T_bar, ws_lm2.dTbar_dxi,
-                ws_lm2.xi, Tp_ov, ws_lm2.c, L2_ov, one(T), k_T_ov, 0,
+                ws_lm2.xi, Tp_ov, ws_lm2.c, L2_ov, ws_lm2.alpha_L_row, k_T_ov,
+                ws_lm2.k_L_row, ws_lm2.comp_nodes, 0, 2,
                 max(lmin_ov, lmin_ov - lsc_ov) - lpad_ov,
                 min(lmax_ov, lmax_ov - lsc_ov) + lpad_ov; need_deriv = false)
             @test !isfinite(rn_ov)
@@ -2129,6 +2136,7 @@ end
             th_ov = lmax_ov - lsc_ov + convert(T, 0.5) * lpad_ov
             inv_gm1_ov = inv(gamma - one(T))
             ws_dm2.y .= T[(th_ov - gamma) * inv_gm1_ov, -gamma * inv_gm1_ov, th_ov, zero(T)]
+            ws_dm2.comp_nodes .= [1, 2]
             Tp_ov = T[ldexp(one(T), k_T_ov), ldexp(one(T), k_T_ov)]
             L2_ov = T[1 -1; -1 1]
             rn_ov, _, _ = Magnetohydrodynamics._dual_mh_eval!(
@@ -2136,7 +2144,7 @@ end
                 ones(T, 2), ones(T, 2), ones(T, 2), L2_ov, one(T), one(T), gamma,
                 :fickian, ws_dm2, max(lmin_ov, lmin_ov - lsc_ov) - lpad_ov,
                 min(lmax_ov, lmax_ov - lsc_ov) + lpad_ov, lmin_ov - lpad_ov,
-                lmax_ov + lpad_ov; k_m = 0, k_T = k_T_ov)
+                lmax_ov + lpad_ov, ws_dm2.comp_nodes, 0, 2; k_m = 0, k_T = k_T_ov)
             @test !isfinite(rn_ov)
         end
 
@@ -2307,4 +2315,257 @@ end
             end
         end
     end
+end
+
+@testset "Overflow, nonpositive mass, underflow, Float16 Laplacian, workspace aliasing, and multi-component decoupling" begin
+    for T in (Float64, Float32)
+        mR, mZ = _mt4_meshes(T, 4, 4)
+
+        # 1. _add_jorek_heat_quad!: (dt_eta * uv) * uv avoids uv * uv overflow when dt_eta is small
+        eta_small = T === Float64 ? 1e-20 : 1.0f-10
+        dt_small = T === Float64 ? 1e-20 : 1.0f-10
+        phi_big_val = T === Float64 ? 1e156 : 1.0f21
+        mod_q = MetriplecticMHDPotential(
+            mR, mZ, 2; dissipation = JorekViscosity(eta_small))
+        u_q0 = _mt4_blob_state(mod_q; phi0 = convert(T, 0.05))
+        phibar_big = fill(phi_big_val, size(field_view(u_q0, layout(mod_q), :phi)))
+        Q_q = zeros(T, size(mod_q.work.q_buf2))
+        Magnetohydrodynamics._add_jorek_heat_quad!(
+            Q_q, mod_q, mod_q.dissipation, mod_q.diss_work, phibar_big, dt_small)
+        @test all(isfinite, Q_q)
+        @test maximum(Q_q) > zero(T)
+
+        # 2. viscous_substep! & step!: two floatmax(T) phi0 coefficients return NONFINITE (never DomainError)
+        mod_v = MetriplecticMHDPotential(
+            mR, mZ, 2; dissipation = JorekViscosity(convert(T, 0.05)))
+        u_fm = _mt4_blob_state(mod_v; phi0 = convert(T, 0.05))
+        phi_fm = field_view(u_fm, layout(mod_v), :phi)
+        phi_fm[1, 1] = floatmax(T)
+        phi_fm[1, 2] = floatmax(T)
+        u_fm_out = copy(u_fm)
+        r_fm = viscous_substep!(u_fm_out, mod_v, u_fm, convert(T, 0.05))
+        @test !r_fm.converged
+        @test r_fm.status == GeometricSolvers.NONFINITE
+        @test u_fm_out == u_fm
+
+        pc_v = MetriplecticMHDPreconditioner(mod_v)
+        ls_v = GMRES(; maxiter = 100, restart = 50, flexible = true,
+            preconditioner = pc_v, forcing = EisenstatWalkerChoice2())
+        u_ok = _mt4_blob_state(mod_v; phi0 = convert(T, 0.05))
+        c_vs = init_integrator(
+            mod_v, MetriplecticStrangSplitting(; viscous_substep = true),
+            u_ok, convert(T, 0.05); linsolve = ls_v)
+        u_fm_step = copy(u_fm)
+        st_fm = step!(u_fm_step, c_vs; throw_on_failure = false)
+        @test st_fm.code == GeometricSolvers.NONFINITE
+        @test u_fm_step == u_fm
+
+        # 3. MetriplecticStrangSplitting(viscous_substep = true) + throw_on_failure = false on nonpositive mass:
+        #    returns NONFINITE without mutating u, while standalone viscous_substep! throws ArgumentError.
+        u_negm = copy(u_ok)
+        field_view(u_negm, layout(mod_v), :m) .= -one(T)
+        u_negm_orig = copy(u_negm)
+        st_negm = step!(u_negm, c_vs; throw_on_failure = false)
+        @test st_negm.code == GeometricSolvers.NONFINITE
+        @test u_negm == u_negm_orig
+        r_negm_int = integrate!(u_negm, c_vs, 2; throw_on_failure = false)
+        @test !r_negm_int.converged
+        @test r_negm_int.status.code == GeometricSolvers.NONFINITE
+        @test r_negm_int.steps == 0
+        @test u_negm == u_negm_orig
+        @test_throws r"^step!: first dissipative half-step failed" step!(
+            u_negm, c_vs; throw_on_failure = true)
+        @test u_negm == u_negm_orig
+        @test_throws r"^ArgumentError: viscous_substep!: density m" viscous_substep!(
+            copy(u_negm), mod_v, u_negm, convert(T, 0.05))
+
+        # 4. Positive nonzero kappa / D that underflow to zero in T are rejected; explicit zero accepted
+        L2 = T[1 -1; -1 1]
+        T2 = T[1, 2]
+        m2 = ones(T, 2)
+        T2_out = zeros(T, 2)
+        m2_out = zeros(T, 2)
+        underflow_val = T === Float32 ? 2.0^-150 : big"1e-400"
+        @test_throws r"^ArgumentError: logmean_heat_step!: kappa" logmean_heat_step!(
+            T2_out, T2, m2, L2, one(T); kappa = underflow_val)
+        @test_throws r"^ArgumentError: dual_mass_heat_step!: D" dual_mass_heat_step!(
+            m2_out, T2_out, m2, T2, L2, one(T); D = underflow_val, kappa = zero(T))
+        @test_throws r"^ArgumentError: dual_mass_heat_step!: kappa" dual_mass_heat_step!(
+            m2_out, T2_out, m2, T2, L2, one(T); D = zero(T), kappa = underflow_val)
+        r_k0 = logmean_heat_step!(T2_out, T2, m2, L2, one(T); kappa = 0)
+        @test r_k0.converged && r_k0.iterations == 0 && T2_out == T2
+        r_d0 = dual_mass_heat_step!(
+            m2_out, T2_out, m2, T2, L2, one(T); D = 0, kappa = 0)
+        @test r_d0.converged && r_d0.iterations == 0 && m2_out == m2 && T2_out == T2
+
+        # 5. Workspace aliasing rejected without modifying caller outputs; caller aliasing preserved
+        ws_lm2 = LogMeanHeatWorkspace(2, T)
+        ws_lm2.T_cur .= T[9, 10]
+        @test_throws r"^ArgumentError: logmean_heat_step!: T_next must not alias workspace\.T_cur" logmean_heat_step!(
+            ws_lm2.T_cur, T2, m2, L2, one(T); workspace = ws_lm2)
+        @test ws_lm2.T_cur == T[9, 10]
+        @test_throws r"^ArgumentError: logmean_heat_step!: T_next must not alias workspace\.J" logmean_heat_step!(
+            view(ws_lm2.J, :, 1), T2, m2, L2, one(T); workspace = ws_lm2)
+        T_ip = copy(T2)
+        r_ip = logmean_heat_step!(T_ip, T_ip, m2, L2, one(T); workspace = ws_lm2)
+        @test r_ip.converged && T_ip[1] > T2[1] && T_ip[2] < T2[2]
+
+        ws_dm2 = DualMassHeatWorkspace(2, T)
+        ws_dm2.m_cur .= T[7, 8]
+        T_guard = T[3, 4]
+        @test_throws r"^ArgumentError: dual_mass_heat_step!: m_next must not alias workspace\.m_cur" dual_mass_heat_step!(
+            ws_dm2.m_cur, T_guard, m2, T2, L2, one(T); workspace = ws_dm2)
+        @test ws_dm2.m_cur == T[7, 8] && T_guard == T[3, 4]
+        @test_throws r"^ArgumentError: dual_mass_heat_step!: T_next must not alias workspace\.y" dual_mass_heat_step!(
+            copy(T_guard), view(ws_dm2.y, 1:2), m2, T2, L2, one(T); workspace = ws_dm2)
+        m_sw = T[1, 1.5]
+        T_sw = T[2, 3]
+        r_sw = dual_mass_heat_step!(
+            T_sw, m_sw, m_sw, T_sw, L2, convert(T, 0.5); workspace = ws_dm2)
+        @test r_sw.converged
+
+        # 6. Disconnected multi-scale components (2^60 or 2^30 vs 1.0): decoupled exact solve, zero leakage
+        w_hi = T === Float64 ? ldexp(one(T), 60) : ldexp(one(T), 30)
+        L_disc = T[w_hi -w_hi 0 0; -w_hi w_hi 0 0; 0 0 1 -1; 0 0 -1 1]
+        Tp_disc = T[1, 1, 1, 2]
+        mp_disc = ones(T, 4)
+        T_ref2 = zeros(T, 2)
+        r_ref2 = logmean_heat_step!(
+            T_ref2, T[1, 2], ones(T, 2), L2, one(T);
+            gamma = convert(T, 2), kappa = one(T))
+        @test r_ref2.converged
+
+        T_lm_d = zeros(T, 4)
+        ws_lm4 = LogMeanHeatWorkspace(4, T)
+        r_lm_d = logmean_heat_step!(
+            T_lm_d, Tp_disc, mp_disc, L_disc, one(T);
+            gamma = convert(T, 2), kappa = one(T), workspace = ws_lm4)
+        @test r_lm_d.converged
+        @test r_lm_d.iterations > 0
+        @test T_lm_d[1:2] == T[1, 1]
+        @test isapprox(T_lm_d[3:4], T_ref2; rtol = 8 * eps(T))
+        @test isapprox(sum(T_lm_d[3:4]), convert(T, 3); rtol = T === Float64 ? 1e-13 :
+                                                               1.0f-5)
+
+        m_dm_d = zeros(T, 4)
+        T_dm_d = zeros(T, 4)
+        ws_dm4 = DualMassHeatWorkspace(4, T)
+        r_dm_d = dual_mass_heat_step!(
+            m_dm_d, T_dm_d, mp_disc, Tp_disc, L_disc, one(T);
+            D = zero(T), gamma = convert(T, 2), kappa = one(T), workspace = ws_dm4)
+        @test r_dm_d.converged
+        @test r_dm_d.iterations > 0
+        @test T_dm_d[1:2] == T[1, 1]
+        @test isapprox(T_dm_d[3:4], T_ref2; rtol = T === Float64 ? 1e-12 : 1.0f-4)
+        @test isapprox(sum(m_dm_d[1:2] .* T_dm_d[1:2]), convert(T, 2);
+            rtol = T === Float64 ? 1e-13 : 1.0f-5)
+        @test isapprox(sum(m_dm_d[3:4] .* T_dm_d[3:4]), convert(T, 3);
+            rtol = T === Float64 ? 1e-13 : 1.0f-5)
+
+        # Connected 3-cell extreme contrast (w_hi vs 1.0): never falsely accepts initial state
+        L_conn3 = T[w_hi -w_hi 0; -w_hi (w_hi + one(T)) -one(T); 0 -one(T) one(T)]
+        T_c3_in = T[1, 1, 2]
+        T_c3_lm = fill(convert(T, -9), 3)
+        r_c3_lm = logmean_heat_step!(
+            T_c3_lm, T_c3_in, ones(T, 3), L_conn3, one(T);
+            gamma = convert(T, 2), kappa = one(T))
+        @test !r_c3_lm.converged
+        @test T_c3_lm == fill(convert(T, -9), 3)
+
+        m_c3_dm = fill(convert(T, -9), 3)
+        T_c3_dm = fill(convert(T, -9), 3)
+        r_c3_dm = dual_mass_heat_step!(
+            m_c3_dm, T_c3_dm, ones(T, 3), T_c3_in, L_conn3, one(T);
+            D = zero(T), gamma = convert(T, 2), kappa = one(T))
+        @test !r_c3_dm.converged
+        @test m_c3_dm == fill(convert(T, -9), 3)
+        @test T_c3_dm == fill(convert(T, -9), 3)
+
+        # Disconnected extreme temperature-ratio components converge independently without cross-component underflow
+        L_ext = T[1 -1 0 0; -1 1 0 0; 0 0 1 -1; 0 0 -1 1]
+        T_ext = T === Float64 ?
+                T[ldexp(one(T), -600), ldexp(one(T), -599), ldexp(one(T), 600),
+            ldexp(one(T), 601)] :
+                T[ldexp(one(T), -80), ldexp(one(T), -79), ldexp(one(T), 80),
+            ldexp(one(T), 81)]
+        m_ext_out = zeros(T, 4)
+        T_ext_out = zeros(T, 4)
+        r_ext = dual_mass_heat_step!(
+            m_ext_out, T_ext_out, ones(T, 4), T_ext, L_ext, one(T);
+            D = zero(T), kappa = one(T), workspace = ws_dm4)
+        @test r_ext.converged
+        @test all(isfinite, T_ext_out) && all(T_ext_out .> zero(T))
+        @test T_ext_out[1] > T_ext[1] && T_ext_out[2] < T_ext[2]
+        @test T_ext_out[3] > T_ext[3] && T_ext_out[4] < T_ext[4]
+        @test isapprox(sum(T_ext_out[1:2]), sum(T_ext[1:2]);
+            rtol = T === Float64 ? 1e-12 : 1.0f-4)
+        @test isapprox(sum(T_ext_out[3:4]), sum(T_ext[3:4]);
+            rtol = T === Float64 ? 1e-12 : 1.0f-4)
+
+        # Connected 3-cell balanced ldexp scaling in _dual_mh_eval!: Ti / scale_u underflows while mi * Ti / scale_u stays positive
+        L_u3 = T[1 -1 0; -1 2 -1; 0 -1 1]
+        m_u3 = T === Float64 ?
+               T[ldexp(one(T), 550), ldexp(one(T), 550), ldexp(one(T), -150)] :
+               T[ldexp(one(T), 70), ldexp(one(T), 70), ldexp(one(T), -20)]
+        T_u3 = T === Float64 ?
+               T[ldexp(one(T), -550), ldexp(one(T), 350), ldexp(one(T), 300)] :
+               T[ldexp(one(T), -70), ldexp(one(T), 40), ldexp(one(T), 35)]
+        km_u3, kT_u3 = T === Float64 ? (200, -100) : (25, -15)
+        sm_u3 = T === Float64 ? ldexp(one(T), 350) : ldexp(one(T), 45)
+        su_u3 = T === Float64 ? ldexp(one(T), 800) : ldexp(one(T), 100)
+        ws_u3 = DualMassHeatWorkspace(3, T)
+        F_u3 = zeros(T, 6)
+        J_u3 = zeros(T, 6, 6)
+        y_u3 = zeros(T, 6)
+        st_u3 = zeros(T, 3)
+        gamma_u3 = convert(T, 5) / convert(T, 3)
+        inv_gm1_u3 = inv(gamma_u3 - one(T))
+        g_ratio_u3 = gamma_u3 * inv_gm1_u3
+        for idx in 1:3
+            xim, th, si = Magnetohydrodynamics._dual_init_y_cell(
+                ldexp(m_u3[idx], -km_u3), ldexp(T_u3[idx], -kT_u3), one(T),
+                km_u3, kT_u3, gamma_u3, inv_gm1_u3, g_ratio_u3)
+            st_u3[idx] = ldexp(m_u3[idx], -km_u3) * si
+            y_u3[idx] = xim
+            y_u3[3 + idx] = th
+            ws_u3.comp_nodes[idx] = idx
+        end
+        rn_u3, _, _ = Magnetohydrodynamics._dual_mh_eval!(
+            F_u3, J_u3, y_u3, m_u3, T_u3, st_u3, ones(T, 3), fill(inv_gm1_u3, 3),
+            ones(T, 3), L_u3, zero(T), ldexp(one(T), -km_u3), gamma_u3, :fickian, ws_u3,
+            log(nextfloat(zero(T))), log(floatmax(T)), log(nextfloat(zero(T))),
+            log(floatmax(T)), ws_u3.comp_nodes, 0, 3;
+            k_m = km_u3, k_T = kT_u3, k_L = 0, scale_m = sm_u3, scale_u = su_u3)
+        @test isfinite(rn_u3)
+        @test J_u3[4, 1] < zero(T)
+        @test J_u3[4, 4] > zero(T)
+
+        # Warm 0-byte allocation checks on disconnected multi-component solves
+        if Base.JLOptions().check_bounds != 1
+            f_lm_d = (tn, tp, mv, Lm, d, w) -> logmean_heat_step!(
+                tn, tp, mv, Lm, d; gamma = convert(T, 2), kappa = one(T), workspace = w)
+            @test _mt4_alloc6(f_lm_d, T_lm_d, Tp_disc, mp_disc, L_disc, one(T), ws_lm4) == 0
+            f_dm_d = (mo, to, mp, tp, Lm, w) -> dual_mass_heat_step!(
+                mo, to, mp, tp, Lm, one(T);
+                D = zero(T), gamma = convert(T, 2), kappa = one(T), workspace = w)
+            @test _mt4_alloc6(f_dm_d, m_dm_d, T_dm_d, mp_disc, Tp_disc, L_disc, ws_dm4) == 0
+        end
+    end
+
+    # 7. 16x16 Float16 identity matrix rejected; conservative 16x16 Float16 Laplacian accepted
+    L16_id = Matrix{Float16}(I, 16, 16)
+    T16_in = ones(Float16, 16)
+    m16_in = ones(Float16, 16)
+    @test_throws r"^ArgumentError: logmean_heat_step!: L must have zero row sums" logmean_heat_step!(
+        zeros(Float16, 16), T16_in, m16_in, L16_id, Float16(1))
+    @test_throws r"^ArgumentError: dual_mass_heat_step!: L must have zero row sums" dual_mass_heat_step!(
+        zeros(Float16, 16), zeros(Float16, 16), m16_in, T16_in, L16_id, Float16(1))
+    L16_cons = fill(Float16(-1), 16, 16)
+    for i in 1:16
+        L16_cons[i, i] = Float16(15)
+    end
+    T16_prof = Float16[isodd(i) ? Float16(1) : Float16(2) for i in 1:16]
+    T16_out = zeros(Float16, 16)
+    r16 = logmean_heat_step!(T16_out, T16_prof, m16_in, L16_cons, Float16(0.1))
+    @test r16.converged && all(isfinite, T16_out) && all(T16_out .> Float16(0))
 end

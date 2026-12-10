@@ -56,7 +56,8 @@ so that a compat-only bump can be told apart from an interface change.
   $T > 0$ at every Newton iterate with exact $M_h$ and $U_h$ conservation and $\Delta S_h \ge 0$.
   Added `MetriplecticStrangSplitting <: AbstractTimeIntegrator` implementing
   $\Phi_{\Delta t/2}^{\mathrm{diss}} \circ \Phi_{\Delta t}^{\mathrm{rev}} \circ \Phi_{\Delta t/2}^{\mathrm{diss}}$
-  with second-order temporal accuracy, exact First Law and mass conservation,
+  with second-order temporal accuracy, exact First Law and mass conservation under
+  `wall_bc = :isolated` (and `rayleigh_ritz = true` when `viscous_substep = true`),
   $\Delta S_h \ge 0$, ideal time-reversibility, $\mathcal{T}$-equivariance of the dissipative
   half-steps, optional `viscous_substep = true` mode for pure `JorekViscosity` models, and
   zero-allocation warm stepping in `Float64` and `Float32`.

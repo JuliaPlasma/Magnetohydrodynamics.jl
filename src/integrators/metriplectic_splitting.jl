@@ -120,7 +120,7 @@ function _add_jorek_heat_quad!(
     u_q = ds.u_q
     @inbounds for idx in eachindex(Q_q, u_q)
         uv = u_q[idx]
-        Q_q[idx] += dt_eta * (uv * uv)
+        Q_q[idx] += (dt_eta * uv) * uv
     end
     return Q_q
 end
@@ -541,6 +541,44 @@ function _viscous_eval_heat_res!(
     return true, k_bar, rn_lin_rel, merit_log, use_lin
 end
 
+# Compute the iterative-refinement remainder rhs_rem = rhs_orig - (del / dx + M_s * del / d_s)
+# and return its norm without allocating.
+@inline function _viscous_heat_ir_rem!(
+        rhs_rem::Matrix{T},
+        d_s_trial::Matrix{T},
+        rhs_orig::Matrix{T},
+        del_acc::Matrix{T},
+        dx::Matrix{T},
+        d_s_cur::Matrix{T},
+        q_load::Matrix{T},
+        q_dTbar_cur::Matrix{T},
+        k_d::Int,
+        fs_f,
+        w
+) where {T}
+    LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, del_acc)
+    LinearAlgebra.mul!(w.dm_q, w.tmp_qR_f, fs_f.Y0)
+    @inbounds for q in eachindex(w.dm_q, q_dTbar_cur)
+        w.dm_q[q] *= ldexp(q_dTbar_cur[q], -k_d)
+    end
+    LinearAlgebra.mul!(w.tmp_qR_f, w.dm_q, fs_f.Y0T)
+    LinearAlgebra.mul!(d_s_trial, fs_f.X0, w.tmp_qR_f)
+    @inbounds for idx in eachindex(
+        rhs_rem, rhs_orig, del_acc, dx, d_s_trial, d_s_cur, q_load)
+        qi = q_load[idx]
+        dxi = dx[idx]
+        di = d_s_cur[idx]
+        if qi > zero(T) && dxi > zero(T) && di > zero(T)
+            di_s = ldexp(di, -k_d)
+            rhs_rem[idx] = rhs_orig[idx] -
+                           (del_acc[idx] / dxi + d_s_trial[idx] / di_s)
+        else
+            rhs_rem[idx] = zero(T)
+        end
+    end
+    return convert(T, LinearAlgebra.norm(rhs_rem))
+end
+
 # Solve dx_I * d_I(dx) = q_load_I for dx >= 0 into w.H_m_hat with 0 allocations using
 # exact coupled SPD Newton-CG in scaled coordinates with hybrid log-residual for extreme heating.
 # Returns (status, iterations).
@@ -894,29 +932,12 @@ function _viscous_solve_heating!(
         rn_lin_t = convert(T, Inf)
         merit_log_t = convert(T, Inf)
         use_lin_t = false
+        rem_ready = true
         for ir_pass in 1:4
-            if ir_pass > 1
-                LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, del_acc)
-                LinearAlgebra.mul!(w.dm_q, w.tmp_qR_f, fs_f.Y0)
-                @inbounds for q in eachindex(w.dm_q, q_dTbar_cur)
-                    w.dm_q[q] *= ldexp(q_dTbar_cur[q], -k_d)
-                end
-                LinearAlgebra.mul!(w.tmp_qR_f, w.dm_q, fs_f.Y0T)
-                LinearAlgebra.mul!(d_s_trial, fs_f.X0, w.tmp_qR_f)
-                @inbounds for idx in eachindex(
-                    rhs_rem, rhs_orig, del_acc, dx, d_s_trial, d_s_cur, q_load)
-                    qi = q_load[idx]
-                    dxi = dx[idx]
-                    di = d_s_cur[idx]
-                    if qi > zero(T) && dxi > zero(T) && di > zero(T)
-                        di_s = ldexp(di, -k_d)
-                        rhs_rem[idx] = rhs_orig[idx] -
-                                       (del_acc[idx] / dxi + d_s_trial[idx] / di_s)
-                    else
-                        rhs_rem[idx] = zero(T)
-                    end
-                end
-                rem_norm = convert(T, LinearAlgebra.norm(rhs_rem))
+            if !rem_ready
+                rem_norm = _viscous_heat_ir_rem!(
+                    rhs_rem, d_s_trial, rhs_orig, del_acc, dx, d_s_cur, q_load,
+                    q_dTbar_cur, k_d, fs_f, w)
                 (isfinite(rem_norm) && rem_norm > ir_tol) || break
             end
 
@@ -985,30 +1006,14 @@ function _viscous_solve_heating!(
                 x_hat[idx] = del
             end
 
-            # Once latched in need_ir mode, complete iterative refinement before backtracking
+            # Once latched in need_ir mode, complete iterative refinement before backtracking,
+            # retaining rhs_rem for the next pass when another CG correction is needed.
             if need_ir && ir_pass < 4
-                LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, del_acc)
-                LinearAlgebra.mul!(w.dm_q, w.tmp_qR_f, fs_f.Y0)
-                @inbounds for q in eachindex(w.dm_q, q_dTbar_cur)
-                    w.dm_q[q] *= ldexp(q_dTbar_cur[q], -k_d)
-                end
-                LinearAlgebra.mul!(w.tmp_qR_f, w.dm_q, fs_f.Y0T)
-                LinearAlgebra.mul!(d_s_trial, fs_f.X0, w.tmp_qR_f)
-                @inbounds for idx in eachindex(
-                    rhs_rem, rhs_orig, del_acc, dx, d_s_trial, d_s_cur, q_load)
-                    qi = q_load[idx]
-                    dxi = dx[idx]
-                    di = d_s_cur[idx]
-                    if qi > zero(T) && dxi > zero(T) && di > zero(T)
-                        di_s = ldexp(di, -k_d)
-                        rhs_rem[idx] = rhs_orig[idx] -
-                                       (del_acc[idx] / dxi + d_s_trial[idx] / di_s)
-                    else
-                        rhs_rem[idx] = zero(T)
-                    end
-                end
-                rem_norm = convert(T, LinearAlgebra.norm(rhs_rem))
+                rem_norm = _viscous_heat_ir_rem!(
+                    rhs_rem, d_s_trial, rhs_orig, del_acc, dx, d_s_cur, q_load,
+                    q_dTbar_cur, k_d, fs_f, w)
                 if isfinite(rem_norm) && rem_norm > ir_tol
+                    rem_ready = true
                     continue
                 end
             end
@@ -1062,6 +1067,7 @@ function _viscous_solve_heating!(
             end
             accepted && break
             need_ir = true
+            rem_ready = false
             # Restore del_acc and rhs_orig before next iterative-refinement pass
             copyto!(del_acc, v_tmp)
             @inbounds for idx in eachindex(
@@ -1164,6 +1170,35 @@ function viscous_substep!(
         isfinite(u_prev[idx]) || throw(ArgumentError(
             "$fn: u_prev contains non-finite entry at index $idx"))
     end
+    cg_maxiter_int = cg_maxiter === nothing ? 0 : Int(cg_maxiter)
+    return _viscous_substep_core!(
+        u_next, model, u_prev, dt_T, cg_maxiter_int, rayleigh_ritz, true)
+end
+
+function _viscous_substep_core!(
+        u_next::AbstractVector,
+        model::MetriplecticMHDPotential{T},
+        u_prev::AbstractVector,
+        dt_T::T,
+        cg_maxiter_int::Int,
+        rayleigh_ritz::Bool,
+        throw_nonpos::Bool
+) where {T}
+    fn = "viscous_substep!"
+    if !throw_nonpos
+        @inbounds for idx in eachindex(u_prev)
+            if !isfinite(u_prev[idx])
+                return (;
+                    converged = false,
+                    status = GeometricSolvers.NONFINITE,
+                    cg_iterations = 0,
+                    heat_iterations = 0,
+                    cg_residual_norm = convert(T, NaN),
+                    rayleigh_ritz_dim = 0
+                )
+            end
+        end
+    end
 
     lay = model.layout
     w = model.work
@@ -1193,8 +1228,18 @@ function viscous_substep!(
 
         mv = m_q[i, j]
         if !(isfinite(mv) && mv > zero(T))
-            throw(ArgumentError(
-                "$fn: density m must be finite and strictly positive on the domain, got $mv"))
+            if throw_nonpos
+                throw(ArgumentError(
+                    "$fn: density m must be finite and strictly positive on the domain, got $mv"))
+            end
+            return (;
+                converged = false,
+                status = GeometricSolvers.NONFINITE,
+                cg_iterations = 0,
+                heat_iterations = 0,
+                cg_residual_norm = convert(T, NaN),
+                rayleigh_ritz_dim = 0
+            )
         end
         coeff_q[i, j] = mv * RW_u[i, j]
         Tv = gm1 * V_q[i] * (mv^gm1) * exp(gm1 * (st_q[i, j] / mv))
@@ -1202,8 +1247,18 @@ function viscous_substep!(
             Tv = exp(log(gm1 * V_q[i]) + gm1 * (log(mv) + st_q[i, j] / mv))
         end
         if !(isfinite(Tv) && Tv > zero(T))
-            throw(ArgumentError(
-                "$fn: temperature T must be finite and strictly positive on the domain, got $Tv"))
+            if throw_nonpos
+                throw(ArgumentError(
+                    "$fn: temperature T must be finite and strictly positive on the domain, got $Tv"))
+            end
+            return (;
+                converged = false,
+                status = GeometricSolvers.NONFINITE,
+                cg_iterations = 0,
+                heat_iterations = 0,
+                cg_residual_norm = convert(T, NaN),
+                rayleigh_ritz_dim = 0
+            )
         end
         T0_q[i, j] = Tv
     end
@@ -1238,9 +1293,17 @@ function viscous_substep!(
         )
     end
 
-    # Degenerate zero-flow case: Phi^n == 0 -> exact solution is Phi^{n+1} = 0, zero heating
-    phi0_norm = convert(T, LinearAlgebra.norm(phi0))
-    if iszero(phi0_norm)
+    # Degenerate zero-flow case: Phi^n == 0 -> exact solution is Phi^{n+1} = 0, zero heating.
+    # Choose the power-of-two scale from max|phi0| (always finite on finite phi0) rather than
+    # the 2-norm so multiple floatmax(T) entries never overflow norm(phi0) before exponent().
+    phi0_max = zero(T)
+    @inbounds for idx in eachindex(phi0)
+        av = abs(phi0[idx])
+        if av > phi0_max
+            phi0_max = av
+        end
+    end
+    if iszero(phi0_max)
         m_next = field_view(u_next, lay, :m)
         st_next = field_view(u_next, lay, :stilde)
         vp_next = field_view(u_next, lay, :varpi)
@@ -1267,7 +1330,7 @@ function viscous_substep!(
 
     # Rescale linear Crank-Nicolson system by exact power of two 2^(-k_phi) so CG and
     # Rayleigh-Ritz never overflow or underflow dot products across extreme phi0 scales.
-    k_phi = exponent(phi0_norm)
+    k_phi = exponent(phi0_max)
     phi0_s = w.tmp_d2
     x = pw.phi_sol
     @inbounds for idx in eachindex(x, phi0_s, phi0)
@@ -1317,7 +1380,7 @@ function viscous_substep!(
             )
         end
         cg_tol = convert(T, 16) * eps(T) * b_norm
-        k_limit = cg_maxiter === nothing ? max(200, 4 * length(b_rhs)) : Int(cg_maxiter)
+        k_limit = cg_maxiter_int == 0 ? max(200, 4 * length(b_rhs)) : cg_maxiter_int
 
         if r_norm > cg_tol
             _viscous_normalize_scaled!(p, r, r_norm)
@@ -1851,13 +1914,18 @@ when `viscous_substep = true` on a pure [`JorekViscosity`](@ref) model, the deco
 Crank–Nicolson [`viscous_substep!`](@ref) with optional `cg_maxiter` and
 ``2 \times 2`` Rayleigh–Ritz projection `rayleigh_ritz`).
 
-Preserves exact discrete First Law (``\Delta H_h = 0``), exact mass conservation
-(``\Delta M_h = 0``), Second Law (``\Delta S_h \ge 0``), exact ideal time-reversibility
+Under `wall_bc = :isolated` (excluding configurations with an active boundary pin under
+`wall_bc = :dirichlet` with [`OnsagerDiffusion`](@ref), where a pinned `stilde` boundary
+breaks the First Law and a pinned `m` boundary breaks mass conservation), preserves exact
+discrete First Law (``\Delta H_h = 0``), exact mass conservation (``\Delta M_h = 0``),
+Second Law (``\Delta S_h \ge 0``), exact ideal time-reversibility
 (``\mathcal{T} \circ \Phi_{\Delta t}^{\mathrm{rev}} \circ \mathcal{T} = (\Phi_{\Delta t}^{\mathrm{rev}})^{-1}``),
 and ``\mathcal{T}``-equivariance of the dissipative half-steps
 (``\mathcal{T} \circ \Phi_{\Delta t/2}^{\mathrm{diss}} \circ \mathcal{T} = \Phi_{\Delta t/2}^{\mathrm{diss}}``).
-Works with [`init_integrator`](@ref), [`step!`](@ref), [`integrate!`](@ref), and
-[`reset!`](@ref) with 0-byte warm stepping.
+When `viscous_substep = true` and `rayleigh_ritz = false`, the First Law does not hold for
+the unprojected viscous half-step and `SUCCESS` in that mode does not certify energy
+conservation. Works with [`init_integrator`](@ref), [`step!`](@ref), [`integrate!`](@ref),
+and [`reset!`](@ref) with 0-byte warm stepping.
 """
 struct MetriplecticStrangSplitting <: AbstractTimeIntegrator
     viscous_substep::Bool
@@ -2216,10 +2284,8 @@ function _strang_diss_halfstep!(
             GeometricSolvers.SUCCESS, Int32(0), zero(T), zero(T), Int32(0), false)
     end
     if sp.use_viscous_substep
-        k_opt = sp.cg_maxiter == 0 ? nothing : sp.cg_maxiter
-        res = viscous_substep!(
-            u_out, cache.model, u_in, dt_half;
-            cg_maxiter = k_opt, rayleigh_ritz = sp.rayleigh_ritz)
+        res = _viscous_substep_core!(
+            u_out, cache.model, u_in, dt_half, sp.cg_maxiter, sp.rayleigh_ritz, false)
         return GeometricSolvers.SolverStatus{T}(
             res.status,
             Int32(res.cg_iterations + res.heat_iterations),

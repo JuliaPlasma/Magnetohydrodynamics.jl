@@ -719,20 +719,7 @@
 - **kind:** found late
 - **found:** 2026-12-09 (`dual_mass_heat_step!` full-range temperature scaling clause)
 
-### K64 · `dual_mass_heat_step!` returns `SINGULAR` at iteration 1 on disconnected multi-component graphs whose cold component falls below `nextfloat(zero(T)) * scale_u`
-
-- **location:** `src/integrators/positivity_solvers.jl` `function _dual_mh_eval!(`
-- **evidence:** On a disconnected 2-component 4-cell graph `L = [1 -1 0 0; -1 1 0 0; 0 0 1 -1; 0 0 -1 1]`
-  with `m_prev = ones(T, 4)`, `D = zero(T)`, `kappa = one(T)`, `dt = one(T)`, and
-  `T_prev = Float64[ldexp(1.0, -600), ldexp(1.0, -599), ldexp(1.0, 600), ldexp(1.0, 601)]`
-  (`Float32[ldexp(1.0f0, -80), ldexp(1.0f0, -79), ldexp(1.0f0, 80), ldexp(1.0f0, 81)]`), the
-  global energy scale `scale_u` is set by the hot component, so every energy-row entry of the
-  cold component (`u_i / scale_u < nextfloat(zero(T))`) underflows to `0` and LU returns
-  `SINGULAR` at iteration 1 in both `Float64` and `Float32`.
-- **kind:** found late
-- **found:** 2026-12-09 (`dual_mass_heat_step!` multi-component scaling clause)
-
-### K65 · `_viscous_solve_heating!` returns `NONFINITE` on negative B-spline `m_prev` with quadrature `m_q` spanning subnormals to `~1e304`
+### K64 · `_viscous_solve_heating!` returns `NONFINITE` on negative B-spline `m_prev` with quadrature `m_q` spanning subnormals to `~1e304`
 
 - **location:** `src/integrators/metriplectic_splitting.jl` `function _viscous_solve_heating!(`
 - **evidence:** On a `6×6` `p = 2` `MetriplecticMHDPotential` with `JorekViscosity(0.08)`,

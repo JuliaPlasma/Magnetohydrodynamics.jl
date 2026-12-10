@@ -59,6 +59,83 @@ end
     return _pos_solve_lu_n!(A, b, length(b))
 end
 
+# Overflow/underflow-safe Euclidean norm of v[1:n] without allocations (widens Float16 reduction).
+@inline function _pos_norm_n(v::Vector{T}, n::Int) where {T <: AbstractFloat}
+    vmax = zero(T)
+    @inbounds for i in 1:n
+        av = abs(v[i])
+        isfinite(av) || return av
+        if av > vmax
+            vmax = av
+        end
+    end
+    iszero(vmax) && return zero(T)
+    k = exponent(vmax)
+    S = T === Float16 ? Float32 : T
+    s = zero(S)
+    @inbounds for i in 1:n
+        x = convert(S, ldexp(v[i], -k))
+        s += x * x
+    end
+    return convert(T, ldexp(sqrt(s), k))
+end
+
+@inline function _pos_all_finite_n(v::Vector{T}, n::Int) where {T <: AbstractFloat}
+    @inbounds for i in 1:n
+        isfinite(v[i]) || return false
+    end
+    return true
+end
+
+# Partition vertices 1:n into connected components of graph Laplacian L into preallocated CSR buffers.
+function _pos_find_components!(
+        comp_nodes::Vector{Int},
+        comp_ptr::Vector{Int},
+        comp_vis::Vector{Int},
+        L::AbstractMatrix{T},
+        n::Int
+) where {T <: AbstractFloat}
+    @inbounds for i in 1:n
+        comp_vis[i] = 0
+    end
+    n_comp = 0
+    pos = 0
+    comp_ptr[1] = 1
+    @inbounds for start in 1:n
+        comp_vis[start] == 0 || continue
+        n_comp += 1
+        q_head = pos + 1
+        pos += 1
+        comp_nodes[pos] = start
+        comp_vis[start] = n_comp
+        while q_head <= pos
+            u = comp_nodes[q_head]
+            q_head += 1
+            for v in 1:n
+                v == u && continue
+                comp_vis[v] == 0 || continue
+                if !iszero(L[u, v]) || !iszero(L[v, u])
+                    pos += 1
+                    comp_nodes[pos] = v
+                    comp_vis[v] = n_comp
+                end
+            end
+        end
+        comp_ptr[n_comp + 1] = pos + 1
+    end
+    if n_comp == 1
+        @inbounds for i in 1:n
+            comp_nodes[i] = i
+        end
+    end
+    return n_comp
+end
+
+@noinline function _throw_pos_ws_alias(fn::String, arr_name::String, field_name::String)
+    throw(ArgumentError(
+        "$fn: $arr_name must not alias workspace.$field_name"))
+end
+
 # ---------------------------------------------------------------------------
 # Validation helpers (allocation-free on matching inputs)
 # ---------------------------------------------------------------------------
@@ -111,11 +188,11 @@ end
             "$fn: $name must be a finite non-negative Real representable in $T (not Bool), got $(repr(val))"))
     end
     v = convert(T, val)
-    if !isfinite(v) || v < zero(T)
+    if !isfinite(v) || v < zero(T) || (val > 0 && iszero(v))
         throw(ArgumentError(
             "$fn: $name must be a finite non-negative Real representable in $T (not Bool), got $(repr(val))"))
     end
-    return v
+    return iszero(v) ? zero(T) : v
 end
 
 @inline function _pos_validate_gamma(fn::String, val, ::Type{T}) where {T <: AbstractFloat}
@@ -162,12 +239,15 @@ function _pos_validate_laplacian(
     end
     iszero(L_max) && return zero(T)
     tol = (convert(T, 64) * eps(T)) * L_max
-    row_tol = (convert(T, 64) * eps(T) * convert(T, n)) * L_max
+    S = T === Float16 ? Float32 : T
     @inbounds for i in 1:n
-        row_sum = zero(T)
+        row_max = zero(T)
         for j in 1:n
             v = L[i, j]
-            row_sum += v
+            av = abs(v)
+            if av > row_max
+                row_max = av
+            end
             if j > i && abs(v - L[j, i]) > tol
                 throw(ArgumentError(
                     "$fn: L must be symmetric, got L[$i,$j] = $v and L[$j,$i] = $(L[j, i])"))
@@ -177,9 +257,30 @@ function _pos_validate_laplacian(
                     "$fn: L must have non-positive off-diagonal entries, got L[$i,$j] = $v"))
             end
         end
-        if abs(row_sum) > row_tol
+        iszero(row_max) && continue
+        k_row = exponent(row_max)
+        row_diag = convert(S, ldexp(L[i, i], -k_row))
+        off_sum = zero(S)
+        off_abs = zero(S)
+        off_nnz = 0
+        for j in 1:n
+            j == i && continue
+            v = L[i, j]
+            if !iszero(v)
+                vs = convert(S, ldexp(v, -k_row))
+                off_sum += vs
+                off_abs += abs(vs)
+                off_nnz += 1
+            end
+        end
+        row_sum = row_diag + off_sum
+        cancel_scale = min(abs(row_diag), off_abs)
+        row_tol = min(convert(S, 8) * convert(S, off_nnz) * convert(S, eps(T)),
+            inv(convert(S, 4))) * cancel_scale
+        if !(abs(row_sum) <= row_tol)
+            raw_sum = convert(T, ldexp(row_sum, k_row))
             throw(ArgumentError(
-                "$fn: L must have zero row sums (conservative graph Laplacian), got row $i sum $row_sum"))
+                "$fn: L must have zero row sums (conservative graph Laplacian), got row $i sum $raw_sum"))
         end
     end
     return L_max
@@ -223,6 +324,12 @@ struct LogMeanHeatWorkspace{T <: AbstractFloat}
     res_trial::Vector{T}
     step::Vector{T}
     J::Matrix{T}
+    T_out::Vector{T}
+    alpha_L_row::Vector{T}
+    k_L_row::Vector{Int}
+    comp_nodes::Vector{Int}
+    comp_ptr::Vector{Int}
+    comp_vis::Vector{Int}
     function LogMeanHeatWorkspace{T}(n::Integer) where {T <: AbstractFloat}
         isconcretetype(T) || throw(ArgumentError(
             "LogMeanHeatWorkspace: T must be a concrete AbstractFloat type, got $T"))
@@ -242,7 +349,13 @@ struct LogMeanHeatWorkspace{T <: AbstractFloat}
             Vector{T}(undef, ni),
             Vector{T}(undef, ni),
             Vector{T}(undef, ni),
-            Matrix{T}(undef, ni, ni)
+            Matrix{T}(undef, ni, ni),
+            Vector{T}(undef, ni),
+            Vector{T}(undef, ni),
+            Vector{Int}(undef, ni),
+            Vector{Int}(undef, ni),
+            Vector{Int}(undef, ni + 1),
+            Vector{Int}(undef, ni)
         )
     end
 end
@@ -257,6 +370,28 @@ end
 Base.eltype(::LogMeanHeatWorkspace{T}) where {T} = T
 Base.eltype(::Type{<:LogMeanHeatWorkspace{T}}) where {T} = T
 
+@inline function _check_logmean_ws_no_alias(
+        fn::String, arr_name::String, arr::AbstractArray, ws::LogMeanHeatWorkspace
+)
+    _arrays_alias(arr, ws.c) && _throw_pos_ws_alias(fn, arr_name, "c")
+    _arrays_alias(arr, ws.xi) && _throw_pos_ws_alias(fn, arr_name, "xi")
+    _arrays_alias(arr, ws.xi_trial) && _throw_pos_ws_alias(fn, arr_name, "xi_trial")
+    _arrays_alias(arr, ws.T_cur) && _throw_pos_ws_alias(fn, arr_name, "T_cur")
+    _arrays_alias(arr, ws.T_bar) && _throw_pos_ws_alias(fn, arr_name, "T_bar")
+    _arrays_alias(arr, ws.dTbar_dxi) && _throw_pos_ws_alias(fn, arr_name, "dTbar_dxi")
+    _arrays_alias(arr, ws.res) && _throw_pos_ws_alias(fn, arr_name, "res")
+    _arrays_alias(arr, ws.res_trial) && _throw_pos_ws_alias(fn, arr_name, "res_trial")
+    _arrays_alias(arr, ws.step) && _throw_pos_ws_alias(fn, arr_name, "step")
+    _arrays_alias(arr, ws.J) && _throw_pos_ws_alias(fn, arr_name, "J")
+    _arrays_alias(arr, ws.T_out) && _throw_pos_ws_alias(fn, arr_name, "T_out")
+    _arrays_alias(arr, ws.alpha_L_row) && _throw_pos_ws_alias(fn, arr_name, "alpha_L_row")
+    _arrays_alias(arr, ws.k_L_row) && _throw_pos_ws_alias(fn, arr_name, "k_L_row")
+    _arrays_alias(arr, ws.comp_nodes) && _throw_pos_ws_alias(fn, arr_name, "comp_nodes")
+    _arrays_alias(arr, ws.comp_ptr) && _throw_pos_ws_alias(fn, arr_name, "comp_ptr")
+    _arrays_alias(arr, ws.comp_vis) && _throw_pos_ws_alias(fn, arr_name, "comp_vis")
+    return nothing
+end
+
 function _eval_logmean_heat_residual!(
         res::Vector{T},
         T_cur::Vector{T},
@@ -266,16 +401,19 @@ function _eval_logmean_heat_residual!(
         T_prev::AbstractVector{T},
         c_hat::Vector{T},
         L::AbstractMatrix{T},
-        alpha_L::T,
+        alpha_L_row::Vector{T},
         k_T::Int,
-        k_L::Int,
+        k_L_row::Vector{Int},
+        comp_nodes::Vector{Int},
+        comp_offset::Int,
+        nc::Int,
         log_min::T,
         log_max::T;
         need_deriv::Bool = false
 ) where {T <: AbstractFloat}
-    n = length(xi)
-    @inbounds for i in 1:n
-        x = xi[i]
+    @inbounds for a in 1:nc
+        i_g = comp_nodes[comp_offset + a]
+        x = xi[a]
         if !(isfinite(x) && log_min <= x <= log_max)
             return convert(T, NaN)
         end
@@ -284,27 +422,30 @@ function _eval_logmean_heat_residual!(
         if !(isfinite(Ti) && Ti > zero(T) && isfinite(Ti_phys) && Ti_phys > zero(T))
             return convert(T, NaN)
         end
-        Tpi = ldexp(T_prev[i], -k_T)
-        T_cur[i] = Ti
+        Tpi = ldexp(T_prev[i_g], -k_T)
+        T_cur[a] = Ti
         if need_deriv
             tb, _, db = _logmean_with_partials_unchecked(Tpi, Ti)
-            T_bar[i] = tb
-            dTbar_dT[i] = db
+            T_bar[a] = tb
+            dTbar_dT[a] = db
         else
-            T_bar[i] = _logmean_unchecked(Tpi, Ti)
+            T_bar[a] = _logmean_unchecked(Tpi, Ti)
         end
     end
-    @inbounds for i in 1:n
+    @inbounds for a in 1:nc
+        i_g = comp_nodes[comp_offset + a]
+        k_La = k_L_row[a]
         lt = zero(T)
-        for j in 1:n
-            lt += ldexp(L[i, j], -k_L) * T_bar[j]
+        for b in 1:nc
+            j_g = comp_nodes[comp_offset + b]
+            lt += ldexp(L[i_g, j_g], -k_La) * T_bar[b]
         end
-        Tpi = ldexp(T_prev[i], -k_T)
-        ri = c_hat[i] * (T_cur[i] - Tpi) + alpha_L * lt
+        Tpi = ldexp(T_prev[i_g], -k_T)
+        ri = c_hat[a] * (T_cur[a] - Tpi) + alpha_L_row[a] * lt
         isfinite(ri) || return convert(T, NaN)
-        res[i] = ri
+        res[a] = ri
     end
-    return convert(T, LinearAlgebra.norm(res))
+    return _pos_norm_n(res, nc)
 end
 
 @doc raw"""
@@ -379,7 +520,15 @@ function logmean_heat_step!(
             "$fn: workspace element type $(eltype(workspace)) must match $T"))
         workspace.n == n || throw(DimensionMismatch(
             "$fn: workspace has length $(workspace.n), expected $n"))
-        workspace::LogMeanHeatWorkspace{T}
+        ws_typed = workspace::LogMeanHeatWorkspace{T}
+        _check_logmean_ws_no_alias(fn, "T_next", T_next, ws_typed)
+        _check_logmean_ws_no_alias(fn, "T_prev", T_prev, ws_typed)
+        _check_logmean_ws_no_alias(fn, "m", m, ws_typed)
+        _check_logmean_ws_no_alias(fn, "L", L, ws_typed)
+        if mu !== nothing
+            _check_logmean_ws_no_alias(fn, "mu", mu, ws_typed)
+        end
+        ws_typed
     end
 
     if iszero(kappa_T) || iszero(L_max)
@@ -394,75 +543,16 @@ function logmean_heat_step!(
     end
 
     inv_gm1 = inv(gamma_T - one(T))
-    c = ws.c
-    xi = ws.xi
-    T_min = T_prev[1]
-    T_max = T_prev[1]
-    c_max = zero(T)
     @inbounds for i in 1:n
         mu_i = mu === nothing ? one(T) : mu[i]
         ci = mu_i * m[i] * inv_gm1
         if !(isfinite(ci) && ci > zero(T))
             throw(ArgumentError("$fn: cell heat capacity overflows or underflows $T"))
         end
-        c[i] = ci
-        if ci > c_max
-            c_max = ci
-        end
-        Ti = T_prev[i]
-        if Ti < T_min
-            T_min = Ti
-        end
-        if Ti > T_max
-            T_max = Ti
-        end
     end
 
-    # Exact power-of-two scaling of T_prev, L, and the equation prevents overflow/underflow
-    # and ensures scale-invariant Newton convergence across extreme T, m, and kappa ranges.
-    e_min = exponent(T_min)
-    e_max = exponent(T_max)
-    k_T = _pos_scale_exp(e_min, e_max, T)
-    @inbounds for i in 1:n
-        Tpi = ldexp(T_prev[i], -k_T)
-        if !(isfinite(Tpi) && Tpi > zero(T))
-            return (;
-                converged = false,
-                status = GeometricSolvers.NONFINITE,
-                iterations = 0,
-                residual_norm = convert(T, NaN)
-            )
-        end
-        xi_i = log(Tpi)
-        Ti_rt = exp(xi_i)
-        if !(isfinite(Ti_rt) && isfinite(ldexp(Ti_rt, k_T)))
-            xi_i = prevfloat(xi_i)
-        end
-        xi[i] = xi_i
-    end
-
-    k_L = exponent(L_max)
-    k_dt = exponent(dt_T)
-    k_kap = exponent(kappa_T)
-    m_dtkL = ldexp(dt_T, -k_dt) * ldexp(kappa_T, -k_kap) * ldexp(L_max, -k_L)
-    e_dtkL = k_dt + k_kap + k_L + exponent(m_dtkL)
-    k_s = max(exponent(c_max), e_dtkL)
-    @inbounds for i in 1:n
-        c[i] = ldexp(c[i], -k_s)
-    end
-    alpha_L = ldexp(dt_T, -k_dt) * ldexp(kappa_T, -k_kap) *
-              ldexp(one(T), k_dt + k_kap + k_L - k_s)
-
-    lmin = log(nextfloat(zero(T)))
-    lmax = log(floatmax(T))
-    ln2 = log(convert(T, 2))
-    lpad = convert(T, 64) * eps(T) * abs(lmin)
-    log_scale = convert(T, k_T) * ln2
-    log_max = min(lmax, lmax - log_scale) + lpad
-    log_min = max(lmin, lmin - log_scale) - lpad
-    half = inv(convert(T, 2))
-    cap_log = convert(T, 16)
-
+    c = ws.c
+    xi = ws.xi
     res = ws.res
     res_trial = ws.res_trial
     xi_trial = ws.xi_trial
@@ -471,185 +561,289 @@ function logmean_heat_step!(
     dTbar_dT = ws.dTbar_dxi
     step = ws.step
     J = ws.J
+    T_out = ws.T_out
+    alpha_L_row = ws.alpha_L_row
+    k_L_row = ws.k_L_row
+    comp_nodes = ws.comp_nodes
+    comp_ptr = ws.comp_ptr
+    comp_vis = ws.comp_vis
 
-    rn = _eval_logmean_heat_residual!(
-        res, T_cur, T_bar, dTbar_dT, xi, T_prev, c, L, alpha_L,
-        k_T, k_L, log_min, log_max; need_deriv = true)
-    if !isfinite(rn)
-        return (;
-            converged = false,
-            status = GeometricSolvers.NONFINITE,
-            iterations = 0,
-            residual_norm = convert(T, NaN)
-        )
-    end
+    k_dt = exponent(dt_T)
+    k_kap = exponent(kappa_T)
+    m_dt = ldexp(dt_T, -k_dt)
+    m_kap = ldexp(kappa_T, -k_kap)
+    lmin = log(nextfloat(zero(T)))
+    lmax = log(floatmax(T))
+    ln2 = log(convert(T, 2))
+    lpad = convert(T, 64) * eps(T) * abs(lmin)
+    half = inv(convert(T, 2))
+    cap_log = convert(T, 16)
 
-    T_hat_max = ldexp(T_max, -k_T)
-    th_span = max(one(T), abs(log(T_hat_max)))
-    c_frac = min(one(T), ldexp(c_max, -k_s))
-    roundoff_floor = convert(T, 64) * eps(T) * sqrt(convert(T, n)) * th_span * T_hat_max
-    tol = max(abstol_T * c_frac * T_hat_max + reltol_T * rn, roundoff_floor)
+    n_comp = _pos_find_components!(comp_nodes, comp_ptr, comp_vis, L, n)
+    max_iters = 0
+    max_rn = zero(T)
 
-    if rn <= tol
-        @inbounds for i in 1:n
-            Ti_out = ldexp(T_cur[i], k_T)
-            if !(isfinite(Ti_out) && Ti_out > zero(T))
+    # Solve each connected component independently with component-local temperature scaling
+    # and row-equilibrated storage/flux scales so strong edges never hide weak components or rows.
+    for comp in 1:n_comp
+        p0 = comp_ptr[comp]
+        nc = comp_ptr[comp + 1] - p0
+        comp_offset = p0 - 1
+        if nc == 1
+            idx = comp_nodes[p0]
+            T_out[idx] = T_prev[idx]
+            continue
+        end
+
+        T_min = T_prev[comp_nodes[p0]]
+        T_max = T_min
+        @inbounds for a in 1:nc
+            Ti = T_prev[comp_nodes[comp_offset + a]]
+            if Ti < T_min
+                T_min = Ti
+            end
+            if Ti > T_max
+                T_max = Ti
+            end
+        end
+
+        e_min = exponent(T_min)
+        e_max = exponent(T_max)
+        k_T = _pos_scale_exp(e_min, e_max, T)
+        @inbounds for a in 1:nc
+            i_g = comp_nodes[comp_offset + a]
+            Tpi = ldexp(T_prev[i_g], -k_T)
+            if !(isfinite(Tpi) && Tpi > zero(T))
                 return (;
                     converged = false,
                     status = GeometricSolvers.NONFINITE,
-                    iterations = 0,
+                    iterations = max_iters,
                     residual_norm = convert(T, NaN)
                 )
             end
-            T_cur[i] = Ti_out
-        end
-        copyto!(T_next, T_cur)
-        return (;
-            converged = true,
-            status = GeometricSolvers.SUCCESS,
-            iterations = 0,
-            residual_norm = rn
-        )
-    end
-
-    for it in 1:maxit
-        # Assemble scaled T-space Jacobian J_T[i, j] = delta_ij * c_hat_i + alpha_L * L_hat_ij * dTbar_dT_j
-        # so wide dynamic-range T profiles never create a 2^1074 column-scaling spread in LU.
-        @inbounds for j in 1:n
-            dj = dTbar_dT[j]
-            for i in 1:n
-                J[i, j] = alpha_L * ldexp(L[i, j], -k_L) * dj
+            xi_i = log(Tpi)
+            Ti_rt = exp(xi_i)
+            if !(isfinite(Ti_rt) && isfinite(ldexp(Ti_rt, k_T)))
+                xi_i = prevfloat(xi_i)
             end
-            J[j, j] += c[j]
-        end
-        copyto!(step, res)
-        ok_lu = _pos_solve_lu!(J, step)
-        if !ok_lu || !all(isfinite, step)
-            return (;
-                converged = false,
-                status = GeometricSolvers.SINGULAR,
-                iterations = it,
-                residual_norm = rn
-            )
+            xi[a] = xi_i
         end
 
-        if backtrack
-            # Cap initial lam so cooling log-steps never exceed 16 (preventing exp(-1e24) underflow)
-            lam = one(T)
-            @inbounds for i in 1:n
-                dTi = step[i]
-                if dTi > zero(T)
-                    Ti = T_cur[i]
-                    e_diff = exponent(dTi) - exponent(Ti)
-                    if e_diff > 4
-                        m_ratio = ldexp(dTi, -exponent(dTi)) / ldexp(Ti, -exponent(Ti))
-                        lam_i = ldexp(cap_log / m_ratio, -e_diff)
-                        if lam_i < lam
-                            lam = lam_i
-                        end
-                    else
-                        dxi_i = dTi / Ti
-                        if dxi_i > cap_log
-                            lam = min(lam, cap_log / dxi_i)
-                        end
-                    end
+        c_hat_max = zero(T)
+        @inbounds for a in 1:nc
+            i_g = comp_nodes[comp_offset + a]
+            mu_i = mu === nothing ? one(T) : mu[i_g]
+            ci_raw = mu_i * m[i_g] * inv_gm1
+            L_row_max = zero(T)
+            for b in 1:nc
+                j_g = comp_nodes[comp_offset + b]
+                av = abs(L[i_g, j_g])
+                if av > L_row_max
+                    L_row_max = av
                 end
             end
-            accepted = false
-            rn_trial = convert(T, NaN)
-            for _ in 1:31
-                ok_trial = true
-                @inbounds for i in 1:n
-                    dTi = step[i]
-                    if dTi < zero(T)
-                        # Heating step: T_cur - lam * dT > T_cur > 0 stays strictly positive
-                        Tt = T_cur[i] - lam * dTi
-                        if !(isfinite(Tt) && Tt > zero(T))
-                            ok_trial = false
-                            break
-                        end
-                        xi_trial[i] = log(Tt)
-                    elseif iszero(dTi)
-                        xi_trial[i] = xi[i]
-                    else
-                        # Cooling step: positivity-preserving exponential map T * exp(-lam * dT / T)
-                        Ti = T_cur[i]
-                        e_d = exponent(dTi) - exponent(Ti)
-                        step_log = if e_d > 4
-                            m_r = ldexp(dTi, -exponent(dTi)) / ldexp(Ti, -exponent(Ti))
-                            ldexp(lam * m_r, e_d)
-                        else
-                            lam * (dTi / Ti)
-                        end
-                        xi_trial[i] = xi[i] - step_log
-                    end
-                end
-                if ok_trial
-                    rn_trial = _eval_logmean_heat_residual!(
-                        res_trial, T_cur, T_bar, dTbar_dT, xi_trial, T_prev, c, L,
-                        alpha_L, k_T, k_L, log_min, log_max; need_deriv = false)
-                    if isfinite(rn_trial) && (rn_trial < rn || rn_trial <= tol)
-                        accepted = true
-                        break
-                    end
-                end
-                lam *= half
-                lam > zero(T) || break
+            k_La = exponent(L_row_max)
+            k_L_row[a] = k_La
+            m_dtkL_a = m_dt * m_kap * ldexp(L_row_max, -k_La)
+            e_dtkL_a = k_dt + k_kap + k_La + exponent(m_dtkL_a)
+            k_sa = max(exponent(ci_raw), e_dtkL_a)
+            ca = ldexp(ci_raw, -k_sa)
+            c[a] = ca
+            if ca > c_hat_max
+                c_hat_max = ca
             end
-            if !accepted
-                return (;
-                    converged = false,
-                    status = GeometricSolvers.LINESEARCH_FAILED,
-                    iterations = it,
-                    residual_norm = rn
-                )
-            end
-            copyto!(xi, xi_trial)
-        else
-            @inbounds for i in 1:n
-                xi[i] -= step[i] / T_cur[i]
-            end
+            alpha_L_row[a] = m_dt * m_kap * ldexp(one(T), k_dt + k_kap + k_La - k_sa)
         end
+
+        log_scale = convert(T, k_T) * ln2
+        log_max = min(lmax, lmax - log_scale) + lpad
+        log_min = max(lmin, lmin - log_scale) - lpad
 
         rn = _eval_logmean_heat_residual!(
-            res, T_cur, T_bar, dTbar_dT, xi, T_prev, c, L, alpha_L,
-            k_T, k_L, log_min, log_max; need_deriv = true)
+            res, T_cur, T_bar, dTbar_dT, xi, T_prev, c, L, alpha_L_row,
+            k_T, k_L_row, comp_nodes, comp_offset, nc, log_min, log_max; need_deriv = true)
         if !isfinite(rn)
             return (;
                 converged = false,
                 status = GeometricSolvers.NONFINITE,
-                iterations = it,
+                iterations = max_iters,
                 residual_norm = convert(T, NaN)
             )
         end
-        if rn <= tol
-            @inbounds for i in 1:n
-                Ti_out = ldexp(T_cur[i], k_T)
-                if !(isfinite(Ti_out) && Ti_out > zero(T))
+
+        T_hat_max = ldexp(T_max, -k_T)
+        th_span = max(one(T), abs(log(T_hat_max)))
+        c_frac = min(one(T), c_hat_max)
+        roundoff_floor = convert(T, 64) * eps(T) * sqrt(convert(T, nc)) * th_span *
+                         T_hat_max
+        tol = max(abstol_T * c_frac * T_hat_max + reltol_T * rn, roundoff_floor)
+
+        comp_converged = rn <= tol
+        comp_iters = 0
+
+        if !comp_converged
+            for it in 1:maxit
+                # Assemble scaled T-space Jacobian J_T[a, b] = delta_ab * c_hat_a + alpha_L_a * L_hat_ab * dTbar_dT_b
+                @inbounds for b in 1:nc
+                    j_g = comp_nodes[comp_offset + b]
+                    db = dTbar_dT[b]
+                    for a in 1:nc
+                        i_g = comp_nodes[comp_offset + a]
+                        J[a, b] = alpha_L_row[a] * ldexp(L[i_g, j_g], -k_L_row[a]) * db
+                    end
+                    J[b, b] += c[b]
+                end
+                @inbounds for a in 1:nc
+                    step[a] = res[a]
+                end
+                ok_lu = _pos_solve_lu_n!(J, step, nc)
+                if !ok_lu || !_pos_all_finite_n(step, nc)
+                    return (;
+                        converged = false,
+                        status = GeometricSolvers.SINGULAR,
+                        iterations = max(max_iters, it),
+                        residual_norm = rn
+                    )
+                end
+
+                if backtrack
+                    # Cap initial lam so cooling log-steps never exceed 16 (preventing exp(-1e24) underflow)
+                    lam = one(T)
+                    @inbounds for a in 1:nc
+                        dTi = step[a]
+                        if dTi > zero(T)
+                            Ti = T_cur[a]
+                            e_diff = exponent(dTi) - exponent(Ti)
+                            if e_diff > 4
+                                m_ratio = ldexp(dTi, -exponent(dTi)) /
+                                          ldexp(Ti, -exponent(Ti))
+                                lam_i = ldexp(cap_log / m_ratio, -e_diff)
+                                if lam_i < lam
+                                    lam = lam_i
+                                end
+                            else
+                                dxi_i = dTi / Ti
+                                if dxi_i > cap_log
+                                    lam = min(lam, cap_log / dxi_i)
+                                end
+                            end
+                        end
+                    end
+                    accepted = false
+                    rn_trial = convert(T, NaN)
+                    for _ in 1:31
+                        ok_trial = true
+                        @inbounds for a in 1:nc
+                            dTi = step[a]
+                            if dTi < zero(T)
+                                # Heating step: T_cur - lam * dT > T_cur > 0 stays strictly positive
+                                Tt = T_cur[a] - lam * dTi
+                                if !(isfinite(Tt) && Tt > zero(T))
+                                    ok_trial = false
+                                    break
+                                end
+                                xi_trial[a] = log(Tt)
+                            elseif iszero(dTi)
+                                xi_trial[a] = xi[a]
+                            else
+                                # Cooling step: positivity-preserving exponential map T * exp(-lam * dT / T)
+                                Ti = T_cur[a]
+                                e_d = exponent(dTi) - exponent(Ti)
+                                step_log = if e_d > 4
+                                    m_r = ldexp(dTi, -exponent(dTi)) /
+                                          ldexp(Ti, -exponent(Ti))
+                                    ldexp(lam * m_r, e_d)
+                                else
+                                    lam * (dTi / Ti)
+                                end
+                                xi_trial[a] = xi[a] - step_log
+                            end
+                        end
+                        if ok_trial
+                            rn_trial = _eval_logmean_heat_residual!(
+                                res_trial, T_cur, T_bar, dTbar_dT, xi_trial, T_prev, c, L,
+                                alpha_L_row, k_T, k_L_row, comp_nodes, comp_offset, nc,
+                                log_min, log_max; need_deriv = false)
+                            if isfinite(rn_trial) && (rn_trial < rn || rn_trial <= tol)
+                                accepted = true
+                                break
+                            end
+                        end
+                        lam *= half
+                        lam > zero(T) || break
+                    end
+                    if !accepted
+                        return (;
+                            converged = false,
+                            status = GeometricSolvers.LINESEARCH_FAILED,
+                            iterations = max(max_iters, it),
+                            residual_norm = rn
+                        )
+                    end
+                    @inbounds for a in 1:nc
+                        xi[a] = xi_trial[a]
+                    end
+                else
+                    @inbounds for a in 1:nc
+                        xi[a] -= step[a] / T_cur[a]
+                    end
+                end
+
+                rn = _eval_logmean_heat_residual!(
+                    res, T_cur, T_bar, dTbar_dT, xi, T_prev, c, L, alpha_L_row,
+                    k_T, k_L_row, comp_nodes, comp_offset, nc, log_min, log_max;
+                    need_deriv = true)
+                if !isfinite(rn)
                     return (;
                         converged = false,
                         status = GeometricSolvers.NONFINITE,
-                        iterations = it,
+                        iterations = max(max_iters, it),
                         residual_norm = convert(T, NaN)
                     )
                 end
-                T_cur[i] = Ti_out
+                if rn <= tol
+                    comp_converged = true
+                    comp_iters = it
+                    break
+                end
             end
-            copyto!(T_next, T_cur)
+        end
+
+        if !comp_converged
             return (;
-                converged = true,
-                status = GeometricSolvers.SUCCESS,
-                iterations = it,
+                converged = false,
+                status = GeometricSolvers.MAXITERS,
+                iterations = maxit,
                 residual_norm = rn
             )
         end
+
+        @inbounds for a in 1:nc
+            Ti_out = ldexp(T_cur[a], k_T)
+            if !(isfinite(Ti_out) && Ti_out > zero(T))
+                return (;
+                    converged = false,
+                    status = GeometricSolvers.NONFINITE,
+                    iterations = max(max_iters, comp_iters),
+                    residual_norm = convert(T, NaN)
+                )
+            end
+            T_out[comp_nodes[comp_offset + a]] = Ti_out
+        end
+        if comp_iters > max_iters
+            max_iters = comp_iters
+        end
+        if rn > max_rn
+            max_rn = rn
+        end
     end
 
+    copyto!(T_next, T_out)
     return (;
-        converged = false,
-        status = GeometricSolvers.MAXITERS,
-        iterations = maxit,
-        residual_norm = rn
+        converged = true,
+        status = GeometricSolvers.SUCCESS,
+        iterations = max_iters,
+        residual_norm = max_rn
     )
 end
 
@@ -692,6 +886,13 @@ struct DualMassHeatWorkspace{T <: AbstractFloat}
     res_trial::Vector{T}
     step::Vector{T}
     J::Matrix{T}
+    m_out::Vector{T}
+    T_out::Vector{T}
+    e_sm_row::Vector{Int}
+    e_su_row::Vector{Int}
+    comp_nodes::Vector{Int}
+    comp_ptr::Vector{Int}
+    comp_vis::Vector{Int}
     function DualMassHeatWorkspace{T}(n::Integer) where {T <: AbstractFloat}
         isconcretetype(T) || throw(ArgumentError(
             "DualMassHeatWorkspace: T must be a concrete AbstractFloat type, got $T"))
@@ -728,7 +929,14 @@ struct DualMassHeatWorkspace{T <: AbstractFloat}
             Vector{T}(undef, n2),
             Vector{T}(undef, n2),
             Vector{T}(undef, n2),
-            Matrix{T}(undef, n2, n2)
+            Matrix{T}(undef, n2, n2),
+            Vector{T}(undef, ni),
+            Vector{T}(undef, ni),
+            Vector{Int}(undef, ni),
+            Vector{Int}(undef, ni),
+            Vector{Int}(undef, ni),
+            Vector{Int}(undef, ni + 1),
+            Vector{Int}(undef, ni)
         )
     end
 end
@@ -742,6 +950,75 @@ end
 
 Base.eltype(::DualMassHeatWorkspace{T}) where {T} = T
 Base.eltype(::Type{<:DualMassHeatWorkspace{T}}) where {T} = T
+
+@inline function _check_dual_ws_no_alias(
+        fn::String, arr_name::String, arr::AbstractArray, ws::DualMassHeatWorkspace
+)
+    _arrays_alias(arr, ws.mu_buf) && _throw_pos_ws_alias(fn, arr_name, "mu_buf")
+    _arrays_alias(arr, ws.R_buf) && _throw_pos_ws_alias(fn, arr_name, "R_buf")
+    _arrays_alias(arr, ws.V_buf) && _throw_pos_ws_alias(fn, arr_name, "V_buf")
+    _arrays_alias(arr, ws.st_prev) && _throw_pos_ws_alias(fn, arr_name, "st_prev")
+    _arrays_alias(arr, ws.y) && _throw_pos_ws_alias(fn, arr_name, "y")
+    _arrays_alias(arr, ws.y_trial) && _throw_pos_ws_alias(fn, arr_name, "y_trial")
+    _arrays_alias(arr, ws.m_cur) && _throw_pos_ws_alias(fn, arr_name, "m_cur")
+    _arrays_alias(arr, ws.T_cur) && _throw_pos_ws_alias(fn, arr_name, "T_cur")
+    _arrays_alias(arr, ws.st_cur) && _throw_pos_ws_alias(fn, arr_name, "st_cur")
+    _arrays_alias(arr, ws.n_cur) && _throw_pos_ws_alias(fn, arr_name, "n_cur")
+    _arrays_alias(arr, ws.n_bar) && _throw_pos_ws_alias(fn, arr_name, "n_bar")
+    _arrays_alias(arr, ws.dnbar_dxi) && _throw_pos_ws_alias(fn, arr_name, "dnbar_dxi")
+    _arrays_alias(arr, ws.dnbar_dth) && _throw_pos_ws_alias(fn, arr_name, "dnbar_dth")
+    _arrays_alias(arr, ws.hm) && _throw_pos_ws_alias(fn, arr_name, "hm")
+    _arrays_alias(arr, ws.Tb) && _throw_pos_ws_alias(fn, arr_name, "Tb")
+    _arrays_alias(arr, ws.dTb_dxi) && _throw_pos_ws_alias(fn, arr_name, "dTb_dxi")
+    _arrays_alias(arr, ws.dTb_dth) && _throw_pos_ws_alias(fn, arr_name, "dTb_dth")
+    _arrays_alias(arr, ws.a) && _throw_pos_ws_alias(fn, arr_name, "a")
+    _arrays_alias(arr, ws.da_dxi) && _throw_pos_ws_alias(fn, arr_name, "da_dxi")
+    _arrays_alias(arr, ws.da_dth) && _throw_pos_ws_alias(fn, arr_name, "da_dth")
+    _arrays_alias(arr, ws.div_Jm) && _throw_pos_ws_alias(fn, arr_name, "div_Jm")
+    _arrays_alias(arr, ws.div_Jq) && _throw_pos_ws_alias(fn, arr_name, "div_Jq")
+    _arrays_alias(arr, ws.res) && _throw_pos_ws_alias(fn, arr_name, "res")
+    _arrays_alias(arr, ws.res_trial) && _throw_pos_ws_alias(fn, arr_name, "res_trial")
+    _arrays_alias(arr, ws.step) && _throw_pos_ws_alias(fn, arr_name, "step")
+    _arrays_alias(arr, ws.J) && _throw_pos_ws_alias(fn, arr_name, "J")
+    _arrays_alias(arr, ws.m_out) && _throw_pos_ws_alias(fn, arr_name, "m_out")
+    _arrays_alias(arr, ws.T_out) && _throw_pos_ws_alias(fn, arr_name, "T_out")
+    _arrays_alias(arr, ws.e_sm_row) && _throw_pos_ws_alias(fn, arr_name, "e_sm_row")
+    _arrays_alias(arr, ws.e_su_row) && _throw_pos_ws_alias(fn, arr_name, "e_su_row")
+    _arrays_alias(arr, ws.comp_nodes) && _throw_pos_ws_alias(fn, arr_name, "comp_nodes")
+    _arrays_alias(arr, ws.comp_ptr) && _throw_pos_ws_alias(fn, arr_name, "comp_ptr")
+    _arrays_alias(arr, ws.comp_vis) && _throw_pos_ws_alias(fn, arr_name, "comp_vis")
+    return nothing
+end
+
+@inline function _dual_mh_local_converged(
+        F::Vector{T},
+        e_sm::Int, e_su::Int,
+        e_sm_row::Vector{Int}, e_su_row::Vector{Int},
+        nc::Int, tol::T,
+        replace_last_m::Bool, replace_last_u::Bool
+) where {T <: AbstractFloat}
+    @inbounds for a in 1:nc
+        if !(replace_last_m && a == nc)
+            dm = e_sm - e_sm_row[a]
+            if dm >= 4
+                fm_loc = ldexp(abs(F[a]), dm)
+                if !(isfinite(fm_loc) && fm_loc <= tol)
+                    return false
+                end
+            end
+        end
+        if !(replace_last_u && a == nc)
+            du = e_su - e_su_row[a]
+            if du >= 4
+                fu_loc = ldexp(abs(F[nc + a]), du)
+                if !(isfinite(fu_loc) && fu_loc <= tol)
+                    return false
+                end
+            end
+        end
+    end
+    return true
+end
 
 # Map scaled primal (mi_h, Ti_h, ri_h) -> (xim, th, si) with +1 ULP floatmax round-trip guard
 @inline function _dual_init_y_cell(
@@ -810,7 +1087,10 @@ function _dual_mh_eval!(
         log_min_T::T,
         log_max_T::T,
         log_min_m::T,
-        log_max_m::T;
+        log_max_m::T,
+        comp_nodes::Vector{Int},
+        comp_offset::Int,
+        nc::Int;
         k_m::Int = 0,
         k_T::Int = 0,
         k_L::Int = 0,
@@ -821,7 +1101,7 @@ function _dual_mh_eval!(
         store_scale_m::T = one(T),
         store_scale_u::T = one(T)
 ) where {T <: AbstractFloat}
-    n = ws.n
+    n = nc
     inv_gm1 = inv(gamma - one(T))
     g_ratio = gamma * inv_gm1
     two = convert(T, 2)
@@ -853,6 +1133,7 @@ function _dual_mh_eval!(
     k_dg_band = (exponent(floatmax(T)) * 3) ÷ 4
 
     @inbounds for i in 1:n
+        i_g = comp_nodes[comp_offset + i]
         xim = y[i]
         th = y[n + i]
         if !(isfinite(xim) && isfinite(th) && log_min_T <= th <= log_max_T)
@@ -882,8 +1163,8 @@ function _dual_mh_eval!(
         sti = mi * si
         isfinite(sti) || return convert(T, NaN), zero(T), zero(T)
 
-        mp_i = ldexp(m_prev[i], -k_m)
-        Tp_i = ldexp(T_prev[i], -k_T)
+        mp_i = ldexp(m_prev[i_g], -k_m)
+        Tp_i = ldexp(T_prev[i_g], -k_T)
         n0_i = (mp_i / ri) / ri
         ni = (mi / ri) / ri
 
@@ -965,10 +1246,16 @@ function _dual_mh_eval!(
         end
     end
 
-    fill!(div_Jm, zero(T))
-    fill!(div_Jq, zero(T))
+    @inbounds for i in 1:n
+        div_Jm[i] = zero(T)
+        div_Jq[i] = zero(T)
+    end
     if need_jac
-        fill!(J, zero(T))
+        n2 = 2 * n
+        @inbounds for col in 1:n2, row in 1:n2
+
+            J[row, col] = zero(T)
+        end
     end
 
     # Cancel T_e^2 * Xq = Tb_i - Tb_j and T_e * Xq = sqrt(Tb_i/Tb_j) - sqrt(Tb_j/Tb_i) algebraically
@@ -977,7 +1264,9 @@ function _dual_mh_eval!(
     # so even scale_u = 2^1023 (whose reciprocal is subnormal) stays exact and overflow-free.
     @inbounds for i in 1:(n - 1), j in (i + 1):n
 
-        w_e = -ldexp(L[i, j], -k_L)
+        i_g = comp_nodes[comp_offset + i]
+        j_g = comp_nodes[comp_offset + j]
+        w_e = -ldexp(L[i_g, j_g], -k_L)
         w_e > zero(T) || continue
 
         nb_i = n_bar[i]
@@ -1104,11 +1393,12 @@ function _dual_mh_eval!(
     e_su = exponent(scale_u)
     inv_gm1_msu = inv_gm1 / ldexp(scale_u, -e_su)
     @inbounds for i in 1:n
+        i_g = comp_nodes[comp_offset + i]
         mui = mu_buf[i]
         mi = m_cur[i]
         Ti = T_cur[i]
-        mp_i = ldexp(m_prev[i], -k_m)
-        Tp_i = ldexp(T_prev[i], -k_T)
+        mp_i = ldexp(m_prev[i_g], -k_m)
+        Tp_i = ldexp(T_prev[i_g], -k_T)
         k1_u = (e_su + exponent(mi) - exponent(Ti)) ÷ 2
         ui_su = (ldexp(mi, -k1_u) * ldexp(Ti, -(e_su - k1_u))) * inv_gm1_msu
         k1_up = (e_su + exponent(mp_i) - exponent(Tp_i)) ÷ 2
@@ -1130,12 +1420,13 @@ function _dual_mh_eval!(
 
     # When flux scale overwhelms storage scale (m_frac or u_frac << sqrt(eps)), the flux rows
     # sum to zero to machine precision, making J numerically singular on the constant mode.
-    # Replace row n (or 2n) with the exact invertible row-sum conservation law so J stays O(1).
+    # Replace component row nc (or 2*nc) with the component's exact conservation law so J stays O(1).
     if replace_last_m
         sum_dm = zero(T)
         @inbounds for i in 1:n
+            i_g = comp_nodes[comp_offset + i]
             mui = mu_buf[i]
-            mp_i = ldexp(m_prev[i], -k_m)
+            mp_i = ldexp(m_prev[i_g], -k_m)
             sum_dm += mui * (m_cur[i] - mp_i)
         end
         F[n] = sum_dm / store_scale_m
@@ -1152,9 +1443,10 @@ function _dual_mh_eval!(
     if replace_last_u
         sum_du = zero(T)
         @inbounds for i in 1:n
+            i_g = comp_nodes[comp_offset + i]
             mui = mu_buf[i]
-            mp_i = ldexp(m_prev[i], -k_m)
-            Tp_i = ldexp(T_prev[i], -k_T)
+            mp_i = ldexp(m_prev[i_g], -k_m)
+            Tp_i = ldexp(T_prev[i_g], -k_T)
             ui = (m_cur[i] * T_cur[i]) * inv_gm1
             up_i = (mp_i * Tp_i) * inv_gm1
             sum_du += mui * (ui - up_i)
@@ -1171,7 +1463,7 @@ function _dual_mh_eval!(
         end
     end
 
-    return convert(T, LinearAlgebra.norm(F)), min_m, min_T
+    return _pos_norm_n(F, 2 * n), min_m, min_T
 end
 
 # Helper for ForwardDiff Jacobian testing (exposes unscaled residual and exact Jacobian directly)
@@ -1196,10 +1488,14 @@ function _dual_mh_residual_and_jacobian!(
     lmin = log(nextfloat(zero(T)))
     lmax = log(floatmax(T))
     lpad = convert(T, 64) * eps(T) * abs(lmin)
+    @inbounds for i in 1:(ws.n)
+        ws.comp_nodes[i] = i
+    end
     return _dual_mh_eval!(
         F, J, y, m_prev, T_prev, st_prev, R_vec, V_vec, mu_vec, L,
         dt * D, dt * kappa, gamma, cross_coupling, ws,
-        lmin - lpad, lmax + lpad, lmin - lpad, lmax + lpad)
+        lmin - lpad, lmax + lpad, lmin - lpad, lmax + lpad,
+        ws.comp_nodes, 0, ws.n)
 end
 
 @doc raw"""
@@ -1292,7 +1588,19 @@ function dual_mass_heat_step!(
             "$fn: workspace element type $(eltype(workspace)) must match $T"))
         workspace.n == n || throw(DimensionMismatch(
             "$fn: workspace has length $(workspace.n), expected $n"))
-        workspace::DualMassHeatWorkspace{T}
+        ws_typed = workspace::DualMassHeatWorkspace{T}
+        _check_dual_ws_no_alias(fn, "m_next", m_next, ws_typed)
+        _check_dual_ws_no_alias(fn, "T_next", T_next, ws_typed)
+        _check_dual_ws_no_alias(fn, "m_prev", m_prev, ws_typed)
+        _check_dual_ws_no_alias(fn, "T_prev", T_prev, ws_typed)
+        _check_dual_ws_no_alias(fn, "L", L, ws_typed)
+        if mu !== nothing
+            _check_dual_ws_no_alias(fn, "mu", mu, ws_typed)
+        end
+        if R !== nothing
+            _check_dual_ws_no_alias(fn, "R", R, ws_typed)
+        end
+        ws_typed
     end
 
     min_m_all = minimum(m_prev)
@@ -1321,430 +1629,312 @@ function dual_mass_heat_step!(
     R_buf = ws.R_buf
     V_buf = ws.V_buf
     st_prev = ws.st_prev
-    two = convert(T, 2)
-
-    m_min = m_prev[1]
-    m_max = m_prev[1]
-    T_min = T_prev[1]
-    T_max = T_prev[1]
-    mu_max = mu === nothing ? one(T) : mu[1]
-    R_min = R === nothing ? one(T) : R[1]
-    R_max = R_min
-    @inbounds for i in 1:n
-        mi = m_prev[i]
-        Ti = T_prev[i]
-        mui = mu === nothing ? one(T) : mu[i]
-        ri = R === nothing ? one(T) : R[i]
-        if mi < m_min
-            m_min = mi
-        end
-        if mi > m_max
-            m_max = mi
-        end
-        if Ti < T_min
-            T_min = Ti
-        end
-        if Ti > T_max
-            T_max = Ti
-        end
-        if mui > mu_max
-            mu_max = mui
-        end
-        if ri < R_min
-            R_min = ri
-        end
-        if ri > R_max
-            R_max = ri
-        end
-    end
-
-    # Exact power-of-two unit normalization (m, T, R, mu, L) keeps dimensionless variables O(1)
-    # and eliminates the arbitrary entropy constant shift from coordinate-increment corners.
-    em_min = exponent(m_min)
-    em_max = exponent(m_max)
-    k_m = _pos_scale_exp(em_min, em_max, T)
-    eT_min = exponent(T_min)
-    eT_max = exponent(T_max)
-    k_T = _pos_scale_exp(eT_min, eT_max, T)
-    eR_min = exponent(R_min)
-    eR_max = exponent(R_max)
-    k_R = _pos_scale_exp(eR_min, eR_max, T)
-    k_mu = exponent(mu_max)
-    k_L = exponent(L_max)
-
     y = ws.y
     y_trial = ws.y_trial
     res = ws.res
     res_trial = ws.res_trial
     step = ws.step
     J = ws.J
-
-    mu_hat_max = zero(T)
-    m_hat_max = zero(T)
-    T_hat_max = zero(T)
-    u_hat_max = zero(T)
-    n_hat_max = zero(T)
-
-    @inbounds for i in 1:n
-        mui_h = ldexp(mu === nothing ? one(T) : mu[i], -k_mu)
-        ri_h = ldexp(R === nothing ? one(T) : R[i], -k_R)
-        mi_h = ldexp(m_prev[i], -k_m)
-        Ti_h = ldexp(T_prev[i], -k_T)
-        if !(isfinite(mui_h) && mui_h > zero(T) && isfinite(ri_h) && ri_h > zero(T) &&
-             isfinite(mi_h) && mi_h > zero(T) && isfinite(Ti_h) && Ti_h > zero(T))
-            return (;
-                converged = false,
-                status = GeometricSolvers.NONFINITE,
-                iterations = 0,
-                residual_norm = convert(T, NaN),
-                min_m_iterate = min_m_all,
-                min_T_iterate = min_T_all
-            )
-        end
-        mu_buf[i] = mui_h
-        R_buf[i] = ri_h
-        vi = (ri_h^exp_2m2g) * inv_gm1
-        if !(isfinite(vi) && vi > zero(T))
-            throw(ArgumentError("$fn: geometric potential V_i overflows or underflows $T"))
-        end
-        V_buf[i] = vi
-        xim, th, si = _dual_init_y_cell(
-            mi_h, Ti_h, ri_h, k_m, k_T, gamma_T, inv_gm1, g_ratio)
-        st_prev[i] = mi_h * si
-        y[i] = xim
-        y[n + i] = th
-
-        if mui_h > mu_hat_max
-            mu_hat_max = mui_h
-        end
-        if mi_h > m_hat_max
-            m_hat_max = mi_h
-        end
-        if Ti_h > T_hat_max
-            T_hat_max = Ti_h
-        end
-        ui_h = mui_h * (mi_h * Ti_h) * inv_gm1
-        if ui_h > u_hat_max
-            u_hat_max = ui_h
-        end
-        ni_h = (mi_h / ri_h) / ri_h
-        if ni_h > n_hat_max
-            n_hat_max = ni_h
-        end
-    end
-
-    # Dimensionless transport numbers: alpha_D = dt*D*2^(k_L - k_mu - 2*k_R),
-    # alpha_kappa = dt*kappa*2^(k_L - k_mu - k_m)
-    k_dt = exponent(dt_T)
-    m_dt = ldexp(dt_T, -k_dt)
-    alpha_D = if iszero(D_T)
-        zero(T)
-    else
-        k_D = exponent(D_T)
-        m_dt * ldexp(D_T, -k_D) * ldexp(one(T), k_dt + k_D + k_L - k_mu - 2 * k_R)
-    end
-    alpha_kappa = if iszero(kappa_T)
-        zero(T)
-    else
-        k_kap = exponent(kappa_T)
-        m_dt * ldexp(kappa_T, -k_kap) * ldexp(one(T), k_dt + k_kap + k_L - k_mu - k_m)
-    end
-    if !(isfinite(alpha_D) && isfinite(alpha_kappa))
-        return (;
-            converged = false,
-            status = GeometricSolvers.NONFINITE,
-            iterations = 0,
-            residual_norm = convert(T, NaN),
-            min_m_iterate = min_m_all,
-            min_T_iterate = min_T_all
-        )
-    end
-
-    # Wide-range Backward-Euler heat predictor (M-matrix, unconditionally positive) into ws.J[1:n, 1:n]
-    # so Newton starts inside the quadratic basin whenever T_min < eps(T) * T_max.
-    if eT_max - eT_min >= -exponent(eps(T)) && alpha_kappa > zero(T)
-        c_loc_max = zero(T)
-        @inbounds for i in 1:n
-            ci = mu_buf[i] * ldexp(m_prev[i], -k_m) * inv_gm1
-            ws.m_cur[i] = ci
-            if ci > c_loc_max
-                c_loc_max = ci
-            end
-        end
-        if isfinite(c_loc_max) && c_loc_max > zero(T)
-            k_eq = max(exponent(c_loc_max), exponent(alpha_kappa))
-            ak_s = ldexp(alpha_kappa, -k_eq)
-            @inbounds for i in 1:n
-                ci_s = ldexp(ws.m_cur[i], -k_eq)
-                ws.T_cur[i] = ci_s * ldexp(T_prev[i], -k_T)
-                for j in 1:n
-                    J[i, j] = ak_s * ldexp(L[i, j], -k_L)
-                end
-                J[i, i] += ci_s
-            end
-            if _pos_solve_lu_n!(J, ws.T_cur, n)
-                all_pos = true
-                @inbounds for i in 1:n
-                    ti = ws.T_cur[i]
-                    ti_p = ldexp(ti, k_T)
-                    if !(isfinite(ti) && ti > zero(T) && isfinite(ti_p) && ti_p > zero(T))
-                        all_pos = false
-                        break
-                    end
-                end
-                if all_pos
-                    @inbounds for i in 1:n
-                        mi_h = ldexp(m_prev[i], -k_m)
-                        ri_h = R_buf[i]
-                        xim, th, _ = _dual_init_y_cell(
-                            mi_h, ws.T_cur[i], ri_h, k_m, k_T, gamma_T, inv_gm1, g_ratio)
-                        y[i] = xim
-                        y[n + i] = th
-                    end
-                end
-            end
-        end
-    end
-
-    m_term = mu_hat_max * m_hat_max
-    Jm_term = alpha_D * n_hat_max
-    sm_raw = max(m_term, isfinite(Jm_term) ? Jm_term : m_term)
-    scale_m = (isfinite(sm_raw) && sm_raw > zero(T)) ? ldexp(one(T), exponent(sm_raw)) :
-              one(T)
-
-    # Include T_hat_max in Ju_term for scale_u via exponent arithmetic so L_eff * (Tb_i - Tb_j) stays O(1)
-    Ju_coeff = alpha_kappa + (isfinite(Jm_term) ? Jm_term * (inv_gm1 * inv_gm1) : zero(T))
-    e_u_store = (isfinite(u_hat_max) && u_hat_max > zero(T)) ? exponent(u_hat_max) :
-                typemin(Int)
-    e_Ju = (isfinite(Ju_coeff) && Ju_coeff > zero(T) && isfinite(T_hat_max) &&
-            T_hat_max > zero(T)) ? (exponent(Ju_coeff) + exponent(T_hat_max)) : typemin(Int)
-    k_su_raw = max(e_u_store, e_Ju)
-    scale_u = if k_su_raw == typemin(Int)
-        one(T)
-    else
-        ldexp(one(T), clamp(k_su_raw, exponent(floatmin(T)), exponent(floatmax(T))))
-    end
-
+    m_out = ws.m_out
+    T_out = ws.T_out
+    e_sm_row = ws.e_sm_row
+    e_su_row = ws.e_su_row
+    comp_nodes = ws.comp_nodes
+    comp_ptr = ws.comp_ptr
+    comp_vis = ws.comp_vis
+    two = convert(T, 2)
+    half = inv(two)
+    cap_log = convert(T, 16)
     lmin = log(nextfloat(zero(T)))
     lmax = log(floatmax(T))
     ln2 = log(two)
     lpad = convert(T, 64) * eps(T) * abs(lmin)
-    log_max_T = min(lmax, lmax - convert(T, k_T) * ln2) + lpad
-    log_min_T = max(lmin, lmin - convert(T, k_T) * ln2) - lpad
-    log_max_m = min(lmax, lmax - convert(T, k_m) * ln2) + lpad
-    log_min_m = max(lmin, lmin - convert(T, k_m) * ln2) - lpad
-    half = inv(two)
-    cap_log = convert(T, 16)
+    k_dt = exponent(dt_T)
+    m_dt = ldexp(dt_T, -k_dt)
+    half_prec = exponent(eps(T)) ÷ 2
 
-    m_frac = isfinite(m_term) ? min(one(T), m_term / scale_m) : one(T)
-    u_frac = isfinite(u_hat_max) ? min(one(T), u_hat_max / scale_u) : one(T)
-    replace_last_m = n >= 2 && m_frac < sqrt(eps(T)) && isfinite(m_term) && m_term > zero(T)
-    replace_last_u = n >= 2 && u_frac < sqrt(eps(T)) && isfinite(u_hat_max) &&
-                     u_hat_max > zero(T)
-    store_scale_m = replace_last_m ? ldexp(one(T), exponent(m_term)) : one(T)
-    store_scale_u = replace_last_u ? ldexp(one(T), exponent(u_hat_max)) : one(T)
+    n_comp = _pos_find_components!(comp_nodes, comp_ptr, comp_vis, L, n)
+    max_iters = 0
+    max_rn = zero(T)
 
-    rn, mm0, mT0 = _dual_mh_eval!(
-        res, J, y, m_prev, T_prev, st_prev, R_buf, V_buf, mu_buf, L,
-        alpha_D, alpha_kappa, gamma_T, cross_coupling, ws,
-        log_min_T, log_max_T, log_min_m, log_max_m;
-        k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m, scale_u = scale_u,
-        replace_last_m = replace_last_m, replace_last_u = replace_last_u,
-        store_scale_m = store_scale_m, store_scale_u = store_scale_u)
-    if !isfinite(rn)
-        return (;
-            converged = false,
-            status = GeometricSolvers.NONFINITE,
-            iterations = 0,
-            residual_norm = convert(T, NaN),
-            min_m_iterate = min_m_all,
-            min_T_iterate = min_T_all
-        )
-    end
-
-    # In the stiff diffusion limit (m_frac or u_frac << sqrt(eps)), also check the exact
-    # conserved uniform equilibrium (n_eq, T_eq) as an initial guess and take it if strictly better.
-    if replace_last_m || replace_last_u
-        sum_mu_r2 = zero(T)
-        sum_m = zero(T)
-        sum_mT = zero(T)
-        @inbounds for i in 1:n
-            mui = mu_buf[i]
-            ri = R_buf[i]
-            mi_h = ldexp(m_prev[i], -k_m)
-            Ti_h = ldexp(T_prev[i], -k_T)
-            sum_mu_r2 += mui * (ri * ri)
-            sum_m += mui * mi_h
-            sum_mT += mui * mi_h * Ti_h
+    # Solve each connected component independently with component-local state/flux scales,
+    # component-local conservation rows, and component-local equilibrium trials so disconnected
+    # components never transfer mass/energy or hide weak-component residuals.
+    for comp in 1:n_comp
+        p0 = comp_ptr[comp]
+        nc = comp_ptr[comp + 1] - p0
+        comp_offset = p0 - 1
+        if nc == 1
+            idx = comp_nodes[p0]
+            m_out[idx] = m_prev[idx]
+            T_out[idx] = T_prev[idx]
+            continue
         end
-        if isfinite(sum_mu_r2) && sum_mu_r2 > zero(T) && isfinite(sum_m) &&
-           sum_m > zero(T) &&
-           isfinite(sum_mT) && sum_mT > zero(T)
-            n_eq = sum_m / sum_mu_r2
-            T_eq = sum_mT / sum_m
-            if isfinite(n_eq) && n_eq > zero(T) && isfinite(T_eq) && T_eq > zero(T)
-                th_eq = log(T_eq)
-                ok_eq = isfinite(th_eq)
-                if ok_eq
-                    @inbounds for i in 1:n
-                        ri = R_buf[i]
-                        mi_eq = replace_last_m ? (n_eq * ri * ri) : ldexp(m_prev[i], -k_m)
-                        if !(isfinite(mi_eq) && mi_eq > zero(T))
-                            ok_eq = false
-                            break
-                        end
-                        si_eq = th_eq * inv_gm1 - log(mi_eq) + two * log(ri)
-                        y_trial[i] = si_eq - g_ratio
-                        y_trial[n + i] = th_eq
-                    end
-                end
-                if ok_eq
-                    rn_eq, _, _ = _dual_mh_eval!(
-                        res_trial, nothing, y_trial, m_prev, T_prev, st_prev,
-                        R_buf, V_buf, mu_buf, L,
-                        alpha_D, alpha_kappa, gamma_T, cross_coupling, ws,
-                        log_min_T, log_max_T, log_min_m, log_max_m;
-                        k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m, scale_u = scale_u,
-                        replace_last_m = replace_last_m, replace_last_u = replace_last_u,
-                        store_scale_m = store_scale_m, store_scale_u = store_scale_u)
-                    if isfinite(rn_eq) && rn_eq < rn
-                        copyto!(y, y_trial)
-                        rn, mm0, mT0 = _dual_mh_eval!(
-                            res, J, y, m_prev, T_prev, st_prev, R_buf, V_buf, mu_buf, L,
-                            alpha_D, alpha_kappa, gamma_T, cross_coupling, ws,
-                            log_min_T, log_max_T, log_min_m, log_max_m;
-                            k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m, scale_u = scale_u,
-                            replace_last_m = replace_last_m, replace_last_u = replace_last_u,
-                            store_scale_m = store_scale_m, store_scale_u = store_scale_u)
-                        if !isfinite(rn)
-                            return (;
-                                converged = false,
-                                status = GeometricSolvers.NONFINITE,
-                                iterations = 0,
-                                residual_norm = convert(T, NaN),
-                                min_m_iterate = min_m_all,
-                                min_T_iterate = min_T_all
-                            )
-                        end
-                    end
+
+        i0 = comp_nodes[p0]
+        m_min = m_prev[i0]
+        m_max = m_min
+        T_min = T_prev[i0]
+        T_max = T_min
+        mu_max = mu === nothing ? one(T) : mu[i0]
+        R_min = R === nothing ? one(T) : R[i0]
+        R_max = R_min
+        L_max_c = zero(T)
+        @inbounds for a in 1:nc
+            i_g = comp_nodes[comp_offset + a]
+            mi = m_prev[i_g]
+            Ti = T_prev[i_g]
+            mui = mu === nothing ? one(T) : mu[i_g]
+            ri = R === nothing ? one(T) : R[i_g]
+            if mi < m_min
+                m_min = mi
+            end
+            if mi > m_max
+                m_max = mi
+            end
+            if Ti < T_min
+                T_min = Ti
+            end
+            if Ti > T_max
+                T_max = Ti
+            end
+            if mui > mu_max
+                mu_max = mui
+            end
+            if ri < R_min
+                R_min = ri
+            end
+            if ri > R_max
+                R_max = ri
+            end
+            for b in 1:nc
+                j_g = comp_nodes[comp_offset + b]
+                av = abs(L[i_g, j_g])
+                if av > L_max_c
+                    L_max_c = av
                 end
             end
         end
-    end
-    mm0_phys = ldexp(mm0, k_m)
-    mT0_phys = ldexp(mT0, k_T)
-    if isfinite(mm0_phys) && mm0_phys > zero(T)
-        min_m_all = min(min_m_all, mm0_phys)
-    end
-    if isfinite(mT0_phys) && mT0_phys > zero(T)
-        min_T_all = min(min_T_all, mT0_phys)
-    end
 
-    c_frac = min(m_frac, u_frac)
-    # Flux-dominated stiff regimes (u_frac << 1) accumulate edge products with ~4x larger
-    # rounding amplitude; wide-range log(T_hat_max) adds an O(|log(T_hat_max)| * eps) ULP floor.
-    flux_factor = one(T) + convert(T, 3) * (one(T) - u_frac)
-    th_span = max(one(T), abs(log(T_hat_max)))
-    roundoff_floor = convert(T, 32) * eps(T) * sqrt(convert(T, n)) * flux_factor * th_span
-    tol = max(abstol_T * c_frac + reltol_T * rn, roundoff_floor)
-    if rn <= tol
-        @inbounds for i in 1:n
-            mi_out = ldexp(ws.m_cur[i], k_m)
-            Ti_out = ldexp(ws.T_cur[i], k_T)
-            if !(isfinite(mi_out) && mi_out > zero(T) && isfinite(Ti_out) &&
-                 Ti_out > zero(T))
+        # Exact power-of-two unit normalization (m, T, R, mu, L) per component
+        em_min = exponent(m_min)
+        em_max = exponent(m_max)
+        k_m = _pos_scale_exp(em_min, em_max, T)
+        eT_min = exponent(T_min)
+        eT_max = exponent(T_max)
+        k_T = _pos_scale_exp(eT_min, eT_max, T)
+        if !iszero(D_T) && em_max > k_m
+            emax_fp = exponent(floatmax(T))
+            esub_fp = exponent(nextfloat(zero(T)))
+            dm_hi = em_max - k_m
+            kT_hi = eT_min - esub_fp
+            kT_lo = max(min(eT_max - emax_fp + 2, kT_hi),
+                eT_max - max(0, emax_fp - 4 - dm_hi))
+            k_T = clamp(min(k_T, eT_max - dm_hi), min(kT_lo, kT_hi), kT_hi)
+        end
+        eR_min = exponent(R_min)
+        eR_max = exponent(R_max)
+        k_R = _pos_scale_exp(eR_min, eR_max, T)
+        k_mu = exponent(mu_max)
+        k_L = exponent(L_max_c)
+
+        mu_hat_max = zero(T)
+        m_hat_max = zero(T)
+        T_hat_max = zero(T)
+        u_hat_max = zero(T)
+        n_hat_max = zero(T)
+
+        @inbounds for a in 1:nc
+            i_g = comp_nodes[comp_offset + a]
+            mui_h = ldexp(mu === nothing ? one(T) : mu[i_g], -k_mu)
+            ri_h = ldexp(R === nothing ? one(T) : R[i_g], -k_R)
+            mi_h = ldexp(m_prev[i_g], -k_m)
+            Ti_h = ldexp(T_prev[i_g], -k_T)
+            if !(isfinite(mui_h) && mui_h > zero(T) && isfinite(ri_h) && ri_h > zero(T) &&
+                 isfinite(mi_h) && mi_h > zero(T) && isfinite(Ti_h) && Ti_h > zero(T))
                 return (;
                     converged = false,
                     status = GeometricSolvers.NONFINITE,
-                    iterations = 0,
+                    iterations = max_iters,
                     residual_norm = convert(T, NaN),
                     min_m_iterate = min_m_all,
                     min_T_iterate = min_T_all
                 )
             end
-            ws.m_cur[i] = mi_out
-            ws.T_cur[i] = Ti_out
-        end
-        copyto!(m_next, ws.m_cur)
-        copyto!(T_next, ws.T_cur)
-        return (;
-            converged = true,
-            status = GeometricSolvers.SUCCESS,
-            iterations = 0,
-            residual_norm = rn,
-            min_m_iterate = min_m_all,
-            min_T_iterate = min_T_all
-        )
-    end
+            mu_buf[a] = mui_h
+            R_buf[a] = ri_h
+            vi = (ri_h^exp_2m2g) * inv_gm1
+            if !(isfinite(vi) && vi > zero(T))
+                throw(ArgumentError("$fn: geometric potential V_i overflows or underflows $T"))
+            end
+            V_buf[a] = vi
+            xim, th, si = _dual_init_y_cell(
+                mi_h, Ti_h, ri_h, k_m, k_T, gamma_T, inv_gm1, g_ratio)
+            st_prev[a] = mi_h * si
+            y[a] = xim
+            y[nc + a] = th
 
-    n2 = 2 * n
-    for it in 1:maxit
-        copyto!(step, res)
-        ok_lu = _pos_solve_lu!(J, step)
-        if !ok_lu || !all(isfinite, step)
+            if mui_h > mu_hat_max
+                mu_hat_max = mui_h
+            end
+            if mi_h > m_hat_max
+                m_hat_max = mi_h
+            end
+            if Ti_h > T_hat_max
+                T_hat_max = Ti_h
+            end
+            ui_h = mui_h * (mi_h * Ti_h) * inv_gm1
+            if ui_h > u_hat_max
+                u_hat_max = ui_h
+            end
+            ni_h = (mi_h / ri_h) / ri_h
+            if ni_h > n_hat_max
+                n_hat_max = ni_h
+            end
+        end
+
+        # Component-local dimensionless transport numbers
+        alpha_D = if iszero(D_T)
+            zero(T)
+        else
+            k_D = exponent(D_T)
+            m_dt * ldexp(D_T, -k_D) * ldexp(one(T), k_dt + k_D + k_L - k_mu - 2 * k_R)
+        end
+        alpha_kappa = if iszero(kappa_T)
+            zero(T)
+        else
+            k_kap = exponent(kappa_T)
+            m_dt * ldexp(kappa_T, -k_kap) * ldexp(one(T), k_dt + k_kap + k_L - k_mu - k_m)
+        end
+        if !(isfinite(alpha_D) && isfinite(alpha_kappa))
             return (;
                 converged = false,
-                status = GeometricSolvers.SINGULAR,
-                iterations = it,
-                residual_norm = rn,
+                status = GeometricSolvers.NONFINITE,
+                iterations = max_iters,
+                residual_norm = convert(T, NaN),
                 min_m_iterate = min_m_all,
                 min_T_iterate = min_T_all
             )
         end
 
-        if backtrack
-            max_dy = zero(T)
-            @inbounds for i in 1:n
-                dxi = step[i]
-                dth = step[n + i]
-                dlogm = dth * inv_gm1 - dxi
-                mi_s = max(abs(dxi), abs(dth), abs(dlogm))
-                if mi_s > max_dy
-                    max_dy = mi_s
+        # Component-local Backward-Euler heat predictor (M-matrix, unconditionally positive)
+        if eT_max - eT_min >= -exponent(eps(T)) && alpha_kappa > zero(T)
+            c_loc_max = zero(T)
+            @inbounds for a in 1:nc
+                i_g = comp_nodes[comp_offset + a]
+                ci = mu_buf[a] * ldexp(m_prev[i_g], -k_m) * inv_gm1
+                ws.m_cur[a] = ci
+                if ci > c_loc_max
+                    c_loc_max = ci
                 end
             end
-            lam = max_dy > cap_log ? (cap_log / max_dy) : one(T)
-            accepted = false
-            rn_trial = convert(T, NaN)
-            for _ in 1:31
-                @inbounds for k in 1:n2
-                    y_trial[k] = y[k] - lam * step[k]
+            if isfinite(c_loc_max) && c_loc_max > zero(T)
+                k_eq = max(exponent(c_loc_max), exponent(alpha_kappa))
+                ak_s = ldexp(alpha_kappa, -k_eq)
+                @inbounds for a in 1:nc
+                    i_g = comp_nodes[comp_offset + a]
+                    ci_s = ldexp(ws.m_cur[a], -k_eq)
+                    ws.T_cur[a] = ci_s * ldexp(T_prev[i_g], -k_T)
+                    for b in 1:nc
+                        j_g = comp_nodes[comp_offset + b]
+                        J[a, b] = ak_s * ldexp(L[i_g, j_g], -k_L)
+                    end
+                    J[a, a] += ci_s
                 end
-                rn_trial, _, _ = _dual_mh_eval!(
-                    res_trial, nothing, y_trial, m_prev, T_prev, st_prev, R_buf, V_buf, mu_buf, L,
-                    alpha_D, alpha_kappa, gamma_T, cross_coupling, ws,
-                    log_min_T, log_max_T, log_min_m, log_max_m;
-                    k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m, scale_u = scale_u,
-                    replace_last_m = replace_last_m, replace_last_u = replace_last_u,
-                    store_scale_m = store_scale_m, store_scale_u = store_scale_u)
-                if isfinite(rn_trial) && (rn_trial < rn || rn_trial <= tol)
-                    accepted = true
-                    break
+                if _pos_solve_lu_n!(J, ws.T_cur, nc)
+                    all_pos = true
+                    @inbounds for a in 1:nc
+                        ti = ws.T_cur[a]
+                        ti_p = ldexp(ti, k_T)
+                        if !(isfinite(ti) && ti > zero(T) && isfinite(ti_p) &&
+                             ti_p > zero(T))
+                            all_pos = false
+                            break
+                        end
+                    end
+                    if all_pos
+                        @inbounds for a in 1:nc
+                            i_g = comp_nodes[comp_offset + a]
+                            mi_h = ldexp(m_prev[i_g], -k_m)
+                            ri_h = R_buf[a]
+                            xim, th, _ = _dual_init_y_cell(
+                                mi_h, ws.T_cur[a], ri_h, k_m, k_T, gamma_T, inv_gm1, g_ratio)
+                            y[a] = xim
+                            y[nc + a] = th
+                        end
+                    end
                 end
-                lam *= half
-                lam > zero(T) || break
-            end
-            if !accepted
-                return (;
-                    converged = false,
-                    status = GeometricSolvers.LINESEARCH_FAILED,
-                    iterations = it,
-                    residual_norm = rn,
-                    min_m_iterate = min_m_all,
-                    min_T_iterate = min_T_all
-                )
-            end
-            copyto!(y, y_trial)
-        else
-            @inbounds for k in 1:n2
-                y[k] -= step[k]
             end
         end
 
-        rn, mm_it, mT_it = _dual_mh_eval!(
+        m_term = mu_hat_max * m_hat_max
+        Jm_term = alpha_D * n_hat_max
+        sm_raw = max(m_term, isfinite(Jm_term) ? Jm_term : m_term)
+        e_sm = (isfinite(sm_raw) && sm_raw > zero(T)) ? exponent(sm_raw) : 0
+        scale_m = ldexp(one(T), e_sm)
+
+        Ju_coeff = alpha_kappa +
+                   (isfinite(Jm_term) ? Jm_term * (inv_gm1 * inv_gm1) : zero(T))
+        e_u_store = (isfinite(u_hat_max) && u_hat_max > zero(T)) ? exponent(u_hat_max) :
+                    typemin(Int)
+        e_Ju = (isfinite(Ju_coeff) && Ju_coeff > zero(T) && isfinite(T_hat_max) &&
+                T_hat_max > zero(T)) ? (exponent(Ju_coeff) + exponent(T_hat_max)) :
+               typemin(Int)
+        k_su_raw = max(e_u_store, e_Ju)
+        e_su = k_su_raw == typemin(Int) ? 0 :
+               clamp(k_su_raw, exponent(floatmin(T)), exponent(floatmax(T)))
+        scale_u = ldexp(one(T), e_su)
+
+        # Compute cell-local storage/flux scale exponents so extreme edge-weight contrast within
+        # a single connected component cannot hide weak-row residuals or trigger wrong replacement.
+        all_stiff_m = true
+        all_stiff_u = true
+        e_m_hat = (isfinite(m_hat_max) && m_hat_max > zero(T)) ? exponent(m_hat_max) : 0
+        e_T_hat = (isfinite(T_hat_max) && T_hat_max > zero(T)) ? exponent(T_hat_max) : 0
+        e_ig = exponent(inv_gm1)
+        @inbounds for a in 1:nc
+            i_g = comp_nodes[comp_offset + a]
+            L_aa_h = ldexp(abs(L[i_g, i_g]), -k_L)
+            m_term_a = mu_buf[a] * m_hat_max
+            Jm_term_a = alpha_D * L_aa_h * n_hat_max
+            sm_a = max(m_term_a, isfinite(Jm_term_a) ? Jm_term_a : m_term_a)
+            e_sm_a = (isfinite(sm_a) && sm_a > zero(T)) ? exponent(sm_a) : 0
+            e_sm_row[a] = e_sm_a
+            if isfinite(m_term_a) && m_term_a > zero(T) &&
+               !(exponent(m_term_a) - e_sm_a < half_prec)
+                all_stiff_m = false
+            end
+
+            e_u_a = exponent(mu_buf[a]) + e_m_hat + e_T_hat + e_ig
+            e_Ju_a = (isfinite(Ju_coeff) && Ju_coeff > zero(T) && L_aa_h > zero(T)) ?
+                     (exponent(L_aa_h) + exponent(Ju_coeff) + e_T_hat) : typemin(Int)
+            e_su_a_raw = max(e_u_a, e_Ju_a)
+            e_su_a = clamp(e_su_a_raw, exponent(floatmin(T)), exponent(floatmax(T)))
+            e_su_row[a] = e_su_a
+            if !(e_u_a - e_su_a < half_prec)
+                all_stiff_u = false
+            end
+        end
+
+        log_max_T = min(lmax, lmax - convert(T, k_T) * ln2) + lpad
+        log_min_T = max(lmin, lmin - convert(T, k_T) * ln2) - lpad
+        log_max_m = min(lmax, lmax - convert(T, k_m) * ln2) + lpad
+        log_min_m = max(lmin, lmin - convert(T, k_m) * ln2) - lpad
+
+        m_frac = isfinite(m_term) ? min(one(T), m_term / scale_m) : one(T)
+        u_frac = isfinite(u_hat_max) ? min(one(T), u_hat_max / scale_u) : one(T)
+        replace_last_m = nc >= 2 && all_stiff_m && m_frac < sqrt(eps(T)) &&
+                         isfinite(m_term) && m_term > zero(T)
+        replace_last_u = nc >= 2 && all_stiff_u && u_frac < sqrt(eps(T)) &&
+                         isfinite(u_hat_max) && u_hat_max > zero(T)
+        store_scale_m = replace_last_m ? ldexp(one(T), exponent(m_term)) : one(T)
+        store_scale_u = replace_last_u ? ldexp(one(T), exponent(u_hat_max)) : one(T)
+
+        rn, mm0, mT0 = _dual_mh_eval!(
             res, J, y, m_prev, T_prev, st_prev, R_buf, V_buf, mu_buf, L,
             alpha_D, alpha_kappa, gamma_T, cross_coupling, ws,
-            log_min_T, log_max_T, log_min_m, log_max_m;
+            log_min_T, log_max_T, log_min_m, log_max_m,
+            comp_nodes, comp_offset, nc;
             k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m, scale_u = scale_u,
             replace_last_m = replace_last_m, replace_last_u = replace_last_u,
             store_scale_m = store_scale_m, store_scale_u = store_scale_u)
@@ -1752,64 +1942,280 @@ function dual_mass_heat_step!(
             return (;
                 converged = false,
                 status = GeometricSolvers.NONFINITE,
-                iterations = it,
+                iterations = max_iters,
                 residual_norm = convert(T, NaN),
                 min_m_iterate = min_m_all,
                 min_T_iterate = min_T_all
             )
         end
-        mm_phys = ldexp(mm_it, k_m)
-        mT_phys = ldexp(mT_it, k_T)
-        if !(isfinite(mm_phys) && mm_phys > zero(T) && isfinite(mT_phys) &&
-             mT_phys > zero(T))
-            return (;
-                converged = false,
-                status = GeometricSolvers.NONFINITE,
-                iterations = it,
-                residual_norm = convert(T, NaN),
-                min_m_iterate = min_m_all,
-                min_T_iterate = min_T_all
-            )
-        end
-        min_m_all = min(min_m_all, mm_phys)
-        min_T_all = min(min_T_all, mT_phys)
 
-        if rn <= tol
-            @inbounds for i in 1:n
-                mi_out = ldexp(ws.m_cur[i], k_m)
-                Ti_out = ldexp(ws.T_cur[i], k_T)
-                if !(isfinite(mi_out) && mi_out > zero(T) && isfinite(Ti_out) &&
-                     Ti_out > zero(T))
+        # In the stiff diffusion limit (m_frac or u_frac << sqrt(eps) across this component),
+        # check the component's own conserved equilibrium (n_eq, T_eq) as an initial guess.
+        if replace_last_m || replace_last_u
+            sum_mu_r2 = zero(T)
+            sum_m = zero(T)
+            sum_mT = zero(T)
+            @inbounds for a in 1:nc
+                i_g = comp_nodes[comp_offset + a]
+                mui = mu_buf[a]
+                ri = R_buf[a]
+                mi_h = ldexp(m_prev[i_g], -k_m)
+                Ti_h = ldexp(T_prev[i_g], -k_T)
+                sum_mu_r2 += mui * (ri * ri)
+                sum_m += mui * mi_h
+                sum_mT += mui * mi_h * Ti_h
+            end
+            if isfinite(sum_mu_r2) && sum_mu_r2 > zero(T) && isfinite(sum_m) &&
+               sum_m > zero(T) && isfinite(sum_mT) && sum_mT > zero(T)
+                n_eq = sum_m / sum_mu_r2
+                T_eq = sum_mT / sum_m
+                if isfinite(n_eq) && n_eq > zero(T) && isfinite(T_eq) && T_eq > zero(T)
+                    th_eq = log(T_eq)
+                    ok_eq = isfinite(th_eq)
+                    if ok_eq
+                        @inbounds for a in 1:nc
+                            i_g = comp_nodes[comp_offset + a]
+                            ri = R_buf[a]
+                            mi_eq = replace_last_m ? (n_eq * ri * ri) :
+                                    ldexp(m_prev[i_g], -k_m)
+                            if !(isfinite(mi_eq) && mi_eq > zero(T))
+                                ok_eq = false
+                                break
+                            end
+                            si_eq = th_eq * inv_gm1 - log(mi_eq) + two * log(ri)
+                            y_trial[a] = si_eq - g_ratio
+                            y_trial[nc + a] = th_eq
+                        end
+                    end
+                    if ok_eq
+                        rn_eq, _, _ = _dual_mh_eval!(
+                            res_trial, nothing, y_trial, m_prev, T_prev, st_prev,
+                            R_buf, V_buf, mu_buf, L,
+                            alpha_D, alpha_kappa, gamma_T, cross_coupling, ws,
+                            log_min_T, log_max_T, log_min_m, log_max_m,
+                            comp_nodes, comp_offset, nc;
+                            k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m,
+                            scale_u = scale_u,
+                            replace_last_m = replace_last_m,
+                            replace_last_u = replace_last_u,
+                            store_scale_m = store_scale_m, store_scale_u = store_scale_u)
+                        if isfinite(rn_eq) && rn_eq < rn
+                            n2_c = 2 * nc
+                            @inbounds for k in 1:n2_c
+                                y[k] = y_trial[k]
+                            end
+                            rn, mm0, mT0 = _dual_mh_eval!(
+                                res, J, y, m_prev, T_prev, st_prev, R_buf, V_buf, mu_buf, L,
+                                alpha_D, alpha_kappa, gamma_T, cross_coupling, ws,
+                                log_min_T, log_max_T, log_min_m, log_max_m,
+                                comp_nodes, comp_offset, nc;
+                                k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m,
+                                scale_u = scale_u,
+                                replace_last_m = replace_last_m,
+                                replace_last_u = replace_last_u,
+                                store_scale_m = store_scale_m,
+                                store_scale_u = store_scale_u)
+                            if !isfinite(rn)
+                                return (;
+                                    converged = false,
+                                    status = GeometricSolvers.NONFINITE,
+                                    iterations = max_iters,
+                                    residual_norm = convert(T, NaN),
+                                    min_m_iterate = min_m_all,
+                                    min_T_iterate = min_T_all
+                                )
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        mm0_phys = ldexp(mm0, k_m)
+        mT0_phys = ldexp(mT0, k_T)
+        if isfinite(mm0_phys) && mm0_phys > zero(T)
+            min_m_all = min(min_m_all, mm0_phys)
+        end
+        if isfinite(mT0_phys) && mT0_phys > zero(T)
+            min_T_all = min(min_T_all, mT0_phys)
+        end
+
+        c_frac = min(m_frac, u_frac)
+        flux_factor = one(T) + convert(T, 3) * (one(T) - u_frac)
+        th_span = max(one(T), abs(log(T_hat_max)), abs(log(m_hat_max)))
+        roundoff_floor = convert(T, 32) * eps(T) * sqrt(convert(T, nc)) * flux_factor *
+                         th_span
+        tol = max(abstol_T * c_frac + reltol_T * rn, roundoff_floor)
+
+        comp_converged = rn <= tol &&
+                         _dual_mh_local_converged(
+            res, e_sm, e_su, e_sm_row, e_su_row, nc, tol,
+            replace_last_m, replace_last_u)
+        comp_iters = 0
+        n2 = 2 * nc
+
+        if !comp_converged
+            for it in 1:maxit
+                @inbounds for k in 1:n2
+                    step[k] = res[k]
+                end
+                ok_lu = _pos_solve_lu_n!(J, step, n2)
+                if !ok_lu || !_pos_all_finite_n(step, n2)
+                    return (;
+                        converged = false,
+                        status = GeometricSolvers.SINGULAR,
+                        iterations = max(max_iters, it),
+                        residual_norm = rn,
+                        min_m_iterate = min_m_all,
+                        min_T_iterate = min_T_all
+                    )
+                end
+
+                if backtrack
+                    max_dy = zero(T)
+                    @inbounds for a in 1:nc
+                        dxi = step[a]
+                        dth = step[nc + a]
+                        dlogm = dth * inv_gm1 - dxi
+                        mi_s = max(abs(dxi), abs(dth), abs(dlogm))
+                        if mi_s > max_dy
+                            max_dy = mi_s
+                        end
+                    end
+                    lam = max_dy > cap_log ? (cap_log / max_dy) : one(T)
+                    accepted = false
+                    rn_trial = convert(T, NaN)
+                    for _ in 1:31
+                        @inbounds for k in 1:n2
+                            y_trial[k] = y[k] - lam * step[k]
+                        end
+                        rn_trial, _, _ = _dual_mh_eval!(
+                            res_trial, nothing, y_trial, m_prev, T_prev, st_prev, R_buf,
+                            V_buf, mu_buf, L, alpha_D, alpha_kappa, gamma_T,
+                            cross_coupling, ws, log_min_T, log_max_T, log_min_m, log_max_m,
+                            comp_nodes, comp_offset, nc;
+                            k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m,
+                            scale_u = scale_u, replace_last_m = replace_last_m,
+                            replace_last_u = replace_last_u,
+                            store_scale_m = store_scale_m, store_scale_u = store_scale_u)
+                        if isfinite(rn_trial) && (rn_trial < rn ||
+                            (rn_trial <= tol &&
+                             _dual_mh_local_converged(
+                            res_trial, e_sm, e_su, e_sm_row, e_su_row, nc, tol,
+                            replace_last_m, replace_last_u)))
+                            accepted = true
+                            break
+                        end
+                        lam *= half
+                        lam > zero(T) || break
+                    end
+                    if !accepted
+                        return (;
+                            converged = false,
+                            status = GeometricSolvers.LINESEARCH_FAILED,
+                            iterations = max(max_iters, it),
+                            residual_norm = rn,
+                            min_m_iterate = min_m_all,
+                            min_T_iterate = min_T_all
+                        )
+                    end
+                    @inbounds for k in 1:n2
+                        y[k] = y_trial[k]
+                    end
+                else
+                    @inbounds for k in 1:n2
+                        y[k] -= step[k]
+                    end
+                end
+
+                rn, mm_it, mT_it = _dual_mh_eval!(
+                    res, J, y, m_prev, T_prev, st_prev, R_buf, V_buf, mu_buf, L,
+                    alpha_D, alpha_kappa, gamma_T, cross_coupling, ws,
+                    log_min_T, log_max_T, log_min_m, log_max_m,
+                    comp_nodes, comp_offset, nc;
+                    k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m, scale_u = scale_u,
+                    replace_last_m = replace_last_m, replace_last_u = replace_last_u,
+                    store_scale_m = store_scale_m, store_scale_u = store_scale_u)
+                if !isfinite(rn)
                     return (;
                         converged = false,
                         status = GeometricSolvers.NONFINITE,
-                        iterations = it,
+                        iterations = max(max_iters, it),
                         residual_norm = convert(T, NaN),
                         min_m_iterate = min_m_all,
                         min_T_iterate = min_T_all
                     )
                 end
-                ws.m_cur[i] = mi_out
-                ws.T_cur[i] = Ti_out
+                mm_phys = ldexp(mm_it, k_m)
+                mT_phys = ldexp(mT_it, k_T)
+                if !(isfinite(mm_phys) && mm_phys > zero(T) && isfinite(mT_phys) &&
+                     mT_phys > zero(T))
+                    return (;
+                        converged = false,
+                        status = GeometricSolvers.NONFINITE,
+                        iterations = max(max_iters, it),
+                        residual_norm = convert(T, NaN),
+                        min_m_iterate = min_m_all,
+                        min_T_iterate = min_T_all
+                    )
+                end
+                min_m_all = min(min_m_all, mm_phys)
+                min_T_all = min(min_T_all, mT_phys)
+
+                if rn <= tol &&
+                   _dual_mh_local_converged(
+                    res, e_sm, e_su, e_sm_row, e_su_row, nc, tol,
+                    replace_last_m, replace_last_u)
+                    comp_converged = true
+                    comp_iters = it
+                    break
+                end
             end
-            copyto!(m_next, ws.m_cur)
-            copyto!(T_next, ws.T_cur)
+        end
+
+        if !comp_converged
             return (;
-                converged = true,
-                status = GeometricSolvers.SUCCESS,
-                iterations = it,
+                converged = false,
+                status = GeometricSolvers.MAXITERS,
+                iterations = maxit,
                 residual_norm = rn,
                 min_m_iterate = min_m_all,
                 min_T_iterate = min_T_all
             )
         end
+
+        @inbounds for a in 1:nc
+            mi_out = ldexp(ws.m_cur[a], k_m)
+            Ti_out = ldexp(ws.T_cur[a], k_T)
+            if !(isfinite(mi_out) && mi_out > zero(T) && isfinite(Ti_out) &&
+                 Ti_out > zero(T))
+                return (;
+                    converged = false,
+                    status = GeometricSolvers.NONFINITE,
+                    iterations = max(max_iters, comp_iters),
+                    residual_norm = convert(T, NaN),
+                    min_m_iterate = min_m_all,
+                    min_T_iterate = min_T_all
+                )
+            end
+            i_g = comp_nodes[comp_offset + a]
+            m_out[i_g] = mi_out
+            T_out[i_g] = Ti_out
+        end
+        if comp_iters > max_iters
+            max_iters = comp_iters
+        end
+        if rn > max_rn
+            max_rn = rn
+        end
     end
 
+    copyto!(m_next, m_out)
+    copyto!(T_next, T_out)
     return (;
-        converged = false,
-        status = GeometricSolvers.MAXITERS,
-        iterations = maxit,
-        residual_norm = rn,
+        converged = true,
+        status = GeometricSolvers.SUCCESS,
+        iterations = max_iters,
+        residual_norm = max_rn,
         min_m_iterate = min_m_all,
         min_T_iterate = min_T_all
     )
