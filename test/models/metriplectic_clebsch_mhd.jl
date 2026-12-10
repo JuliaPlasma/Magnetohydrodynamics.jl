@@ -1076,6 +1076,141 @@ end
         field_view(v_comb, layout(aug_comb), :stilde) .= convert(T, 1e-2) * nb_comb
         _mt6_check_forwarddiff_jvp(aug_comb, u_comb, v_comb)
 
+        # Extreme-exponent regimes where intermediate exp(gm1 * (s + log(mv))) overflows
+        # to Inf or underflows to 0 while V_q[i] * exp(gm1 * (s + log(mv))) is representable.
+        # Exercises all 6 Tv/uv sites: residual!, jvp! + ForwardDiff, pullback derivs,
+        # metric bracket, invariants (Tv and uv), and _verify_invariants.
+        g_ext = T === Float64 ? 101.0 : 15.0f0
+        m_ov, st_ov = T === Float64 ? (2.0, 13.0) : (2.0f0, 12.6f0)
+        mR_ov = UniformMesh(3, convert(T, 2.0) .. convert(T, 2.1))
+        mZ_ext = UniformMesh(3, convert(T, -0.5) .. convert(T, 0.5))
+        aug_ov = MetriplecticMHDAugmentedClebsch(
+            mR_ov, mZ_ext, 2; gamma = g_ext, n_bg = convert(T, 0.5), T_bg = one(T))
+        u_ov = blob_metriplectic_mhd(
+            aug_ov; blobs = (), alpha0 = convert(T, 1e-3), lambda0 = convert(T, -1e-3),
+            pi_a0 = convert(T, 1e-3), pi_b0 = convert(T, -1e-3))
+        mv_ov = field_view(u_ov, layout(aug_ov), :m)
+        stv_ov = field_view(u_ov, layout(aug_ov), :stilde)
+        for j in axes(mv_ov, 2), i in axes(mv_ov, 1)
+
+            bump = convert(T, 0.01) * sin(convert(T, π) * i / size(mv_ov, 1)) *
+                   cos(convert(T, π) * j / size(mv_ov, 2))
+            mv_ov[i, j] = m_ov * (one(T) + bump)
+            stv_ov[i, j] = st_ov * (one(T) + bump)
+        end
+        project_constraints!(u_ov, aug_ov)
+        @test isinf(exp((g_ext - one(T)) * (st_ov / m_ov + log(m_ov))))
+        # 1. invariants (Tv and uv) vs BigFloat reference (condition number |log(T)| ~ 700 -> 2048*eps)
+        iu_ov = invariants(aug_ov, u_ov)
+        fs_ov = field_space(aug_ov).dynamical.m
+        mq_ov = fs_ov.X0T * mv_ov * fs_ov.Y0
+        stq_ov = fs_ov.X0T * stv_ov * fs_ov.Y0
+        T_ov_ref_min = minimum(
+            exp(log(big(g_ext - one(T))) + log(big(aug_ov.V_q[i])) +
+                big(g_ext - one(T)) *
+                (big(stq_ov[i, j]) / big(mq_ov[i, j]) + log(big(mq_ov[i, j]))))
+        for i in eachindex(aug_ov.R_q), j in eachindex(aug_ov.Z_q))
+        u_ov_ref = sum(
+            big(fs_ov.W_weighted[i, j]) *
+            exp(log(big(aug_ov.V_q[i])) + log(big(mq_ov[i, j])) +
+                big(g_ext - one(T)) *
+                (big(stq_ov[i, j]) / big(mq_ov[i, j]) + log(big(mq_ov[i, j]))))
+        for i in eachindex(aug_ov.R_q), j in eachindex(aug_ov.Z_q))
+        @test isfinite(iu_ov.min_temperature) && iu_ov.min_temperature > zero(T)
+        @test isapprox(iu_ov.min_temperature, convert(T, T_ov_ref_min);
+            rtol = convert(T, 2048) * eps(T))
+        @test isfinite(iu_ov.internal_energy) && iu_ov.internal_energy > zero(T)
+        @test isapprox(iu_ov.internal_energy, convert(T, u_ov_ref);
+            rtol = convert(T, 2048) * eps(T))
+        # 2. residual!
+        r_ov = Vector{T}(undef, state_length(aug_ov))
+        residual!(r_ov, aug_ov, u_ov)
+        @test all(isfinite, r_ov)
+        # 3. jvp! + ForwardDiff JVP
+        v_ov = zeros(T, state_length(aug_ov))
+        field_view(v_ov, layout(aug_ov), :m) .= convert(T, 1e-4)
+        field_view(v_ov, layout(aug_ov), :stilde) .= convert(T, -1e-4)
+        _mt6_check_forwarddiff_jvp(aug_ov, u_ov, v_ov)
+        # 4. _clebsch_hamiltonian_pullback_derivs
+        H_ov = Magnetohydrodynamics._clebsch_hamiltonian_pullback_derivs(aug_ov, u_ov)
+        @test all(isfinite, H_ov.F_st) && all(>(zero(T)), H_ov.F_st)
+        @test all(isfinite, H_ov.F_m)
+        # 5. _clebsch_metric_bracket on R in [10, 10.5] where exp(gm1*(s+log(m))) == Inf while Tv^2 stays finite
+        mR_mb = UniformMesh(3, convert(T, 10.0) .. convert(T, 10.5))
+        aug_mb = MetriplecticMHDAugmentedClebsch(
+            mR_mb, mZ_ext, 2; gamma = g_ext, n_bg = convert(T, 0.5), T_bg = one(T))
+        u_mb = blob_metriplectic_mhd(
+            aug_mb; blobs = (), alpha0 = convert(T, 1e-3), lambda0 = convert(T, -1e-3),
+            pi_a0 = convert(T, 1e-3), pi_b0 = convert(T, -1e-3))
+        fill!(field_view(u_mb, layout(aug_mb), :m), m_ov)
+        fill!(field_view(u_mb, layout(aug_mb), :stilde), st_ov)
+        project_constraints!(u_mb, aug_mb)
+        Q_R_mb, Q_Z_mb = length(aug_mb.R_q), length(aug_mb.Z_q)
+        scale_F = T === Float64 ? 1e-60 : 1.0f-10
+        F_mb_d = (;
+            F_m = fill(scale_F, Q_R_mb, Q_Z_mb),
+            F_st = fill(scale_F, Q_R_mb, Q_Z_mb),
+            F_pia = fill(scale_F, Q_R_mb, Q_Z_mb),
+            F_pib = fill(scale_F, Q_R_mb, Q_Z_mb))
+        br_mb = Magnetohydrodynamics._clebsch_metric_bracket(aug_mb, u_mb, F_mb_d, F_mb_d)
+        @test isfinite(br_mb) && br_mb > zero(T)
+        # 6. _verify_invariants (_clebsch_rev_energy_rate)
+        inv_ok_ov, inv_errs_ov = Magnetohydrodynamics._verify_invariants(
+            aug_ov, u_ov, zero(T), rtol_T)
+        @test inv_ok_ov
+        @test inv_errs_ov.energy <= rtol_T
+
+        # Symmetric underflow regime: V_q[i] is large while exp(gm1 * (s + log(mv))) underflows to 0
+        g_un = T === Float64 ? 101.0 : 16.0f0
+        m_un, st_un = T === Float64 ? (1.0, -8.0) : (4.0f0, -34.0f0)
+        mR_un = UniformMesh(3, convert(T, 0.4) .. convert(T, 0.5))
+        aug_un = MetriplecticMHDAugmentedClebsch(
+            mR_un, mZ_ext, 2; gamma = g_un, n_bg = convert(T, 0.5), T_bg = one(T))
+        u_un = blob_metriplectic_mhd(
+            aug_un; blobs = (), alpha0 = zero(T), lambda0 = zero(T),
+            pi_a0 = convert(T, 1e-3), pi_b0 = convert(T, -1e-3))
+        mv_un = field_view(u_un, layout(aug_un), :m)
+        stv_un = field_view(u_un, layout(aug_un), :stilde)
+        for j in axes(mv_un, 2), i in axes(mv_un, 1)
+
+            bump = convert(T, 0.01) * sin(convert(T, π) * i / size(mv_un, 1)) *
+                   cos(convert(T, π) * j / size(mv_un, 2))
+            mv_un[i, j] = m_un * (one(T) + bump)
+            stv_un[i, j] = st_un * (one(T) + bump)
+        end
+        project_constraints!(u_un, aug_un)
+        @test iszero(exp((g_un - one(T)) * (st_un / m_un + log(m_un))))
+        iu_un = invariants(aug_un, u_un)
+        fs_un = field_space(aug_un).dynamical.m
+        mq_un = fs_un.X0T * mv_un * fs_un.Y0
+        stq_un = fs_un.X0T * stv_un * fs_un.Y0
+        T_un_ref_min = minimum(
+            exp(log(big(g_un - one(T))) + log(big(aug_un.V_q[i])) +
+                big(g_un - one(T)) *
+                (big(stq_un[i, j]) / big(mq_un[i, j]) + log(big(mq_un[i, j]))))
+        for i in eachindex(aug_un.R_q), j in eachindex(aug_un.Z_q))
+        u_un_ref = sum(
+            big(fs_un.W_weighted[i, j]) *
+            exp(log(big(aug_un.V_q[i])) + log(big(mq_un[i, j])) +
+                big(g_un - one(T)) *
+                (big(stq_un[i, j]) / big(mq_un[i, j]) + log(big(mq_un[i, j]))))
+        for i in eachindex(aug_un.R_q), j in eachindex(aug_un.Z_q))
+        @test isfinite(iu_un.min_temperature) && iu_un.min_temperature > zero(T)
+        @test isapprox(iu_un.min_temperature, convert(T, T_un_ref_min);
+            rtol = convert(T, 2048) * eps(T))
+        @test isfinite(iu_un.internal_energy) && iu_un.internal_energy > zero(T)
+        @test isapprox(iu_un.internal_energy, convert(T, u_un_ref);
+            rtol = convert(T, 2048) * eps(T))
+        r_un = Vector{T}(undef, state_length(aug_un))
+        residual!(r_un, aug_un, u_un)
+        @test all(isfinite, r_un)
+        H_un = Magnetohydrodynamics._clebsch_hamiltonian_pullback_derivs(aug_un, u_un)
+        @test all(isfinite, H_un.F_st) && all(>(zero(T)), H_un.F_st)
+        inv_ok_un, inv_errs_un = Magnetohydrodynamics._verify_invariants(
+            aug_un, u_un, zero(T), rtol_T)
+        @test inv_ok_un
+        @test inv_errs_un.energy <= rtol_T
+
         # Near-floatmax / overflow boundary probes (including unscaled dot-product and Casimir overflow)
         if T === Float64
             aug_hi_4 = MetriplecticMHDAugmentedClebsch(
@@ -1805,16 +1940,59 @@ end
             project_constraints!(u_d_pin, aug_d)
             m_pin0 = copy(field_view(u_d_pin, layout(aug_d), :m))
             st_pin0 = copy(field_view(u_d_pin, layout(aug_d), :stilde))
+            S_pin0 = invariants(aug_d, u_d_pin).entropy
             reinitialize_labels!(u_d_pin, aug_d; axis = :Z)
             @test field_view(u_d_pin, layout(aug_d), :m) == m_pin0
             @test field_view(u_d_pin, layout(aug_d), :stilde) == st_pin0
+            @test invariants(aug_d, u_d_pin).entropy == S_pin0
 
             u_d = _mt6_make_nontrivial_state(aug_d; deform = true)
             field_view(u_d, layout(aug_d), :m)[1, :] .= convert(T, -50.0)
+            field_view(u_d, layout(aug_d), :stilde)[1, :] .+= convert(T, 10.0)
+            S_unpin_before = invariants(aug_d, u_d).entropy
             reinitialize_labels!(u_d, aug_d; axis = :Z)
             @test field_view(u_d, layout(aug_d), :m)[1, :] ==
                   field_space(aug_d).dynamical.m.lift[1, :]
+            @test field_view(u_d, layout(aug_d), :stilde)[1, :] ==
+                  field_space(aug_d).dynamical.stilde.lift[1, :]
+            @test invariants(aug_d, u_d).entropy != S_unpin_before
             @test all(isfinite, u_d)
+
+            # Narrow radial domain: shifted a(R) = ln(R / R_min) and stable _log_ratio preserve
+            # domain-averaged {a, b} = 1 to machine precision without log(R_max) - log(R_min) cancellation
+            R_nar_lo = T === Float64 ? 1e8 : 1.0f4
+            R_nar_hi = R_nar_lo + convert(T, 2)
+            mR_nar = UniformMesh(2, R_nar_lo .. R_nar_hi)
+            mZ_nar = UniformMesh(2, convert(T, -0.5) .. convert(T, 0.5))
+            for p_nar in (1, 2, 3)
+                aug_nar = MetriplecticMHDAugmentedClebsch(
+                    mR_nar, mZ_nar, p_nar; n_bg = convert(T, 0.1), T_bg = one(T))
+                u_nar = blob_metriplectic_mhd(aug_nar; blobs = (), phi0 = zero(T))
+                iu_nar = invariants(aug_nar, u_nar)
+                @test abs(iu_nar.label_jacobian_mean - one(T)) <= convert(T, 32) * eps(T)
+                if p_nar >= 2
+                    @test iu_nar.label_jacobian_error < (T === Float64 ? 1e-12 : 2.0f-5)
+                end
+                inv_ok_nar, _ = Magnetohydrodynamics._verify_invariants(
+                    aug_nar, u_nar, zero(T), convert(T, 128) * eps(T))
+                @test inv_ok_nar
+                reinitialize_labels!(u_nar, aug_nar; axis = :Z)
+                @test abs(invariants(aug_nar, u_nar).label_jacobian_mean - one(T)) <=
+                      convert(T, 32) * eps(T)
+            end
+            # Wide radial domain (R_max > 2 * R_min) and extreme ratio overflow fallback in _log_ratio
+            mR_wide = UniformMesh(2, convert(T, 0.5) .. convert(T, 50.0))
+            aug_wide = MetriplecticMHDAugmentedClebsch(
+                mR_wide, mZ_nar, 2; n_bg = convert(T, 0.1), T_bg = one(T))
+            u_wide = blob_metriplectic_mhd(aug_wide; blobs = (), phi0 = zero(T))
+            @test abs(invariants(aug_wide, u_wide).label_jacobian_mean - one(T)) <=
+                  convert(T, 32) * eps(T)
+            lr_ext = Magnetohydrodynamics._log_ratio(
+                floatmax(T) / convert(T, 4), floatmin(T) * convert(T, 4))
+            lr_ext_ref = convert(T, log(big(floatmax(T) / convert(T, 4)) /
+                                        big(floatmin(T) * convert(T, 4))))
+            @test isfinite(lr_ext) &&
+                  isapprox(lr_ext, lr_ext_ref; rtol = convert(T, 8) * eps(T))
 
             # Atomic commit: failure inside project_constraints! (negative interior m) leaves u untouched
             u_fail = copy(u0)
@@ -2274,6 +2452,46 @@ end
         @test_throws r"^ArgumentError: reinitialize_labels!: pi_a contains non-finite entries" reinitialize_labels!(
             u_nf, aug)
         @test isequal(u_nf, u_nf_snap)
+
+        # Non-injective (aliased) destination views throw ArgumentError without mutating backing storage;
+        # injective views (index vector, strided range, BitVector mask) succeed and match Vector output.
+        n_aug = state_length(aug)
+        u_ref_view = copy(u_a)
+        reinitialize_labels!(u_ref_view, aug; axis = :Z)
+
+        buf_rep = copy(u_a)
+        idx_rep = collect(1:n_aug)
+        idx_rep[end] = 1
+        u_rep = view(buf_rep, idx_rep)
+        buf_rep_snap = copy(buf_rep)
+        @test_throws r"^ArgumentError: reinitialize_labels!: destination u has aliased \(repeated\) indices" reinitialize_labels!(
+            u_rep, aug; axis = :Z)
+        @test buf_rep == buf_rep_snap
+
+        mat_rep = reshape(copy(u_a), 1, n_aug)
+        u_mat_rep = vec(view(mat_rep, 1:1, idx_rep))
+        mat_rep_snap = copy(mat_rep)
+        @test_throws r"^ArgumentError: reinitialize_labels!: destination u has aliased \(repeated\) indices" reinitialize_labels!(
+            u_mat_rep, aug; axis = :Z)
+        @test mat_rep == mat_rep_snap
+
+        buf_inj = copy(u_a)
+        u_inj = view(buf_inj, collect(1:n_aug))
+        @test reinitialize_labels!(u_inj, aug; axis = :Z) === u_inj
+        @test buf_inj == u_ref_view
+
+        buf_str = zeros(T, 2 * n_aug)
+        buf_str[1:2:(2 * n_aug)] .= u_a
+        u_str = view(buf_str, 1:2:(2 * n_aug))
+        @test reinitialize_labels!(u_str, aug; axis = :Z) === u_str
+        @test collect(u_str) == u_ref_view
+
+        mask_inj = BitVector(isodd.(1:(2 * n_aug)))
+        buf_mask = zeros(T, 2 * n_aug)
+        buf_mask[mask_inj] .= u_a
+        u_mask = view(buf_mask, mask_inj)
+        @test reinitialize_labels!(u_mask, aug; axis = :Z) === u_mask
+        @test collect(u_mask) == u_ref_view
 
         # blob_metriplectic_mhd(aug; ...) mutually exclusive keyword guards and axis modes
         u_phi_def = blob_metriplectic_mhd(

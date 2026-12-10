@@ -43,7 +43,9 @@ so that a compat-only bump can be told apart from an interface change.
   `ImplicitMidpoint` / `GaussLegendreRK` integration. Added `MetriplecticMHDAugmentedClebsch`
   implementing the eight-dynamical-field augmented Lin-label Clebsch representation
   $(m, \tilde{s}, a, b, \alpha, \lambda, \pi_a, \pi_b, \Phi)$ initialized with
-  $(a, b) = (\ln R, Z)$ ($\{a, b\} \equiv 1$), weak momentum map
+  endpoint-pinned $(a, b) = (\ln(R / R_{\min}), Z)$ (domain-averaged $\{a, b\} = 1$ to
+  floating-point/spline-solve accuracy and pointwise $\{a, b\} \approx 1$ to B-spline
+  approximation accuracy), weak momentum map
   $\varpi = \{m, \alpha\} + \{\tilde{s}, \lambda\} + \{a, \pi_a\} + \{b, \pi_b\}$,
   polynomial singularity-free dissipative lift
   $(\vec{w}_F, \widehat{F}_m, \widehat{F}_{\tilde{s}})$, and gauge-compensated dissipative force
@@ -54,7 +56,8 @@ so that a compat-only bump can be told apart from an interface change.
   anti-symplectic $\mathcal{T}$-parity with
   $J_{\mathrm{aug}}\circ\mathcal{T} = \mathcal{T}\circ J_{\mathrm{aug}}$,
   and $J_{\mathrm{aug}}$-projected $O(h^{p+1})$ convergence to `MetriplecticMHDPotential`.
-  Added `reinitialize_labels!(u, model; axis = :Z | :R)` to reset $(a, b) \leftarrow (\ln R, Z)$
+  Added `reinitialize_labels!(u, model; axis = :Z | :R)` to reset
+  $(a, b) \leftarrow (\ln(R / R_{\min}), Z)$
   and reconstruct $(\pi_a, \pi_b)$ from $\varpi_{\mathrm{res}}$, and extended
   `MetriplecticMHDPreconditioner` and `blob_metriplectic_mhd` to both Clebsch models with
   zero-allocation hot paths and exact analytic `jvp!`/`dg_jvp!` in `Float64` and `Float32`.

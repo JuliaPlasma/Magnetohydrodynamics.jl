@@ -283,10 +283,21 @@ function _apply_cumint_Z!(
     return out
 end
 
-# Build canonical Lin labels (a_init, b_init) representing (ln R, Z) on b_free.
-# Endpoint values a(R_min) = ln(R_min) and a(R_max) = ln(R_max) are pinned while interior
-# DOFs solve the SPD L^2(dR/R) projection, ensuring domain-averaged {a, b} == 1 to machine
-# precision on every mesh and spline degree p >= 1.
+# Stable log(R_hi / R_lo) for 0 < R_lo <= R_hi avoiding log(R_hi) - log(R_lo) cancellation
+# on narrow radial domains (R_hi <= 2 * R_lo) and ratio overflow when R_hi / R_lo > floatmax(T).
+@inline function _log_ratio(R_hi::T, R_lo::T) where {T <: AbstractFloat}
+    if R_hi <= convert(T, 2) * R_lo
+        return log1p((R_hi - R_lo) / R_lo)
+    end
+    q = R_hi / R_lo
+    return isfinite(q) && q > zero(T) ? log(q) : log(R_hi) - log(R_lo)
+end
+
+# Build canonical Lin labels (a_init, b_init) representing (ln(R / R_min), Z) on b_free.
+# Shifting a(R) = ln(R) - ln(R_min) = ln(R / R_min) leaves da/dR = 1/R and {a, b} = 1
+# identical while eliminating log(R_max) - log(R_min) cancellation on narrow radial domains.
+# Endpoint values a(R_min) = 0 and a(R_max) = ln(R_max / R_min) are pinned while interior
+# DOFs solve the SPD L^2(dR/R) projection.
 function _build_canonical_lin_labels(
         fs_f::FieldSpace{T},
         M_free_mu::SimpleSplines.KroneckerMass{T, 2},
@@ -297,17 +308,20 @@ function _build_canonical_lin_labels(
     M_R_mu = Matrix{Float64}(SimpleSplines.weighted_matrix(qR_f, inv, 0, 0))
     X0_R = Matrix{Float64}(SimpleSplines.basis_values(qR_f, 0))
     wR = collect(Float64, SimpleSplines.quadrature_weights(qR_f))
+    R_min64 = Float64(R_min)
+    R_max64 = Float64(R_max)
     R64 = Float64.(R_q)
-    rhs_R = X0_R * ((log.(R64) ./ R64) .* wR)
+    rhs_R = X0_R * ((_log_ratio.(R64, R_min64) ./ R64) .* wR)
 
     nR_f, nZ_f = size(fs_f)
     a_1d = Vector{Float64}(undef, nR_f)
-    a_1d[1] = log(Float64(R_min))
-    a_1d[nR_f] = log(Float64(R_max))
-    rhs_int = rhs_R[2:(nR_f - 1)] .-
-              M_R_mu[2:(nR_f - 1), 1] .* a_1d[1] .-
-              M_R_mu[2:(nR_f - 1), nR_f] .* a_1d[nR_f]
-    a_1d[2:(nR_f - 1)] .= M_R_mu[2:(nR_f - 1), 2:(nR_f - 1)] \ rhs_int
+    a_1d[1] = 0.0
+    a_1d[nR_f] = _log_ratio(R_max64, R_min64)
+    if nR_f > 2
+        rhs_int = rhs_R[2:(nR_f - 1)] .-
+                  M_R_mu[2:(nR_f - 1), nR_f] .* a_1d[nR_f]
+        a_1d[2:(nR_f - 1)] .= M_R_mu[2:(nR_f - 1), 2:(nR_f - 1)] \ rhs_int
+    end
     a_init = Matrix{T}(undef, nR_f, nZ_f)
     @inbounds for j in 1:nZ_f, i in 1:nR_f
 
@@ -552,9 +566,11 @@ Augmented four-pair Lin-label canonical Clebsch metriplectic reduced MHD model
 on `Free()`/`Dirichlet()` B-spline spaces with geometric measure ``d\mu = dR\,dZ / R``.
 
 Augments the minimal thermal-displacement pairs ``(m, \tilde{s}; \alpha, \lambda)`` with
-advected Lin (Lagrangian) label fields ``(a, b)`` initialized to endpoint-pinned ``(\ln R, Z)``
-(domain-averaged ``\{a, b\} = 1`` to machine precision and pointwise ``\{a, b\} \approx 1`` to
-B-spline approximation accuracy of ``\ln R``) and conjugate momenta ``(\pi_a, \pi_b)``, with
+advected Lin (Lagrangian) label fields ``(a, b)`` initialized to endpoint-pinned
+``(\ln(R / R_{\min}), Z)`` (shifted by constant ``-\ln R_{\min}`` so ``\partial_R a = 1 / R``
+is unchanged without narrow-domain log cancellation; domain-averaged ``\{a, b\} = 1`` to
+floating-point/spline-solve accuracy and pointwise ``\{a, b\} \approx 1`` to B-spline
+approximation accuracy) and conjugate momenta ``(\pi_a, \pi_b)``, with
 momentum map
 ``\varpi = \{m, \alpha\} + \{\tilde{s}, \lambda\} + \{a, \pi_a\} + \{b, \pi_b\}``
 ([`momentum_map`](@ref)). Supports [`JorekViscosity`](@ref), [`NewtonianViscosity`](@ref)
@@ -562,11 +578,12 @@ momentum map
 [`CompositeDissipation`](@ref) via the polynomial singularity-free dissipative lift and
 gauge-compensated force
 ``\vec{G}_{\mathrm{diss}} = R^2\vec{f}_{\mathrm{visc}} - \dot{m}_{\mathrm{diss}}\nabla\alpha - \dot{\tilde{s}}_{\mathrm{diss}}\nabla\lambda``,
-preserving ``D_t a = D_t b = 0`` (``\{a, b\} \equiv 1``), total mass ``M_h``, total energy
-``H_h`` (to ``\{a, b\} = 1`` accuracy), nonnegative entropy production ``\Delta S_h \ge 0``,
-and anti-symplectic ``\mathcal{T}``-parity ``\mathcal{T}(q; p) = (q; -p)`` with
-``J_{\mathrm{aug}}\circ\mathcal{T} = \mathcal{T}\circ J_{\mathrm{aug}}``. Supports exact
-gauge re-initialization via [`reinitialize_labels!`](@ref). One model instance belongs to
+preserving ``D_t a = D_t b = 0`` (advecting ``(a, b)`` purely with the flow so ``\{a, b\} \approx 1``
+remains invariant in the continuum and accurate to B-spline approximation and time-discretization
+error), total mass ``M_h``, total energy ``H_h`` (to ``\{a, b\} = 1`` accuracy), nonnegative
+entropy production ``\Delta S_h \ge 0``, and anti-symplectic ``\mathcal{T}``-parity
+``\mathcal{T}(q; p) = (q; -p)`` with ``J_{\mathrm{aug}}\circ\mathcal{T} = \mathcal{T}\circ J_{\mathrm{aug}}``.
+Supports exact gauge re-initialization via [`reinitialize_labels!`](@ref). One model instance belongs to
 one task.
 """
 struct MetriplecticMHDAugmentedClebsch{
@@ -1127,6 +1144,7 @@ end
 
     gamma = convert(R, g.gamma)
     gm1 = gamma - one(R)
+    log_gm1 = log(gm1)
     g_over_gm1 = gamma / gm1
     nanR = convert(R, NaN)
 
@@ -1139,7 +1157,7 @@ end
         pz = phi_Z[i, j]
         if mv > zero(R)
             s = stv / mv
-            Tv = gm1 * convert(R, V_q[i]) * exp(gm1 * (s + log(mv)))
+            Tv = exp(log_gm1 + log(convert(R, V_q[i])) + gm1 * (s + log(mv)))
             much = iszero(Tv) ? zero(R) : (g_over_gm1 - s) * Tv
             w_ij = convert(R, W_w[i, j])
             q_hm[i, j] = w_ij * much - convert(R, half_R2_W_w[i, j]) * (pr * pr + pz * pz)
@@ -1223,6 +1241,7 @@ end
 
     gamma = convert(R, g.gamma)
     gm1 = gamma - one(R)
+    log_gm1 = log(gm1)
     g_over_gm1 = gamma / gm1
     nanR = convert(R, NaN)
 
@@ -1239,7 +1258,7 @@ end
         dpz = dphi_Z[i, j]
         if mv > zero(R)
             s = stv / mv
-            Tv = gm1 * convert(R, V_q[i]) * exp(gm1 * (s + log(mv)))
+            Tv = exp(log_gm1 + log(convert(R, V_q[i])) + gm1 * (s + log(mv)))
             if iszero(Tv)
                 much = zero(R)
                 dTv = zero(R)
@@ -2765,6 +2784,7 @@ function _clebsch_hamiltonian_pullback_derivs(
     V_q = model.V_q
     gamma = model.gamma
     gm1 = gamma - one(T)
+    log_gm1 = log(gm1)
     g_over_gm1 = gamma / gm1
     half = inv(convert(T, 2))
     Q_R, Q_Z = size(m_q)
@@ -2782,8 +2802,8 @@ function _clebsch_hamiltonian_pullback_derivs(
         pr = p_R[i, j]
         pz = p_Z[i, j]
         s = stv / mv
-        Tv = gm1 * V_q[i] * exp(gm1 * (s + log(mv)))
-        much = (g_over_gm1 - s) * Tv
+        Tv = exp(log_gm1 + log(V_q[i]) + gm1 * (s + log(mv)))
+        much = iszero(Tv) ? zero(T) : (g_over_gm1 - s) * Tv
         kv = half * (r * r) * (pr * pr + pz * pz)
         F_pia[i, j] = r * (pr * a_Z[i, j] - pz * a_R[i, j])
         F_pib[i, j] = r * (pr * b_Z[i, j] - pz * b_R[i, j])
@@ -3047,6 +3067,7 @@ function _clebsch_metric_bracket_from_lifts(
     V_q = model.V_q
     gamma = model.gamma
     gm1 = gamma - one(T)
+    log_gm1 = log(gm1)
     g_over_gm1 = gamma / gm1
     half = inv(convert(T, 2))
     Q_R, Q_Z = size(m_q)
@@ -3064,9 +3085,10 @@ function _clebsch_metric_bracket_from_lifts(
         pr = p_R[i, j]
         pz = p_Z[i, j]
         s = stv / mv
-        Tv = gm1 * V_q[i] * exp(gm1 * (s + log(mv)))
+        Tv = exp(log_gm1 + log(V_q[i]) + gm1 * (s + log(mv)))
+        much = iszero(Tv) ? zero(T) : (g_over_gm1 - s) * Tv
         T_q[i, j] = Tv
-        Hm_A_q[i, j] = (g_over_gm1 - s) * Tv - half * (r * r) * (pr * pr + pz * pz)
+        Hm_A_q[i, j] = much - half * (r * r) * (pr * pr + pz * pz)
         vR_q[i, j] = r * pz
         vZ_q[i, j] = -r * pr
     end
@@ -4420,32 +4442,63 @@ function _reconstruct_label_momenta_from_varpi_res!(
     return nothing
 end
 
+@inline _is_injective_index(::Integer) = true
+@inline _is_injective_index(::AbstractUnitRange) = true
+@inline _is_injective_index(r::StepRange) = !iszero(step(r))
+function _is_injective_index(idx::AbstractArray)
+    length(idx) <= 1 && return true
+    seen = Set{eltype(idx)}()
+    sizehint!(seen, length(idx))
+    for k in idx
+        k in seen && return false
+        push!(seen, k)
+    end
+    return true
+end
+
+@inline _has_injective_dest(::DenseArray) = true
+function _has_injective_dest(a::SubArray)
+    _has_injective_dest(parent(a)) || return false
+    for idx in parentindices(a)
+        _is_injective_index(idx) || return false
+    end
+    return true
+end
+function _has_injective_dest(a::AbstractArray)
+    p = parent(a)
+    return p === a ? true : _has_injective_dest(p)
+end
+
 @doc raw"""
     reinitialize_labels!(u::AbstractVector,
                          model::MetriplecticMHDAugmentedClebsch{T};
                          axis = :Z) -> AbstractVector
 
-Reset the advected Lin labels ``(a, b) \leftarrow (\ln R, Z)`` in place on `u` while
-reconstructing the conjugate label momenta ``(\pi_a, \pi_b)`` from the residual vorticity
+Reset the advected Lin labels ``(a, b) \leftarrow (\ln(R / R_{\min}), Z)`` in place on `u`
+while reconstructing the conjugate label momenta ``(\pi_a, \pi_b)`` from the residual vorticity
 ``\varpi_{\mathrm{res}} = \varpi - \{m, \alpha\} - \{\tilde{s}, \lambda\} = \{a, \pi_a\} + \{b, \pi_b\}``
 and re-enforcing the elliptic streamfunction constraint via [`project_constraints!`](@ref).
 
 - `axis = :Z` (default): sets ``\pi_b = 0`` and ``\pi_a(R, Z) = \int_{Z_{\min}}^Z \varpi_{\mathrm{res}}(R, Z')\,dZ'``
-  using ``\{\ln R, \pi_a\} = \partial_Z \pi_a``.
+  using ``\{\ln(R / R_{\min}), \pi_a\} = \partial_Z \pi_a``.
 - `axis = :R`: sets ``\pi_a = 0`` and ``\pi_b(R, Z) = -\int_{R_{\min}}^R \varpi_{\mathrm{res}}(R', Z)\,dR' / R'``
   using ``\{Z, \pi_b\} = -R\,\partial_R \pi_b``.
 
-Preserves ``(\alpha, \lambda)`` identically, preserves ``(m, \tilde{s})`` identically when
-`wall_bc === :isolated`, when wall pinning is inactive, or when boundary DOFs already match
-their lifts (under `wall_bc === :dirichlet` with active wall pinning,
-[`project_constraints!`](@ref) pins the boundary DOFs of ``m`` and/or ``\tilde{s}`` to their
-wall lifts), and preserves ``\varpi``, total energy ``H_h``, and total entropy ``S_h`` to
-spline projection accuracy. Endpoint pinning of ``a = \ln R`` resets the domain-averaged label
-Jacobian (`label_jacobian_mean == 1`) to machine precision, while pointwise
-`label_jacobian_error` reflects the B-spline approximation accuracy of ``\ln R`` (nonzero on
-degree-1 splines). Staged updates commit atomically after [`project_constraints!`](@ref)
-succeeds, so any error leaves `u` unchanged. Throws `ArgumentError` if `axis` is neither `:Z`
-nor `:R` or if `u` fails indexing, element-type, finiteness, or positive-density guards.
+Preserves ``(\alpha, \lambda)`` identically. When `wall_bc === :isolated`, when wall pinning is
+inactive, or when active boundary DOFs of ``(m, \tilde{s})`` already match their wall lifts,
+preserves ``(m, \tilde{s})``, total mass ``M_h``, and aggregate entropy ``S_h`` identically and
+preserves ``\varpi`` and total energy ``H_h`` to spline projection accuracy. Under
+`wall_bc === :dirichlet` with active wall pinning (`D != 0` for ``m`` or ``\kappa \neq 0`` for
+``\tilde{s}``), [`project_constraints!`](@ref) restores unpinned boundary DOFs to their wall
+lifts, which correspondingly updates the aggregate mass ``M_h``, energy ``H_h``, and/or
+aggregate entropy ``S_h`` integrated by [`invariants`](@ref). Endpoint pinning of
+``a = \ln(R / R_{\min})`` resets the domain-averaged label Jacobian (`label_jacobian_mean == 1`)
+to floating-point/spline-solve accuracy, while pointwise `label_jacobian_error` reflects the
+B-spline approximation accuracy of ``\ln(R / R_{\min})`` (nonzero on degree-1 splines). Staged
+updates commit atomically after [`project_constraints!`](@ref) succeeds, so any error leaves
+`u` unchanged. Throws `ArgumentError` if `axis` is neither `:Z` nor `:R` or if `u` fails
+indexing, aliasing (repeated destination indices), element-type, finiteness, or
+positive-density guards.
 """
 function reinitialize_labels!(
         u::AbstractVector,
@@ -4460,6 +4513,8 @@ function reinitialize_labels!(
     Base.has_offset_axes(u) && _throw_mt_offset("reinitialize_labels!", "u")
     length(u) == n || _throw_mt_length("reinitialize_labels!", "u", length(u), n)
     eltype(u) === T || _throw_mt_state_eltype("reinitialize_labels!", eltype(u), T)
+    _has_injective_dest(u) || throw(ArgumentError(
+        "reinitialize_labels!: destination u has aliased (repeated) indices"))
 
     lay = model.layout
     m = field_view(u, lay, :m)
@@ -4640,6 +4695,7 @@ function _clebsch_common_invariants(
     W_w = fs_f.W_weighted
     gamma = model.gamma
     gm1 = gamma - one(T)
+    log_gm1 = log(gm1)
     nanT = convert(T, NaN)
     Q_R, Q_Z = size(m_q)
 
@@ -4648,7 +4704,7 @@ function _clebsch_common_invariants(
     min_stilde = st_q[1, 1]
     min_density = m_q[1, 1] * inv_R2_q[1]
     min_temperature = if m_q[1, 1] > zero(T)
-        gm1 * V_q[1] * exp(gm1 * (st_q[1, 1] / m_q[1, 1] + log(m_q[1, 1])))
+        exp(log_gm1 + log(V_q[1]) + gm1 * (st_q[1, 1] / m_q[1, 1] + log(m_q[1, 1])))
     else
         nanT
     end
@@ -4660,9 +4716,11 @@ function _clebsch_common_invariants(
         nv = mv * inv_R2_q[i]
         if mv > zero(T)
             s = stv / mv
-            m_efac = exp(gm1 * (s + log(mv)))
-            Tv = gm1 * V_q[i] * m_efac
-            uv = V_q[i] * mv * m_efac
+            log_mv = log(mv)
+            log_v = log(V_q[i])
+            log_efac = gm1 * (s + log_mv)
+            Tv = exp(log_gm1 + log_v + log_efac)
+            uv = exp(log_v + log_mv + log_efac)
             internal_energy += W_w[i, j] * uv
         else
             Tv = nanT
@@ -4731,7 +4789,7 @@ function invariants(model::MetriplecticMHDAugmentedClebsch{T}, u::AbstractVector
         err_ij = abs(ab_ij - one(T))
         max_err = max(max_err, err_ij)
     end
-    mu_exact = (model.Z_max - model.Z_min) * log(model.R_max / model.R_min)
+    mu_exact = (model.Z_max - model.Z_min) * _log_ratio(model.R_max, model.R_min)
     jac_mean = convert(T, int_ab / mu_exact)
     return merge(base, (;
         label_jacobian_mean = jac_mean,
@@ -5058,6 +5116,7 @@ end
     half_R2_W_w = model.half_R2_W_w
     gamma = model.gamma
     gm1 = gamma - one(T)
+    log_gm1 = log(gm1)
     g_over_gm1 = gamma / gm1
     nanT = convert(T, NaN)
     @inbounds for j in 1:Q_Z, i in 1:Q_R
@@ -5068,7 +5127,7 @@ end
         pz = p_Z[i, j]
         if mv > zero(T)
             s = stv / mv
-            Tv = gm1 * V_q[i] * exp(gm1 * (s + log(mv)))
+            Tv = exp(log_gm1 + log(V_q[i]) + gm1 * (s + log(mv)))
             much = iszero(Tv) ? zero(T) : (g_over_gm1 - s) * Tv
             w_ij = W_w[i, j]
             q_hm_ref[i, j] = w_ij * much - half_R2_W_w[i, j] * (pr * pr + pz * pz)
@@ -5251,7 +5310,7 @@ function _verify_invariants(
             ab_quad += W_w[i, j] * model.R_q[i] *
                        (a_R[i, j] * b_Z[i, j] - a_Z[i, j] * b_R[i, j])
         end
-        mu_exact = (model.Z_max - model.Z_min) * log(model.R_max / model.R_min)
+        mu_exact = (model.Z_max - model.Z_min) * _log_ratio(model.R_max, model.R_min)
         jac_quad = convert(T, ab_quad / mu_exact)
         ab_abs = abs(iu.label_jacobian_mean - jac_quad)
         ab_scale = max(abs(iu.label_jacobian_mean), abs(jac_quad), one(T))
@@ -5595,8 +5654,9 @@ end
 
 Construct a flat initial state vector `(m, stilde, a, b, alpha, lambda, pi_a, pi_b, phi)` for
 [`MetriplecticMHDAugmentedClebsch`](@ref) initialized with endpoint-pinned canonical Lin labels
-``(a, b) = (\ln R, Z)`` (domain-averaged ``\{a, b\} = 1`` to machine precision; pointwise
-`label_jacobian_error` reflects B-spline approximation accuracy of ``\ln R``) and Gaussian
+``(a, b) = (\ln(R / R_{\min}), Z)`` (domain-averaged ``\{a, b\} = 1`` to
+floating-point/spline-solve accuracy; pointwise `label_jacobian_error` reflects B-spline
+approximation accuracy of ``\ln(R / R_{\min})``) and Gaussian
 density and temperature blobs above `(n_bg, T_bg)`. Under `wall_bc === :dirichlet`, pins `m`
 boundary DOFs to their wall lift when [`OnsagerDiffusion`](@ref) has `D != 0` and pins `stilde`
 boundary DOFs when [`OnsagerDiffusion`](@ref) has `kappa != 0` (either standalone or inside
