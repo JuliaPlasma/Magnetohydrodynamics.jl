@@ -672,3 +672,27 @@
   differs from the early zero return.
 - **kind:** missing test
 - **found:** 2026-12-09 (`ConvexDissipationPotential` custom-AD clause)
+
+### K62 · `_sol_dual_eval` overflows `ForwardDiff.Dual` partials in `Tv` when forming unscaled `beta * XR` and `beta * XZ` at extreme `Tv` or `kappa`
+
+- **location:** `src/models/metriplectic_relaxation.jl` `beta = (kappa * sqrtT) / (alpha_fs * nv)`
+- **evidence:** In `_sol_dual_eval`, computing `beta = (kappa * sqrtT) / (alpha_fs * nv)`,
+  `bx = beta * XR`, and `bz = beta * XZ` without factoring out large powers overflows
+  `ForwardDiff.Dual` partials to `Inf`/`NaN` when differentiating with respect to `Tv` at extreme
+  `Tv` or `kappa`: evaluating `_sol_flux_jvp` with `ForwardDiff.Dual(Tv, one(T))` returns
+  `dj_Tv = NaN32` at `Float32` `Tv = ldexp(1.0f0, -40)`, `kappa = 1.0f12`, `nv = 1.0f0` and `NaN`
+  at `Float64` `Tv = ldexp(1.0, -450)`, `kappa = 1.0`, `nv = 1.0`.
+- **kind:** found late
+- **found:** 2026-12-10 (`ConvexDissipationPotential` SOL flux-limiter JVP clause)
+
+### K63 · `Base.muladd` on `_ScalarDual` and `_ScalarDual2` computes unscaled derivative combinations that overflow to `Inf` on `floatmax` cancellation inputs
+
+- **location:** `src/models/metriplectic_relaxation.jl` `return _ScalarDual{R}(muladd(a.val, b.val, c.val),`
+- **evidence:** Unlike `Base.fma`, `Base.muladd` on `_ScalarDual` and `_ScalarDual2` evaluates
+  `a.deriv * b.val + a.val * b.deriv + c.deriv` and the corresponding 5-term `d12` expression in
+  plain `R` arithmetic without `(mantissa, exponent)` scaling. Calling
+  `muladd(_ScalarDual{Float64}(floatmax(Float64), 0.0), _ScalarDual{Float64}(0.5625, 1.5), _ScalarDual{Float64}(-0.75 * floatmax(Float64), 0.0))`
+  and the analogous `_ScalarDual2` `floatmax` cancellation input therefore overflows the derivative
+  component to `Inf`.
+- **kind:** found late
+- **found:** 2026-12-10 (`ConvexDissipationPotential` custom-AD clause)

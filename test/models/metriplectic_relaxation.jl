@@ -239,6 +239,9 @@ function (p::_TestCustomPot{T})(X, z) where {T}
         fmax = floatmax(T)
         x2 = abs2(X[1])
         return fma(fmax, x2, -(fmax / convert(T, 2)) * x2) / fmax
+    elseif p.mode === :fma_cancel_e
+        e = eps(T)
+        return fma((one(T) + e) * X[1], (one(T) - e) * X[2], -X[1] * X[2])
     else
         return -(p.c1 * X[1] + p.c2 * X[2])
     end
@@ -2217,6 +2220,69 @@ function _test_scalardual_extremes(::Type{T}, mR, mZ) where {T <: AbstractFloat}
         SD2{T}(-one(T), -one(T), -one(T), -one(T)))
     @_check f2_a.d1 == e2_fm && f2_a.d2 == e2_fm && f2_a.d12 == e2_fm &&
             f2_b.d1 == e2_fm && f2_b.d2 == e2_fm && f2_b.d12 == e2_fm
+    # Symmetric cancellation with large cancelling products + small c, tiny b2, and two-varying multiplicands
+    scale_fm = T === Float64 ? convert(T, 1.0e20) : convert(T, 1.0e10)
+    r_cancel1 = fma(
+        SD{T}(convert(T, 2), scale_fm),
+        SD{T}(convert(T, 2), -scale_fm),
+        SD{T}(zero(T), one(T)))
+    @_check r_cancel1.deriv == one(T)
+    r_cancel2 = fma(
+        SD2{T}(zero(T), one(T), zero(T), scale_fm),
+        SD2{T}(convert(T, 2), zero(T), -convert(T, 2) * scale_fm, zero(T)),
+        SD2{T}(zero(T), zero(T), zero(T), one(T)))
+    @_check r_cancel2.d12 == one(T)
+    r_cancel3 = fma(
+        SD2{T}(convert(T, 2), zero(T), zero(T), scale_fm),
+        SD2{T}(convert(T, 2), zero(T), zero(T), -scale_fm),
+        SD2{T}(zero(T), zero(T), zero(T), one(T)))
+    @_check r_cancel3.d12 == one(T)
+    cdp_fma_e = ConvexDissipationPotential(_TestCustomPot(:fma_cancel_e, zero(T), zero(T)))
+    _, _, dJR_fe, dJZ_fe = MHD._eval_potential_flux_jvp(
+        cdp_fma_e, zero(T), zero(T), zero(T), one(T),
+        convert(T, 10), zero(T), convert(T, 100), zero(T),
+        zero(T), zero(T), zero(T), zero(T), zero(T), zero(T),
+        one(T), zero(T), one(T), zero(T))
+    @_check isapprox(dJR_fe, e2_fm; rtol = convert(T, 8) * eps_fm) && iszero(dJZ_fe)
+    # Exact scaled TwoProd + Shewchuk expansion edge cases (tiny b2, fmax cancellation, diff == prec+1, top-down compress, signed zero, Inf/NaN)
+    tiny_b2 = ldexp(one(T), -110)
+    r_tiny_b2 = MHD._sd_fma_3_sc(
+        one(T) - eps_fm, one(T) + eps_fm, one(T) - eps_fm, tiny_b2, -one(T))
+    ref_tiny_b2 = T(big(one(T) - eps_fm) * big(one(T) + eps_fm) +
+                    big(one(T) - eps_fm) * big(tiny_b2) - big(one(T)))
+    @_check isapprox(r_tiny_b2, ref_tiny_b2; rtol = convert(T, 8) * eps_fm, atol = zero(T))
+    @_check MHD._sd_fma_3_sc(fmax, one(T), convert(T, 0.5), one(T), -fmax) ==
+            convert(T, 0.5)
+    @_check MHD._sd_fma_3_sc(convert(T, 0.5), one(T), fmax, one(T), -fmax) ==
+            convert(T, 0.5)
+    @_check MHD._sd_fma_3_sc(fmax, one(T), floatmin(T), one(T), -fmax) == floatmin(T)
+    @_check MHD._sd_fma_3_sc(fmax, fmax, -fmax, fmax, one(T)) == one(T)
+    @_check MHD._sd_fma_3_sc(
+        one(T), one(T), -convert(T, 0.75), ldexp(one(T), -precision(T)), zero(T)) ==
+            prevfloat(one(T))
+    @_check MHD._sd_fma_3_sc(
+        one(T), one(T), eps_fm / convert(T, 2), one(T), -one(T)) ==
+            eps_fm / convert(T, 2)
+    p2_td = ldexp(one(T), precision(T)) + convert(T, 2)
+    @_check MHD._sd_fma_3_sc(
+        one(T) - eps_fm, -(one(T) - eps_fm / convert(T, 2)),
+        one(T) - eps_fm, -p2_td, p2_td) == one(T) + convert(T, 3) * eps_fm
+    @_check MHD._sd_fma_3_sc(
+        eps_fm / convert(T, 4), one(T), -(one(T) - eps_fm / convert(T, 2)), one(T),
+        one(T)) == convert(T, 0.75) * eps_fm
+    ref_fmax_e2 = T(big(one(T) + eps_fm) * big(fmax * (one(T) - eps_fm)) - big(fmax))
+    @_check isapprox(
+        MHD._sd_fma_5_sc(zero(T), zero(T), one(T) + eps_fm, fmax * (one(T) - eps_fm),
+            zero(T), zero(T), zero(T), zero(T), -fmax),
+        ref_fmax_e2; rtol = convert(T, 8) * eps_fm, atol = zero(T))
+    m_zneg, _ = MHD._sd_fma_sc(
+        MHD._sd_sc(-zero(T))..., MHD._sd_sc(one(T))..., MHD._sd_sc(-zero(T))...)
+    m_zpos, _ = MHD._sd_fma_sc(
+        MHD._sd_sc(-zero(T))..., MHD._sd_sc(one(T))..., MHD._sd_sc(zero(T))...)
+    @_check iszero(m_zneg) && signbit(m_zneg) && iszero(m_zpos) && !signbit(m_zpos)
+    @_check isnan(MHD._sd_fma_3_sc(T(Inf), zero(T), one(T), one(T), zero(T))) &&
+            MHD._sd_fma_3_sc(T(Inf), one(T), one(T), one(T), zero(T)) == T(Inf) &&
+            isnan(MHD._sd_fma_3_sc(T(Inf), one(T), -T(Inf), one(T), zero(T)))
 
     # 6. _ScalarDual2 sqrt/cbrt/log/log1p inactive direction guard (Inf*0 -> 0, NaN propagates)
     for x_inf in (

@@ -57,74 +57,233 @@ end
     return mn, e_base + dm
 end
 
+@inline function _sd_twoprod_sc(
+        m1::R, e1::Int, m2::R, e2::Int) where {R <: AbstractFloat}
+    p = m1 * m2
+    if !isfinite(p)
+        return (p, 0), (zero(R), 0)
+    end
+    if iszero(p)
+        return (p, 0), (p, 0)
+    end
+    err = fma(m1, m2, -p)
+    ep = e1 + e2
+    mp, dp = frexp(p)
+    t1 = (mp, ep + dp)
+    if iszero(err)
+        return t1, (zero(R), 0)
+    end
+    me, de = frexp(err)
+    return t1, (me, ep + de)
+end
+
+function _sd_twosum_sc(
+        m1::R, e1::Int, m2::R, e2::Int) where {R <: AbstractFloat}
+    if iszero(m1)
+        return iszero(m2) ? ((m1 + m2, 0), (zero(R), 0)) : ((m2, e2), (zero(R), 0))
+    end
+    if iszero(m2)
+        return (m1, e1), (zero(R), 0)
+    end
+    if e1 < e2
+        m1, m2 = m2, m1
+        e1, e2 = e2, e1
+    end
+    diff = e1 - e2
+    if diff > precision(R) + 1
+        return (m1, e1), (m2, e2)
+    end
+    b_s = ldexp(m2, -diff)
+    s = m1 + b_s
+    err = b_s - (s - m1)
+    if iszero(s)
+        return (s, 0), (zero(R), 0)
+    end
+    ms, ds = frexp(s)
+    t_hi = (ms, e1 + ds)
+    if iszero(err)
+        return t_hi, (zero(R), 0)
+    end
+    me, de = frexp(err)
+    return t_hi, (me, e1 + de)
+end
+
+@inline function _sd_twosum_sc(
+        a::Tuple{R, Int}, b::Tuple{R, Int}) where {R <: AbstractFloat}
+    return _sd_twosum_sc(a[1], a[2], b[1], b[2])
+end
+
+@inline function _sd_td_step(
+        q::Tuple{R, Int}, e_i::Tuple{R, Int}) where {R <: AbstractFloat}
+    iszero(e_i[1]) && return (zero(R), 0), q
+    iszero(q[1]) && return (zero(R), 0), e_i
+    q_hi, q_lo = _sd_twosum_sc(q[1], q[2], e_i[1], e_i[2])
+    return iszero(q_lo[1]) ? ((zero(R), 0), q_hi) : (q_hi, q_lo)
+end
+
+@inline function _sd_bu_step(
+        q::Tuple{R, Int}, e_i::Tuple{R, Int}) where {R <: AbstractFloat}
+    iszero(e_i[1]) && return q
+    iszero(q[1]) && return e_i
+    q_hi, _ = _sd_twosum_sc(q[1], q[2], e_i[1], e_i[2])
+    return q_hi
+end
+
+function _sd_sum_check(
+        terms::Tuple{Tuple{R, Int}, Vararg{Tuple{R, Int}, M}}
+) where {R <: AbstractFloat, M}
+    N = M + 1
+    has_nf = false
+    nf_acc = zero(R)
+    all_zero = true
+    z_acc = terms[1][1]
+    @inbounds for i in 1:N
+        m = terms[i][1]
+        if !isfinite(m)
+            nf_acc = has_nf ? (nf_acc + m) : m
+            has_nf = true
+        end
+        if !iszero(m)
+            all_zero = false
+        elseif i > 1
+            z_acc += m
+        end
+    end
+    if has_nf
+        return true, (nf_acc, 0)
+    end
+    if all_zero
+        return true, (z_acc, 0)
+    end
+    return false, (zero(R), 0)
+end
+
+function _sd_sum_3_sc(
+        t1::Tuple{R, Int}, t2::Tuple{R, Int}, t3::Tuple{R, Int}
+) where {R <: AbstractFloat}
+    done, res = _sd_sum_check((t1, t2, t3))
+    done && return res
+    e1 = t1
+    e2, e1 = _sd_twosum_sc(t2, e1)
+    q, e1 = _sd_twosum_sc(t3, e1)
+    e3, e2 = _sd_twosum_sc(q, e2)
+    d3, q = _sd_td_step(e3, e2)
+    d2, q = _sd_td_step(q, e1)
+    q = _sd_bu_step(q, d2)
+    return _sd_bu_step(q, d3)
+end
+
+function _sd_sum_5_sc(
+        t1::Tuple{R, Int}, t2::Tuple{R, Int}, t3::Tuple{R, Int},
+        t4::Tuple{R, Int}, t5::Tuple{R, Int}
+) where {R <: AbstractFloat}
+    done, res = _sd_sum_check((t1, t2, t3, t4, t5))
+    done && return res
+    e1 = t1
+    e2, e1 = _sd_twosum_sc(t2, e1)
+    q, e1 = _sd_twosum_sc(t3, e1)
+    e3, e2 = _sd_twosum_sc(q, e2)
+    q, e1 = _sd_twosum_sc(t4, e1)
+    q, e2 = _sd_twosum_sc(q, e2)
+    e4, e3 = _sd_twosum_sc(q, e3)
+    q, e1 = _sd_twosum_sc(t5, e1)
+    q, e2 = _sd_twosum_sc(q, e2)
+    q, e3 = _sd_twosum_sc(q, e3)
+    e5, e4 = _sd_twosum_sc(q, e4)
+    d5, q = _sd_td_step(e5, e4)
+    d4, q = _sd_td_step(q, e3)
+    d3, q = _sd_td_step(q, e2)
+    d2, q = _sd_td_step(q, e1)
+    q = _sd_bu_step(q, d2)
+    q = _sd_bu_step(q, d3)
+    q = _sd_bu_step(q, d4)
+    return _sd_bu_step(q, d5)
+end
+
+function _sd_sum_9_sc(
+        t1::Tuple{R, Int}, t2::Tuple{R, Int}, t3::Tuple{R, Int},
+        t4::Tuple{R, Int}, t5::Tuple{R, Int}, t6::Tuple{R, Int},
+        t7::Tuple{R, Int}, t8::Tuple{R, Int}, t9::Tuple{R, Int}
+) where {R <: AbstractFloat}
+    done, res = _sd_sum_check((t1, t2, t3, t4, t5, t6, t7, t8, t9))
+    done && return res
+    e1 = t1
+    e2, e1 = _sd_twosum_sc(t2, e1)
+    q, e1 = _sd_twosum_sc(t3, e1)
+    e3, e2 = _sd_twosum_sc(q, e2)
+    q, e1 = _sd_twosum_sc(t4, e1)
+    q, e2 = _sd_twosum_sc(q, e2)
+    e4, e3 = _sd_twosum_sc(q, e3)
+    q, e1 = _sd_twosum_sc(t5, e1)
+    q, e2 = _sd_twosum_sc(q, e2)
+    q, e3 = _sd_twosum_sc(q, e3)
+    e5, e4 = _sd_twosum_sc(q, e4)
+    q, e1 = _sd_twosum_sc(t6, e1)
+    q, e2 = _sd_twosum_sc(q, e2)
+    q, e3 = _sd_twosum_sc(q, e3)
+    q, e4 = _sd_twosum_sc(q, e4)
+    e6, e5 = _sd_twosum_sc(q, e5)
+    q, e1 = _sd_twosum_sc(t7, e1)
+    q, e2 = _sd_twosum_sc(q, e2)
+    q, e3 = _sd_twosum_sc(q, e3)
+    q, e4 = _sd_twosum_sc(q, e4)
+    q, e5 = _sd_twosum_sc(q, e5)
+    e7, e6 = _sd_twosum_sc(q, e6)
+    q, e1 = _sd_twosum_sc(t8, e1)
+    q, e2 = _sd_twosum_sc(q, e2)
+    q, e3 = _sd_twosum_sc(q, e3)
+    q, e4 = _sd_twosum_sc(q, e4)
+    q, e5 = _sd_twosum_sc(q, e5)
+    q, e6 = _sd_twosum_sc(q, e6)
+    e8, e7 = _sd_twosum_sc(q, e7)
+    q, e1 = _sd_twosum_sc(t9, e1)
+    q, e2 = _sd_twosum_sc(q, e2)
+    q, e3 = _sd_twosum_sc(q, e3)
+    q, e4 = _sd_twosum_sc(q, e4)
+    q, e5 = _sd_twosum_sc(q, e5)
+    q, e6 = _sd_twosum_sc(q, e6)
+    q, e7 = _sd_twosum_sc(q, e7)
+    e9, e8 = _sd_twosum_sc(q, e8)
+    d9, q = _sd_td_step(e9, e8)
+    d8, q = _sd_td_step(q, e7)
+    d7, q = _sd_td_step(q, e6)
+    d6, q = _sd_td_step(q, e5)
+    d5, q = _sd_td_step(q, e4)
+    d4, q = _sd_td_step(q, e3)
+    d3, q = _sd_td_step(q, e2)
+    d2, q = _sd_td_step(q, e1)
+    q = _sd_bu_step(q, d2)
+    q = _sd_bu_step(q, d3)
+    q = _sd_bu_step(q, d4)
+    q = _sd_bu_step(q, d5)
+    q = _sd_bu_step(q, d6)
+    q = _sd_bu_step(q, d7)
+    q = _sd_bu_step(q, d8)
+    return _sd_bu_step(q, d9)
+end
+
 @inline function _sd_fma_sc(
         m_a::R, e_a::Int, m_b::R, e_b::Int, m_c::R, e_c::Int) where {R <: AbstractFloat}
-    if !isfinite(m_a) || !isfinite(m_b) || !isfinite(m_c) || iszero(m_a) || iszero(m_b) ||
-       iszero(m_c)
-        return _sd_add_sc(_sd_mul_sc(m_a, e_a, m_b, e_b)..., m_c, e_c)
-    end
-    ep = e_a + e_b
-    diff_e = ep - e_c
-    if -2 <= diff_e <= 2
-        if diff_e >= 0
-            r = fma(ldexp(m_a, diff_e), m_b, m_c)
-            e_base = e_c
-        else
-            r = fma(m_a, m_b, ldexp(m_c, -diff_e))
-            e_base = ep
-        end
-        if iszero(r) || !isfinite(r)
-            return r, 0
-        end
-        mn, dm = frexp(r)
-        return mn, e_base + dm
-    end
-    return _sd_add_sc(_sd_mul_sc(m_a, e_a, m_b, e_b)..., m_c, e_c)
+    t1, t2 = _sd_twoprod_sc(m_a, e_a, m_b, e_b)
+    return _sd_sum_3_sc(t1, t2, (m_c, e_c))
 end
 
 @inline function _sd_fma_3_sc(
         a1::R, b1::R, a2::R, b2::R, c0::R) where {R <: AbstractFloat}
-    m_a1, e_a1 = _sd_sc(a1)
-    m_b1, e_b1 = _sd_sc(b1)
-    m_a2, e_a2 = _sd_sc(a2)
-    m_b2, e_b2 = _sd_sc(b2)
-    m_c, e_c = _sd_sc(c0)
-    if iszero(m_a2) || iszero(m_b2)
-        m_p2, e_p2 = _sd_mul_sc(m_a2, e_a2, m_b2, e_b2)
-        m_1c, e_1c = _sd_fma_sc(m_a1, e_a1, m_b1, e_b1, m_c, e_c)
-        return _sd_unsc(_sd_add_sc(m_1c, e_1c, m_p2, e_p2)...)
-    end
-    m_p1, e_p1 = _sd_mul_sc(m_a1, e_a1, m_b1, e_b1)
-    m_2c, e_2c = _sd_fma_sc(m_a2, e_a2, m_b2, e_b2, m_c, e_c)
-    return _sd_unsc(_sd_add_sc(m_p1, e_p1, m_2c, e_2c)...)
+    t1, t2 = _sd_twoprod_sc(_sd_sc(a1)..., _sd_sc(b1)...)
+    t3, t4 = _sd_twoprod_sc(_sd_sc(a2)..., _sd_sc(b2)...)
+    return _sd_unsc(_sd_sum_5_sc(t1, t2, t3, t4, _sd_sc(c0))...)
 end
 
 @inline function _sd_fma_5_sc(
         a12::R, b0::R, a1::R, b2::R, a2::R, b1::R, a0::R,
         b12::R, c12::R
 ) where {R <: AbstractFloat}
-    m_a12, e_a12 = _sd_sc(a12)
-    m_b0, e_b0 = _sd_sc(b0)
-    m_a1, e_a1 = _sd_sc(a1)
-    m_b2, e_b2 = _sd_sc(b2)
-    m_a2, e_a2 = _sd_sc(a2)
-    m_b1, e_b1 = _sd_sc(b1)
-    m_a0, e_a0 = _sd_sc(a0)
-    m_b12, e_b12 = _sd_sc(b12)
-    m_c, e_c = _sd_sc(c12)
-    m_p2, e_p2 = _sd_mul_sc(m_a1, e_a1, m_b2, e_b2)
-    m_p3, e_p3 = _sd_mul_sc(m_a2, e_a2, m_b1, e_b1)
-    m_mid, e_mid = _sd_add_sc(m_p2, e_p2, m_p3, e_p3)
-    if iszero(m_a0) || iszero(m_b12)
-        m_p4, e_p4 = _sd_mul_sc(m_a0, e_a0, m_b12, e_b12)
-        m_1c, e_1c = _sd_fma_sc(m_a12, e_a12, m_b0, e_b0, m_c, e_c)
-        m_s1, e_s1 = _sd_add_sc(m_1c, e_1c, m_p4, e_p4)
-        return _sd_unsc(_sd_add_sc(m_s1, e_s1, m_mid, e_mid)...)
-    end
-    m_p1, e_p1 = _sd_mul_sc(m_a12, e_a12, m_b0, e_b0)
-    m_4c, e_4c = _sd_fma_sc(m_a0, e_a0, m_b12, e_b12, m_c, e_c)
-    m_s1, e_s1 = _sd_add_sc(m_p1, e_p1, m_4c, e_4c)
-    return _sd_unsc(_sd_add_sc(m_s1, e_s1, m_mid, e_mid)...)
+    t1, t2 = _sd_twoprod_sc(_sd_sc(a12)..., _sd_sc(b0)...)
+    t3, t4 = _sd_twoprod_sc(_sd_sc(a1)..., _sd_sc(b2)...)
+    t5, t6 = _sd_twoprod_sc(_sd_sc(a2)..., _sd_sc(b1)...)
+    t7, t8 = _sd_twoprod_sc(_sd_sc(a0)..., _sd_sc(b12)...)
+    return _sd_unsc(_sd_sum_9_sc(t1, t2, t3, t4, t5, t6, t7, t8, _sd_sc(c12))...)
 end
 
 @inline function _sd_det_sc(
