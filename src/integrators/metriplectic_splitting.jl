@@ -116,11 +116,22 @@ function _add_jorek_heat_quad!(
     _mt_apply_A1_power!(ds.u_cur, phibar, diss.order, dw, model.M_Z_dir_T, ds)
     LinearAlgebra.mul!(ds.tmp_qR_d, fs_d.X0T, ds.u_cur)
     LinearAlgebra.mul!(ds.u_q, ds.tmp_qR_d, fs_d.Y0)
-    dt_eta = dt * diss.eta
+    k_dt = exponent(dt)
+    k_eta = exponent(diss.eta)
+    m_dt_eta = ldexp(dt, -k_dt) * ldexp(diss.eta, -k_eta)
+    k_dt_eta = k_dt + k_eta
     u_q = ds.u_q
     @inbounds for idx in eachindex(Q_q, u_q)
         uv = u_q[idx]
-        Q_q[idx] += (dt_eta * uv) * uv
+        if iszero(uv)
+            continue
+        elseif !isfinite(uv)
+            Q_q[idx] += uv * uv
+        else
+            k_u = exponent(uv)
+            m_u = ldexp(uv, -k_u)
+            Q_q[idx] += ldexp((m_dt_eta * m_u) * m_u, k_dt_eta + 2 * k_u)
+        end
     end
     return Q_q
 end
@@ -1257,6 +1268,16 @@ function _viscous_substep_core!(
     if !_has_any_jorek(model.dissipation)
         _mt_apply_S_m_precomputed!(pw.rhs, model, phi0, w; add = false)
         SimpleSplines.mass_solve!(pw.tmp_ps, model.M_dir_mu, pw.rhs, w.work_dir)
+        if !all(isfinite, pw.tmp_ps)
+            return (;
+                converged = false,
+                status = GeometricSolvers.NONFINITE,
+                cg_iterations = 0,
+                heat_iterations = 0,
+                cg_residual_norm = convert(T, NaN),
+                rayleigh_ritz_dim = 0
+            )
+        end
         m_next = field_view(u_next, lay, :m)
         st_next = field_view(u_next, lay, :stilde)
         vp_next = field_view(u_next, lay, :varpi)
@@ -1911,10 +1932,12 @@ Second Law (``\Delta S_h \ge 0``), exact ideal time-reversibility
 (``\mathcal{T} \circ \Phi_{\Delta t}^{\mathrm{rev}} \circ \mathcal{T} = (\Phi_{\Delta t}^{\mathrm{rev}})^{-1}``),
 and ``\mathcal{T}``-equivariance of the dissipative half-steps
 (``\mathcal{T} \circ \Phi_{\Delta t/2}^{\mathrm{diss}} \circ \mathcal{T} = \Phi_{\Delta t/2}^{\mathrm{diss}}``).
-When `viscous_substep = true` and `rayleigh_ritz = false`, the First Law does not hold for
-the unprojected viscous half-step and `SUCCESS` in that mode does not certify energy
-conservation. Works with [`init_integrator`](@ref), [`step!`](@ref), [`integrate!`](@ref),
-and [`reset!`](@ref) with 0-byte warm stepping.
+Second-order temporal accuracy requires converged substep solves; when
+`viscous_substep = true`, stopping CG early via `cg_maxiter` before tolerance returns
+`SUCCESS` once the heating update converges (preserving the First Law when
+`rayleigh_ritz = true`, whereas `rayleigh_ritz = false` certifies neither energy
+conservation nor second-order temporal accuracy). Works with [`init_integrator`](@ref),
+[`step!`](@ref), [`integrate!`](@ref), and [`reset!`](@ref) with 0-byte warm stepping.
 """
 struct MetriplecticStrangSplitting <: AbstractTimeIntegrator
     viscous_substep::Bool
@@ -2362,7 +2385,14 @@ function step!(
             throw(ErrorException(
                 "step!: reversible substep failed (code = $(st2.code), iterations = $(st2.iterations))"))
         end
-        return st2
+        return GeometricSolvers.SolverStatus{T}(
+            st2.code,
+            st1.iterations + st2.iterations,
+            st2.fnorm,
+            max(st1.stepnorm, st2.stepnorm),
+            st1.step_failures + st2.step_failures,
+            st1.promoted || st2.promoted
+        )
     end
 
     # 3. Second dissipative half-step: mid_buf -> next_buf
@@ -2375,7 +2405,14 @@ function step!(
             throw(ErrorException(
                 "step!: second dissipative half-step failed (code = $(st3.code), iterations = $(st3.iterations))"))
         end
-        return st3
+        return GeometricSolvers.SolverStatus{T}(
+            st3.code,
+            st1.iterations + st2.iterations + st3.iterations,
+            st3.fnorm,
+            max(st1.stepnorm, st2.stepnorm, st3.stepnorm),
+            st1.step_failures + st2.step_failures + st3.step_failures,
+            st1.promoted || st2.promoted || st3.promoted
+        )
     end
 
     if !all(isfinite, cache.next_buf)

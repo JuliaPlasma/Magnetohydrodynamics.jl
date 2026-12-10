@@ -2466,7 +2466,7 @@ end
     for T in (Float64, Float32)
         mR, mZ = _mt4_meshes(T, 4, 4)
 
-        # 1. _add_jorek_heat_quad!: (dt_eta * uv) * uv avoids uv * uv overflow when dt_eta is small
+        # 1. _add_jorek_heat_quad!: exponent-combined ldexp avoids both uv * uv overflow and dt * eta underflow
         eta_small = T === Float64 ? 1e-20 : 1.0f-10
         dt_small = T === Float64 ? 1e-20 : 1.0f-10
         phi_big_val = T === Float64 ? 1e156 : 1.0f21
@@ -2480,6 +2480,34 @@ end
         @test all(isfinite, Q_q)
         @test maximum(Q_q) > zero(T)
 
+        # Tiny dt and eta whose product dt * eta underflows to 0 still yield positive representable heating
+        eta_tiny = T === Float64 ? ldexp(one(T), -600) : ldexp(one(T), -80)
+        dt_tiny = eta_tiny
+        phi_huge = T === Float64 ? ldexp(one(T), 450) : ldexp(one(T), 60)
+        @test iszero(dt_tiny * eta_tiny)
+        mod_qt = MetriplecticMHDPotential(
+            mR, mZ, 2; dissipation = JorekViscosity(eta_tiny))
+        phibar_huge = fill(phi_huge, size(field_view(u_q0, layout(mod_qt), :phi)))
+        Q_qt = zeros(T, size(mod_qt.work.q_buf2))
+        Magnetohydrodynamics._add_jorek_heat_quad!(
+            Q_qt, mod_qt, mod_qt.dissipation, mod_qt.diss_work, phibar_huge, dt_tiny)
+        @test all(isfinite, Q_qt)
+        @test maximum(Q_qt) > zero(T)
+        if Base.JLOptions().check_bounds != 1
+            f_jq = (Qq, md, ds, dw, pb, dt_) -> Magnetohydrodynamics._add_jorek_heat_quad!(
+                Qq, md, ds, dw, pb, dt_)
+            @test _mt4_alloc6(
+                f_jq, Q_qt, mod_qt, mod_qt.dissipation, mod_qt.diss_work, phibar_huge,
+                dt_tiny) == 0
+        end
+
+        # Non-finite phibar propagates non-finite entries into Q_q rather than skipping
+        phibar_nf = fill(convert(T, Inf), size(field_view(u_q0, layout(mod_q), :phi)))
+        Q_qnf = zeros(T, size(mod_q.work.q_buf2))
+        Magnetohydrodynamics._add_jorek_heat_quad!(
+            Q_qnf, mod_q, mod_q.dissipation, mod_q.diss_work, phibar_nf, dt_small)
+        @test any(!isfinite, Q_qnf)
+
         # 2. viscous_substep! & step!: two floatmax(T) phi0 coefficients return NONFINITE (never DomainError)
         mod_v = MetriplecticMHDPotential(
             mR, mZ, 2; dissipation = JorekViscosity(convert(T, 0.05)))
@@ -2487,11 +2515,72 @@ end
         phi_fm = field_view(u_fm, layout(mod_v), :phi)
         phi_fm[1, 1] = floatmax(T)
         phi_fm[1, 2] = floatmax(T)
-        u_fm_out = copy(u_fm)
+        u_fm_sentinel = fill(convert(T, -7.25), length(u_fm))
+        u_fm_out = copy(u_fm_sentinel)
         r_fm = viscous_substep!(u_fm_out, mod_v, u_fm, convert(T, 0.05))
         @test !r_fm.converged
         @test r_fm.status == GeometricSolvers.NONFINITE
-        @test u_fm_out == u_fm
+        @test u_fm_out == u_fm_sentinel
+
+        # Ideal (no-JOREK) viscous_substep! checks finiteness of mass_solve! output before committing u_next
+        mod_noj = MetriplecticMHDPotential(mR, mZ, 2)
+        u_noj = _mt4_blob_state(mod_noj; phi0 = convert(T, 0.05))
+        big_mf = T === Float64 ? ldexp(one(T), 600) : ldexp(one(T), 80)
+        field_view(u_noj, layout(mod_noj), :m) .= big_mf
+        field_view(u_noj, layout(mod_noj), :stilde) .= zero(T)
+        field_view(u_noj, layout(mod_noj), :phi) .= big_mf
+        u_noj_sentinel = fill(convert(T, -3.5), length(u_noj))
+        u_noj_out = copy(u_noj_sentinel)
+        r_noj = viscous_substep!(u_noj_out, mod_noj, u_noj, convert(T, 0.05))
+        @test !r_noj.converged
+        @test r_noj.status == GeometricSolvers.NONFINITE
+        @test u_noj_out == u_noj_sentinel
+        if Base.JLOptions().check_bounds != 1
+            f_vs_noj = (uo, md, ui, dt_) -> viscous_substep!(uo, md, ui, dt_)
+            @test _mt4_alloc4(f_vs_noj, u_noj_out, mod_noj, u_noj, convert(T, 0.05)) == 0
+        end
+
+        # MetriplecticStrangSplitting step! accumulates iterations across stages on stage 2 and stage 3 failure
+        ls_lu_st = LUFactorization()
+        u_st_ok = _mt4_blob_state(mod_v; phi0 = convert(T, 0.05))
+        c_s2 = init_integrator(
+            mod_v, MetriplecticStrangSplitting(; viscous_substep = true),
+            u_st_ok, convert(T, 0.05); linsolve = ls_lu_st, max_iterations = 1,
+            f_abstol = zero(T), f_reltol = zero(T))
+        st1_s2_ref = Magnetohydrodynamics._strang_diss_halfstep!(
+            copy(u_st_ok), c_s2, u_st_ok, convert(T, 0.025))
+        @test st1_s2_ref.code == GeometricSolvers.SUCCESS && st1_s2_ref.iterations > 0
+        u_s2 = copy(u_st_ok)
+        st_s2 = step!(u_s2, c_s2; throw_on_failure = false)
+        @test st_s2.code != GeometricSolvers.SUCCESS
+        @test st_s2.iterations == st1_s2_ref.iterations + 1
+        @test u_s2 == u_st_ok
+
+        mod_s3 = MetriplecticMHDPotential(
+            mR, mZ, 2; dissipation = JorekViscosity(convert(T, 1e-4); order = 2))
+        A_T_s3 = T === Float64 ? convert(T, 5.0) : convert(T, 2.0)
+        phi0_s3 = T === Float64 ? convert(T, 1e-6) : convert(T, 1e-7)
+        u_s3_0 = blob_metriplectic_mhd(
+            mod_s3;
+            blobs = ((
+                convert(T, 10.0), zero(T), convert(T, 0.18), convert(T, 0.5), A_T_s3),),
+            phi0 = phi0_s3)
+        c_s3 = init_integrator(
+            mod_s3, MetriplecticStrangSplitting(; viscous_substep = false),
+            u_s3_0, convert(T, 0.05); linsolve = ls_lu_st, max_iterations = 10)
+        b1_s3 = copy(u_s3_0)
+        b2_s3 = copy(u_s3_0)
+        st1_s3_ref = Magnetohydrodynamics._strang_diss_halfstep!(
+            b1_s3, c_s3, u_s3_0, convert(T, 0.025))
+        st2_s3_ref = Magnetohydrodynamics._strang_rev_step!(
+            b2_s3, c_s3, b1_s3, convert(T, 0.05))
+        @test st1_s3_ref.code == GeometricSolvers.SUCCESS && st1_s3_ref.iterations > 0
+        @test st2_s3_ref.code == GeometricSolvers.SUCCESS && st2_s3_ref.iterations > 0
+        u_s3 = copy(u_s3_0)
+        st_s3 = step!(u_s3, c_s3; throw_on_failure = false)
+        @test st_s3.code == GeometricSolvers.MAXITERS
+        @test st_s3.iterations == st1_s3_ref.iterations + st2_s3_ref.iterations + 10
+        @test u_s3 == u_s3_0
 
         pc_v = MetriplecticMHDPreconditioner(mod_v)
         ls_v = GMRES(; maxiter = 100, restart = 50, flexible = true,
@@ -2837,11 +2926,67 @@ end
         @test J_u3[4, 1] < zero(T)
         @test J_u3[4, 4] > zero(T)
 
-        # Warm 0-byte allocation checks on disconnected multi-component solves
+        # One-sided tiny edge with mismatched sparsity support is rejected as non-symmetric
+        tiny_edge = T === Float64 ? ldexp(one(T), -48) : ldexp(one(T), -20)
+        L_onesided = T[1 -1 0 0; -1 (one(T) + tiny_edge) -tiny_edge 0; 0 0 1 -1; 0 0 -1 1]
+        @test_throws r"^ArgumentError: logmean_heat_step!: L must be symmetric" logmean_heat_step!(
+            zeros(T, 4), T[1, 1, 2, 2], ones(T, 4), L_onesided, one(T))
+        @test_throws r"^ArgumentError: dual_mass_heat_step!: L must be symmetric" dual_mass_heat_step!(
+            zeros(T, 4), zeros(T, 4), ones(T, 4), T[1, 1, 2, 2], L_onesided, one(T))
+        @test_throws r"^ArgumentError: dual_mass_heat_step!: L must be symmetric" dual_mass_heat_step!(
+            zeros(T, 4), zeros(T, 4), ones(T, 4), T[1, 1, 2, 2],
+            collect(transpose(L_onesided)), one(T))
+
+        # Two stiff clusters joined by a unit bridge: logmean_heat_step! resolves bridge transfer
+        # without premature iteration-0 acceptance, keeps isothermal iteration-0 SUCCESS, and
+        # returns non-convergence cleanly on unresolvable stiffness.
+        w_br = T === Float64 ? ldexp(one(T), 46) : ldexp(one(T), 18)
+        L_br = T[w_br -w_br 0 0; -w_br (w_br + one(T)) -1 0;
+                 0 -1 (w_br + one(T)) -w_br; 0 0 -w_br w_br]
+        Tp_br = T[1, 1, 2, 2]
+        m_br = ones(T, 4)
+        T_br_out = zeros(T, 4)
+        r_br = logmean_heat_step!(
+            T_br_out, Tp_br, m_br, L_br, one(T);
+            gamma = convert(T, 2), kappa = one(T), workspace = ws_lm4)
+        @test r_br.converged
+        @test r_br.iterations >= 2
+        @test T_br_out[1] > convert(T, 1.3) && T_br_out[4] < convert(T, 1.7)
+        @test abs(T_br_out[1] - T_br_out[2]) < convert(T, 1e-3)
+        @test abs(T_br_out[3] - T_br_out[4]) < convert(T, 1e-3)
+        @test isapprox(sum(T_br_out), sum(Tp_br);
+            rtol = T === Float64 ? 1e-12 : 1.0f-5)
+
+        Tp_br_iso = fill(convert(T, 2), 4)
+        T_br_iso = zeros(T, 4)
+        r_br_iso = logmean_heat_step!(
+            T_br_iso, Tp_br_iso, m_br, L_br, one(T);
+            gamma = convert(T, 2), kappa = one(T), workspace = ws_lm4)
+        @test r_br_iso.converged && r_br_iso.iterations == 0
+        @test T_br_iso == Tp_br_iso
+
+        w_hi = T === Float64 ? ldexp(one(T), 56) : ldexp(one(T), 26)
+        L_hi = T[w_hi -w_hi 0 0; -w_hi (w_hi + one(T)) -1 0;
+                 0 -1 (w_hi + one(T)) -w_hi; 0 0 -w_hi w_hi]
+        T_hi_sent = fill(convert(T, -9.0), 4)
+        T_hi_out = copy(T_hi_sent)
+        r_hi = logmean_heat_step!(
+            T_hi_out, Tp_br, m_br, L_hi, one(T);
+            gamma = convert(T, 2), kappa = one(T), workspace = ws_lm4)
+        @test !r_hi.converged
+        @test T_hi_out == T_hi_sent
+
+        # Warm 0-byte allocation checks on disconnected multi-component and weak-cut stiff solves
         if Base.JLOptions().check_bounds != 1
             f_lm_d = (tn, tp, mv, Lm, d, w) -> logmean_heat_step!(
                 tn, tp, mv, Lm, d; gamma = convert(T, 2), kappa = one(T), workspace = w)
             @test _mt4_alloc6(f_lm_d, T_lm_d, Tp_disc, mp_disc, L_disc, one(T), ws_lm4) == 0
+            @test _mt4_alloc6(f_lm_d, T_br_out, Tp_br, m_br, L_br, one(T), ws_lm4) == 0
+            mu_br = ones(T, 4)
+            f_lm_mu = (tn, tp, mv, Lm, mu_, w) -> logmean_heat_step!(
+                tn, tp, mv, Lm, one(T);
+                mu = mu_, gamma = convert(T, 2), kappa = one(T), workspace = w)
+            @test _mt4_alloc6(f_lm_mu, T_br_out, Tp_br, m_br, L_br, mu_br, ws_lm4) == 0
             f_dm_d = (mo, to, mp, tp, Lm, w) -> dual_mass_heat_step!(
                 mo, to, mp, tp, Lm, one(T);
                 D = zero(T), gamma = convert(T, 2), kappa = one(T), workspace = w)
@@ -2849,7 +2994,8 @@ end
         end
     end
 
-    # 7. 16x16 Float16 identity matrix and Float16 asymmetric zero-row rejected; conservative 16x16 Float16 Laplacian accepted
+    # 7. 16x16 Float16 identity matrix and Float16 asymmetric zero-row rejected;
+    #    conservative 16x16 and 2x2 Float16 Laplacians transfer heat and conserve weighted energy
     L16_asym0 = Float16[Float16(1) Float16(-1) Float16(0);
                         Float16(-1) Float16(1) -Float16(0.01);
                         Float16(0) Float16(0) Float16(0)]
@@ -2869,5 +3015,24 @@ end
     T16_prof = Float16[isodd(i) ? Float16(1) : Float16(2) for i in 1:16]
     T16_out = zeros(Float16, 16)
     r16 = logmean_heat_step!(T16_out, T16_prof, m16_in, L16_cons, Float16(0.1))
-    @test r16.converged && all(isfinite, T16_out) && all(T16_out .> Float16(0))
+    @test r16.converged && r16.iterations >= 2
+    @test all(isfinite, T16_out) && all(T16_out .> Float16(0))
+    @test maximum(abs, T16_out .- T16_prof) > Float16(0.2)
+    U16_0 = sum(Float32.(m16_in) .* Float32.(T16_prof))
+    U16_1 = sum(Float32.(m16_in) .* Float32.(T16_out))
+    @test abs(U16_1 - U16_0) / U16_0 <= Float32(4 * eps(Float16))
+
+    L16_2 = Float16[1 -1; -1 1]
+    T16_2 = Float16[1, 2]
+    m16_2 = ones(Float16, 2)
+    T16_2_out = zeros(Float16, 2)
+    r16_2 = logmean_heat_step!(
+        T16_2_out, T16_2, m16_2, L16_2, Float16(1);
+        gamma = Float16(2), kappa = Float16(1))
+    @test r16_2.converged && r16_2.iterations >= 2
+    @test all(isfinite, T16_2_out) && all(T16_2_out .> Float16(0))
+    @test T16_2_out[1] > Float16(1.4) && T16_2_out[2] < Float16(1.6)
+    U16_2_0 = sum(Float32.(m16_2) .* Float32.(T16_2))
+    U16_2_1 = sum(Float32.(m16_2) .* Float32.(T16_2_out))
+    @test abs(U16_2_1 - U16_2_0) / U16_2_0 <= Float32(4 * eps(Float16))
 end
