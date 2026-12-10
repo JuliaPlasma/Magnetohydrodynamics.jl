@@ -2677,15 +2677,15 @@ end
             zeros(T, 4), T[1, 1, 1, 2], ones(T, 4), L_negdef_weak, one(T))
 
         # Tiny positive off-diagonal 0 < e_pos <= sym_eps * row_max is strictly rejected
+        # (column 1 sets row_max = 1 before e_pos in both rows 2 and 3)
         e_pos = T === Float64 ? 1.0e-16 : 1.0f-6
-        L_tiny_pos = T[one(T) - e_pos -one(T) e_pos zero(T);
-                       -one(T) one(T) zero(T) zero(T);
-                       e_pos zero(T) one(T) - e_pos -one(T);
-                       zero(T) zero(T) -one(T) one(T)]
+        L_tiny_pos = T[convert(T, 2) -one(T) -one(T);
+                       -one(T) one(T) - e_pos e_pos;
+                       -one(T) e_pos one(T) - e_pos]
         @test_throws r"^ArgumentError: logmean_heat_step!: L must have non-positive off-diagonal" logmean_heat_step!(
-            zeros(T, 4), T[1, 2, 3, 4], ones(T, 4), L_tiny_pos, one(T))
+            zeros(T, 3), T[1, 2, 3], ones(T, 3), L_tiny_pos, one(T))
         @test_throws r"^ArgumentError: dual_mass_heat_step!: L must have non-positive off-diagonal" dual_mass_heat_step!(
-            zeros(T, 4), zeros(T, 4), ones(T, 4), T[1, 2, 3, 4], L_tiny_pos, one(T))
+            zeros(T, 3), zeros(T, 3), ones(T, 3), T[1, 2, 3], L_tiny_pos, one(T))
 
         L_asym_weak = T[w_hi -w_hi 0 0; -w_hi w_hi 0 0; 0 0 one(T) -one(T);
                         0 0 -convert(T, 2) convert(T, 2)]
