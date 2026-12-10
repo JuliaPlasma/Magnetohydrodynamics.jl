@@ -760,3 +760,18 @@
   IEEE-754 `roundoff_floor`.
 - **kind:** found late
 - **found:** 2026-12-10 (`dual_mass_heat_step!` two-stiff-cluster unit-bridge limit clause)
+
+### K67 · `dual_mass_heat_step!` fails at `kappa = 0` under extreme mass-diffusion stiffness (`D = 1e20`/`1f10`) with non-uniform `mu`/`R` or 40-decade `T_prev`
+
+- **location:** `src/integrators/positivity_solvers.jl` `function dual_mass_heat_step!(`
+- **evidence:** On the 3-cell chain Laplacian `L = T[1 -1 0; -1 2 -1; 0 -1 1]` with
+  `m_prev = T[1.0, 3.0, 0.5]`, `dt = one(T)`, `kappa = zero(T)`, and `D = 1.0e20` (`Float64`) /
+  `1.0f10` (`Float32`): (1) with `cross_coupling = :fickian`, `T_prev = T[1.0, 4.0, 1.5]`,
+  `mu = T[0.9, 1.7, 0.6]`, and `R = T[0.7, 1.3, 2.1]`, `dual_mass_heat_step!` stalls with
+  `LINESEARCH_FAILED` (`Float64`: `72` iterations, `residual_norm = 1.39e-11`; `Float32`: `9`
+  iterations, `residual_norm = 5.32e-5`); (2) with `cross_coupling = :diagonal` and extreme
+  temperature contrast `T_prev = [1e-20, 1e20, 1.0]` (`Float64`, 40 decades) or
+  `[1f-10, 1f10, 1f0]` (`Float32`, 20 decades), `dual_mass_heat_step!` terminates with
+  `NONFINITE` (`Float64`: `92` iterations; `Float32`: `6` iterations).
+- **kind:** found late
+- **found:** 2026-12-10 (`dual_mass_heat_step!` extreme-`D` `kappa = 0` limit clause)
