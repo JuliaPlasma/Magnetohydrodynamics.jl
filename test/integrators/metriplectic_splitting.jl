@@ -1744,6 +1744,73 @@ end
               (T === Float64 ? 1e-13 : 2.0f-5)
         @test inv_w1.entropy > inv_w0.entropy
 
+        # Deterministic ULP-perturbation robustness across BLAS/FMA rounding shifts (including trial 36)
+        rng_wT = MersenneTwister(42)
+        for trial_wT in 1:40
+            u_wTp = copy(u_wideT)
+            for k_wT in eachindex(u_wTp)
+                sh_wT = rand(rng_wT, -4:4)
+                if sh_wT != 0 && !iszero(u_wTp[k_wT])
+                    u_wTp[k_wT] = nextfloat(u_wTp[k_wT], sh_wT)
+                end
+            end
+            if trial_wT in (1, 3, 6, 12, 24, 36, 40)
+                u_wTp1 = similar(u_wTp)
+                r_wTp = viscous_substep!(
+                    u_wTp1, mod_v6, u_wTp, convert(T, 0.05);
+                    cg_maxiter = 4, rayleigh_ritz = true)
+                @test r_wTp.converged && r_wTp.status == GeometricSolvers.SUCCESS
+                inv_p0 = invariants(mod_v6, u_wTp)
+                inv_p1 = invariants(mod_v6, u_wTp1)
+                @test abs(inv_p1.energy - inv_p0.energy) / abs(inv_p0.energy) <
+                      (T === Float64 ? 1e-13 : 2.0f-5)
+                @test inv_p1.entropy > inv_p0.entropy
+            end
+        end
+
+        # Simultaneous hot+cold nonlinear viscous heating requires iterative refinement (max_ir > 1)
+        u_dualh = copy(u_v6_base)
+        m_dh = field_view(u_dualh, lay_v6, :m)
+        st_dh = field_view(u_dualh, lay_v6, :stilde)
+        gm1_dh = mod_v6.gamma - one(T)
+        pexp_dh, elo_dh, ehi_dh = T === Float64 ? (100, -200, 200) : (20, -40, 40)
+        field_view(u_dualh, lay_v6, :phi) .*= ldexp(one(T), pexp_dh)
+        field_view(u_dualh, lay_v6, :varpi) .*= ldexp(one(T), pexp_dh)
+        for j in axes(st_dh, 2), i in axes(st_dh, 1)
+
+            Ti_dh = i <= div(size(st_dh, 1), 2) ? ldexp(one(T), elo_dh) :
+                    ldexp(one(T), ehi_dh)
+            st_dh[i, j] = m_dh[i, j] * log(Ti_dh) / gm1_dh
+        end
+        u_dualh1 = similar(u_dualh)
+        r_dualh = viscous_substep!(
+            u_dualh1, mod_v6, u_dualh, convert(T, 0.05); cg_maxiter = 4, rayleigh_ritz = true)
+        @test r_dualh.converged && r_dualh.status == GeometricSolvers.SUCCESS
+        inv_dh0 = invariants(mod_v6, u_dualh)
+        inv_dh1 = invariants(mod_v6, u_dualh1)
+        @test abs(inv_dh1.energy - inv_dh0.energy) / abs(inv_dh0.energy) <
+              (T === Float64 ? 1e-13 : 2.0f-5)
+        @test inv_dh1.entropy > inv_dh0.entropy
+
+        # Moderate-contrast T0 (between 1/eps and half-exponent-range) exercises do_ir without full-span T0
+        u_modT = copy(u_v6_base)
+        m_mT = field_view(u_modT, lay_v6, :m)
+        st_mT = field_view(u_modT, lay_v6, :stilde)
+        s_lo_m, s_hi_m = T === Float32 ? (-30.0f0, 30.0f0) : (-200.0, 200.0)
+        for j in axes(st_mT, 2), i in axes(st_mT, 1)
+
+            st_mT[i, j] = m_mT[i, j] * (i <= div(size(st_mT, 1), 2) ? s_lo_m : s_hi_m)
+        end
+        u_modT1 = similar(u_modT)
+        r_modT = viscous_substep!(
+            u_modT1, mod_v6, u_modT, convert(T, 0.05); cg_maxiter = 4, rayleigh_ritz = true)
+        @test r_modT.converged && r_modT.status == GeometricSolvers.SUCCESS
+        inv_m0 = invariants(mod_v6, u_modT)
+        inv_m1 = invariants(mod_v6, u_modT1)
+        @test abs(inv_m1.energy - inv_m0.energy) / abs(inv_m0.energy) <
+              (T === Float64 ? 1e-13 : 2.0f-5)
+        @test inv_m1.entropy > inv_m0.entropy
+
         u_hugeT = copy(u_v6_base)
         s_huge = T === Float32 ? 115.0f0 : 1000.0
         field_view(u_hugeT, lay_v6, :stilde) .= field_view(u_hugeT, lay_v6, :m) .* s_huge
@@ -2462,7 +2529,9 @@ end
         @test isapprox(sum(m_dm_d[3:4] .* T_dm_d[3:4]), convert(T, 3);
             rtol = T === Float64 ? 1e-13 : 1.0f-5)
 
-        # Connected 3-cell extreme contrast (w_hi vs 1.0): never falsely accepts initial state
+        # Connected 3-cell extreme contrast (w_hi vs 1.0): logmean returns !converged without
+        # mutating caller state; dual_mass_heat_step! replaces the stiff row + equilibrates rows
+        # to converge accurately to the exact BigFloat w_hi -> Inf limit across all permutations.
         L_conn3 = T[w_hi -w_hi 0; -w_hi (w_hi + one(T)) -one(T); 0 -one(T) one(T)]
         T_c3_in = T[1, 1, 2]
         T_c3_lm = fill(convert(T, -9), 3)
@@ -2472,14 +2541,132 @@ end
         @test !r_c3_lm.converged
         @test T_c3_lm == fill(convert(T, -9), 3)
 
-        m_c3_dm = fill(convert(T, -9), 3)
-        T_c3_dm = fill(convert(T, -9), 3)
-        r_c3_dm = dual_mass_heat_step!(
-            m_c3_dm, T_c3_dm, ones(T, 3), T_c3_in, L_conn3, one(T);
-            D = zero(T), gamma = convert(T, 2), kappa = one(T))
-        @test !r_c3_dm.converged
-        @test m_c3_dm == fill(convert(T, -9), 3)
-        @test T_c3_dm == fill(convert(T, -9), 3)
+        # Independent 256-bit BigFloat limit for (2 - 2*Ta) + logmean(2, 4 - 2*Ta) - logmean(1, Ta) = 0
+        T_c3_ref = convert.(T, [1.2829185874401265, 1.2829185874401265, 1.434162825119747])
+        for perm_c3 in ([1, 2, 3], [3, 1, 2], [1, 3, 2])
+            Lp_c3 = L_conn3[perm_c3, perm_c3]
+            Tp_c3 = T_c3_in[perm_c3]
+            m_c3_dm = zeros(T, 3)
+            T_c3_dm = zeros(T, 3)
+            r_c3_dm = dual_mass_heat_step!(
+                m_c3_dm, T_c3_dm, ones(T, 3), Tp_c3, Lp_c3, one(T);
+                D = zero(T), gamma = convert(T, 2), kappa = one(T))
+            @test r_c3_dm.converged && r_c3_dm.status == GeometricSolvers.SUCCESS
+            @test isapprox(sum(m_c3_dm .* T_c3_dm), convert(T, 4);
+                rtol = T === Float64 ? 1e-12 : 1.0f-4)
+            @test isapprox(T_c3_dm, T_c3_ref[perm_c3];
+                rtol = T === Float64 ? 1e-12 : 1.0f-4)
+        end
+
+        # Mixed stiff/moderate connected 3-cell contrast (e_hi = 50/20, kappa = 2^24..2^26 / 2^10..2^11):
+        # stiff-row replacement + conservation gate enforce exact U_h conservation and Theorem 7.3 bounds
+        # and approach the exact analytic golden-ratio limit [phi, phi, 4 - 2*phi].
+        e_hi_mix, ke_mix_list = T === Float64 ? (50, (24, 26)) : (20, (10, 11))
+        w_hi_mix = ldexp(one(T), e_hi_mix)
+        L_mix = T[w_hi_mix -w_hi_mix 0; -w_hi_mix (w_hi_mix + one(T)) -one(T);
+                  0 -one(T) one(T)]
+        phi_gr = (one(T) + sqrt(convert(T, 5))) / convert(T, 2)
+        T_gr_lim = T[phi_gr, phi_gr, convert(T, 4) - convert(T, 2) * phi_gr]
+        for ke_m in ke_mix_list
+            m_mix = zeros(T, 3)
+            T_mix = zeros(T, 3)
+            r_mix = dual_mass_heat_step!(
+                m_mix, T_mix, ones(T, 3), T_c3_in, L_mix, one(T);
+                D = zero(T), kappa = ldexp(one(T), ke_m), gamma = convert(T, 2))
+            @test r_mix.converged && r_mix.status == GeometricSolvers.SUCCESS
+            @test isapprox(sum(m_mix .* T_mix), convert(T, 4);
+                rtol = T === Float64 ? 1e-12 : 1.0f-4)
+            Tb_mix = logmean.(T_c3_in, T_mix)
+            @test all(
+                tb -> one(T) - convert(T, 16) * eps(T) <= tb <=
+                      convert(T, 2) + convert(T, 16) * eps(T),
+                Tb_mix)
+            @test maximum(T_mix) <= convert(T, 2) + convert(T, 16) * eps(T)
+            @test all(i -> T_mix[i] >= T_c3_in[i] * exp(-T_c3_in[i]), 1:3)
+            @test isapprox(T_mix, T_gr_lim; rtol = T === Float64 ? 1e-6 : 1.0f-2)
+        end
+
+        # Opposing mu and m scales across cells (max(mu) and max(m) on different cells)
+        L2_opp = T[1 -1; -1 1]
+        mu_opp = T[convert(T, 1e6), one(T)]
+        m_opp = T[one(T), convert(T, 1e6)]
+        T_opp = T[1, 2]
+        m_opp_o = zeros(T, 2)
+        T_opp_o = zeros(T, 2)
+        r_opp = dual_mass_heat_step!(
+            m_opp_o, T_opp_o, m_opp, T_opp, L2_opp, one(T);
+            mu = mu_opp, D = zero(T), kappa = convert(T, 1e12), gamma = convert(T, 2))
+        @test r_opp.converged && r_opp.status == GeometricSolvers.SUCCESS
+        @test isapprox(sum(mu_opp .* m_opp_o .* T_opp_o), sum(mu_opp .* m_opp .* T_opp);
+            rtol = T === Float64 ? 1e-12 : 1.0f-4)
+
+        # Rejected equilibrium y_trial must not clobber ws.m_cur/ws.T_cur or overwrite T_prev when kappa = 0 (:diagonal)
+        D_hi_eq = T === Float64 ? 1.0e20 : 1.0f10
+        m1_eq = T[one(T), convert(T, 2) ^ convert(T, 1.5)]
+        T1_eq = T[1, 2]
+        m_eq_o = zeros(T, 2)
+        T_eq_o = zeros(T, 2)
+        r_eq_stat = dual_mass_heat_step!(
+            m_eq_o, T_eq_o, m1_eq, T1_eq, L2_opp, one(T);
+            D = D_hi_eq, kappa = zero(T), cross_coupling = :diagonal)
+        @test r_eq_stat.converged && r_eq_stat.status == GeometricSolvers.SUCCESS
+        @test r_eq_stat.iterations == 0
+        @test isapprox(m_eq_o, m1_eq; rtol = T === Float64 ? 1e-12 : 1.0f-4)
+        @test isapprox(T_eq_o, T1_eq; rtol = T === Float64 ? 1e-12 : 1.0f-4)
+
+        # Diagonal cross_coupling with stiff D and O(1) kappa must not inflate Ju_coeff by Jm_term
+        m_dk_o = zeros(T, 2)
+        T_dk_o = zeros(T, 2)
+        r_dk = dual_mass_heat_step!(
+            m_dk_o, T_dk_o, m1_eq, T1_eq, L2_opp, one(T);
+            D = D_hi_eq, kappa = one(T), cross_coupling = :diagonal)
+        @test r_dk.converged && r_dk.status == GeometricSolvers.SUCCESS
+        @test T_dk_o[1] > T1_eq[1] + convert(T, 0.1) &&
+              T_dk_o[2] < T1_eq[2] - convert(T, 1e-3)
+        @test isapprox(sum(m_dk_o .* T_dk_o), sum(m1_eq .* T1_eq);
+            rtol = T === Float64 ? 1e-12 : 1.0f-4)
+
+        m1_ns = T[1, 3]
+        m_ns_o = zeros(T, 2)
+        T_ns_o = zeros(T, 2)
+        r_eq_ns = dual_mass_heat_step!(
+            m_ns_o, T_ns_o, m1_ns, T1_eq, L2_opp, one(T);
+            D = D_hi_eq, kappa = zero(T), cross_coupling = :diagonal)
+        @test r_eq_ns.converged && r_eq_ns.status == GeometricSolvers.SUCCESS
+        @test isapprox(sum(m_ns_o), sum(m1_ns); rtol = T === Float64 ? 1e-12 : 1.0f-4)
+        @test isapprox(m_ns_o .* T_ns_o, m1_ns .* T1_eq;
+            rtol = T === Float64 ? 1e-12 : 1.0f-4)
+
+        # Row-scaled symmetry and strict off-diagonal non-positivity in _pos_validate_laplacian
+        tiny_asym = T === Float64 ? 1.0e-16 : 1.0f-6
+        L_asym0 = T[one(T) -one(T) zero(T);
+                    -one(T) one(T) -tiny_asym;
+                    zero(T) zero(T) zero(T)]
+        @test_throws r"^ArgumentError: logmean_heat_step!: L must be symmetric" logmean_heat_step!(
+            zeros(T, 3), T[1, 2, 3], ones(T, 3), L_asym0, one(T))
+        @test_throws r"^ArgumentError: dual_mass_heat_step!: L must be symmetric" dual_mass_heat_step!(
+            zeros(T, 3), zeros(T, 3), ones(T, 3), T[1, 2, 3], L_asym0, one(T))
+
+        L_negdef_weak = T[w_hi -w_hi 0 0; -w_hi w_hi 0 0; 0 0 -one(T) one(T);
+                          0 0 one(T) -one(T)]
+        @test_throws r"^ArgumentError: dual_mass_heat_step!: L must have non-positive off-diagonal" dual_mass_heat_step!(
+            zeros(T, 4), zeros(T, 4), ones(T, 4), T[1, 1, 1, 2], L_negdef_weak, one(T);
+            D = zero(T))
+        @test_throws r"^ArgumentError: logmean_heat_step!: L must have non-positive off-diagonal" logmean_heat_step!(
+            zeros(T, 4), T[1, 1, 1, 2], ones(T, 4), L_negdef_weak, one(T))
+
+        L_asym_weak = T[w_hi -w_hi 0 0; -w_hi w_hi 0 0; 0 0 one(T) -one(T);
+                        0 0 -convert(T, 2) convert(T, 2)]
+        @test_throws r"^ArgumentError: dual_mass_heat_step!: L must be symmetric" dual_mass_heat_step!(
+            zeros(T, 4), zeros(T, 4), ones(T, 4), T[1, 1, 1, 2], L_asym_weak, one(T);
+            D = zero(T))
+
+        # Valid isolated node (all-zero row and column) alongside a connected component passes
+        L_iso_node = T[one(T) -one(T) zero(T); -one(T) one(T) zero(T);
+                       zero(T) zero(T) zero(T)]
+        T_iso_o = zeros(T, 3)
+        r_iso_lm = logmean_heat_step!(T_iso_o, T[1, 3, 5], ones(T, 3), L_iso_node, one(T))
+        @test r_iso_lm.converged && T_iso_o[3] == convert(T, 5)
 
         # Disconnected extreme temperature-ratio components converge independently without cross-component underflow
         L_ext = T[1 -1 0 0; -1 1 0 0; 0 0 1 -1; 0 0 -1 1]
@@ -2552,7 +2739,12 @@ end
         end
     end
 
-    # 7. 16x16 Float16 identity matrix rejected; conservative 16x16 Float16 Laplacian accepted
+    # 7. 16x16 Float16 identity matrix and Float16 asymmetric zero-row rejected; conservative 16x16 Float16 Laplacian accepted
+    L16_asym0 = Float16[Float16(1) Float16(-1) Float16(0);
+                        Float16(-1) Float16(1) -Float16(0.01);
+                        Float16(0) Float16(0) Float16(0)]
+    @test_throws r"^ArgumentError: logmean_heat_step!: L must be symmetric" logmean_heat_step!(
+        zeros(Float16, 3), Float16[1, 2, 3], ones(Float16, 3), L16_asym0, Float16(1))
     L16_id = Matrix{Float16}(I, 16, 16)
     T16_in = ones(Float16, 16)
     m16_in = ones(Float16, 16)

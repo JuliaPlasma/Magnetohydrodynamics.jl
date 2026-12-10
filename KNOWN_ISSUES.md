@@ -688,8 +688,8 @@
   `T_prev = T[1, 4, 2, 1.5]`, `mu = R = fill(convert(T, 3.7e-8), 4)`, `D = 0.4`, `kappa = 0.2`,
   and `dt = 0.3`, dimensionless transport scales satisfy `alpha_D ~ 1e22 >> alpha_kappa ~ 1e7 >> 1`.
   `dual_mass_heat_step!` terminates with `LINESEARCH_FAILED` in both precisions (`Float64`:
-  `iterations = 7`, `residual_norm = 8.83e-13`; `Float32`: `iterations = 13`,
-  `residual_norm = 2.25e-4`), because the `replace_last_m`/`replace_last_u` scaling does not
+  `iterations = 196`, `residual_norm = 2.00e-10`; `Float32`: `iterations = 19`,
+  `residual_norm = 2.12e-4`), because the `rep_m`/`rep_u` conservation-row replacement does not
   equilibrate the `1e15` stiffness gap between the mass-diffusion and heat-conduction blocks.
 - **kind:** found late
 - **found:** 2026-12-09 (`dual_mass_heat_step!` non-power-of-two `mu`/`R` scaling clause)
@@ -703,7 +703,7 @@
   `floatmax(T) / 4`, or when `m = fill(nextfloat(zero(T)), 4)` at `dt = 1`. In these regimes
   `c_hat_i < eps(T) * alpha_L`, so the diagonal storage term `c[j]` vanishes in floating-point
   addition against the singular Laplacian `alpha_L * L_hat * dTbar_dT` and LU encounters a zero
-  pivot because `logmean_heat_step!` does not apply a `replace_last` energy-conservation row.
+  pivot because `logmean_heat_step!` does not apply a conservation-row replacement.
 - **kind:** found late
 - **found:** 2026-12-09 (`logmean_heat_step!` ultra-stiff limit clause)
 

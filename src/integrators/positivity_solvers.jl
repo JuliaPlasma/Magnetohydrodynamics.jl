@@ -238,23 +238,28 @@ function _pos_validate_laplacian(
         end
     end
     iszero(L_max) && return zero(T)
-    tol = (convert(T, 64) * eps(T)) * L_max
+    sym_eps = convert(T, 64) * eps(T)
     S = T === Float16 ? Float32 : T
     @inbounds for i in 1:n
         row_max = zero(T)
         for j in 1:n
             v = L[i, j]
+            if i != j && v > zero(T)
+                throw(ArgumentError(
+                    "$fn: L must have non-positive off-diagonal entries, got L[$i,$j] = $v"))
+            end
             av = abs(v)
             if av > row_max
                 row_max = av
             end
-            if j > i && abs(v - L[j, i]) > tol
+        end
+        row_sym_tol = sym_eps * row_max
+        for j in 1:n
+            j == i && continue
+            v = L[i, j]
+            if !(abs(v - L[j, i]) <= row_sym_tol)
                 throw(ArgumentError(
                     "$fn: L must be symmetric, got L[$i,$j] = $v and L[$j,$i] = $(L[j, i])"))
-            end
-            if i != j && v > tol
-                throw(ArgumentError(
-                    "$fn: L must have non-positive off-diagonal entries, got L[$i,$j] = $v"))
             end
         end
         iszero(row_max) && continue
@@ -642,17 +647,28 @@ function logmean_heat_step!(
                     L_row_max = av
                 end
             end
-            k_La = exponent(L_row_max)
-            k_L_row[a] = k_La
-            m_dtkL_a = m_dt * m_kap * ldexp(L_row_max, -k_La)
-            e_dtkL_a = k_dt + k_kap + k_La + exponent(m_dtkL_a)
-            k_sa = max(exponent(ci_raw), e_dtkL_a)
-            ca = ldexp(ci_raw, -k_sa)
-            c[a] = ca
-            if ca > c_hat_max
-                c_hat_max = ca
+            if iszero(L_row_max)
+                k_L_row[a] = 0
+                k_sa = exponent(ci_raw)
+                ca = ldexp(ci_raw, -k_sa)
+                c[a] = ca
+                if ca > c_hat_max
+                    c_hat_max = ca
+                end
+                alpha_L_row[a] = zero(T)
+            else
+                k_La = exponent(L_row_max)
+                k_L_row[a] = k_La
+                m_dtkL_a = m_dt * m_kap * ldexp(L_row_max, -k_La)
+                e_dtkL_a = k_dt + k_kap + k_La + exponent(m_dtkL_a)
+                k_sa = max(exponent(ci_raw), e_dtkL_a)
+                ca = ldexp(ci_raw, -k_sa)
+                c[a] = ca
+                if ca > c_hat_max
+                    c_hat_max = ca
+                end
+                alpha_L_row[a] = m_dt * m_kap * ldexp(one(T), k_dt + k_kap + k_La - k_sa)
             end
-            alpha_L_row[a] = m_dt * m_kap * ldexp(one(T), k_dt + k_kap + k_La - k_sa)
         end
 
         log_scale = convert(T, k_T) * ln2
@@ -991,33 +1007,37 @@ Base.eltype(::Type{<:DualMassHeatWorkspace{T}}) where {T} = T
 end
 
 @inline function _dual_mh_local_converged(
-        F::Vector{T},
-        e_sm::Int, e_su::Int,
-        e_sm_row::Vector{Int}, e_su_row::Vector{Int},
-        nc::Int, tol::T,
-        replace_last_m::Bool, replace_last_u::Bool
+        m_cur::Vector{T},
+        T_cur::Vector{T},
+        m_prev::AbstractVector{T},
+        T_prev::AbstractVector{T},
+        mu_buf::Vector{T},
+        comp_nodes::Vector{Int},
+        comp_offset::Int,
+        k_m::Int,
+        k_T::Int,
+        inv_gm1::T,
+        e_store_m::Int, e_store_u::Int,
+        nc::Int, tol_cons::T
 ) where {T <: AbstractFloat}
+    sum_dm_s = zero(T)
+    sum_du_s = zero(T)
     @inbounds for a in 1:nc
-        if !(replace_last_m && a == nc)
-            dm = e_sm - e_sm_row[a]
-            if dm >= 4
-                fm_loc = ldexp(abs(F[a]), dm)
-                if !(isfinite(fm_loc) && fm_loc <= tol)
-                    return false
-                end
-            end
-        end
-        if !(replace_last_u && a == nc)
-            du = e_su - e_su_row[a]
-            if du >= 4
-                fu_loc = ldexp(abs(F[nc + a]), du)
-                if !(isfinite(fu_loc) && fu_loc <= tol)
-                    return false
-                end
-            end
-        end
+        i_g = comp_nodes[comp_offset + a]
+        mui = mu_buf[a]
+        mi = m_cur[a]
+        Ti = T_cur[a]
+        mp_i = ldexp(m_prev[i_g], -k_m)
+        Tp_i = ldexp(T_prev[i_g], -k_T)
+        sum_dm_s += ldexp(mui * (mi - mp_i), -e_store_m)
+        k1_u = (e_store_u + exponent(mi) - exponent(Ti)) ÷ 2
+        ui_s = (ldexp(mi, -k1_u) * ldexp(Ti, -(e_store_u - k1_u))) * inv_gm1
+        k1_up = (e_store_u + exponent(mp_i) - exponent(Tp_i)) ÷ 2
+        up_s = (ldexp(mp_i, -k1_up) * ldexp(Tp_i, -(e_store_u - k1_up))) * inv_gm1
+        sum_du_s += mui * (ui_s - up_s)
     end
-    return true
+    return isfinite(sum_dm_s) && abs(sum_dm_s) <= tol_cons &&
+           isfinite(sum_du_s) && abs(sum_du_s) <= tol_cons
 end
 
 # Map scaled primal (mi_h, Ti_h, ri_h) -> (xim, th, si) with +1 ULP floatmax round-trip guard
@@ -1096,10 +1116,13 @@ function _dual_mh_eval!(
         k_L::Int = 0,
         scale_m::T = one(T),
         scale_u::T = one(T),
-        replace_last_m::Bool = false,
-        replace_last_u::Bool = false,
-        store_scale_m::T = one(T),
-        store_scale_u::T = one(T)
+        e_sm::Int = 0,
+        e_su::Int = 0,
+        rep_m::Int = 0,
+        rep_u::Int = 0,
+        e_store_m::Int = 0,
+        e_store_u::Int = 0,
+        equilibrate_rows::Bool = false
 ) where {T <: AbstractFloat}
     n = nc
     inv_gm1 = inv(gamma - one(T))
@@ -1390,8 +1413,11 @@ function _dual_mh_eval!(
         end
     end
 
-    e_su = exponent(scale_u)
-    inv_gm1_msu = inv_gm1 / ldexp(scale_u, -e_su)
+    e_su_sc = exponent(scale_u)
+    inv_gm1_msu = inv_gm1 / ldexp(scale_u, -e_su_sc)
+    e_sm_row = ws.e_sm_row
+    e_su_row = ws.e_su_row
+    n2_eq = 2 * n
     @inbounds for i in 1:n
         i_g = comp_nodes[comp_offset + i]
         mui = mu_buf[i]
@@ -1399,10 +1425,10 @@ function _dual_mh_eval!(
         Ti = T_cur[i]
         mp_i = ldexp(m_prev[i_g], -k_m)
         Tp_i = ldexp(T_prev[i_g], -k_T)
-        k1_u = (e_su + exponent(mi) - exponent(Ti)) ÷ 2
-        ui_su = (ldexp(mi, -k1_u) * ldexp(Ti, -(e_su - k1_u))) * inv_gm1_msu
-        k1_up = (e_su + exponent(mp_i) - exponent(Tp_i)) ÷ 2
-        up_su = (ldexp(mp_i, -k1_up) * ldexp(Tp_i, -(e_su - k1_up))) * inv_gm1_msu
+        k1_u = (e_su_sc + exponent(mi) - exponent(Ti)) ÷ 2
+        ui_su = (ldexp(mi, -k1_u) * ldexp(Ti, -(e_su_sc - k1_u))) * inv_gm1_msu
+        k1_up = (e_su_sc + exponent(mp_i) - exponent(Tp_i)) ÷ 2
+        up_su = (ldexp(mp_i, -k1_up) * ldexp(Tp_i, -(e_su_sc - k1_up))) * inv_gm1_msu
         Fm = (mui * (mi - mp_i)) / scale_m - div_Jm[i]
         Fu = mui * (ui_su - up_su) - div_Jq[i]
         (isfinite(Fm) && isfinite(Fu)) || return convert(T, NaN), zero(T), zero(T)
@@ -1416,49 +1442,86 @@ function _dual_mh_eval!(
             J[n + i, i] += mui * (-ui_su)
             J[n + i, n + i] += mui * (g_ratio * ui_su)
         end
+
+        if equilibrate_rows
+            if i != rep_m
+                dm = e_sm - e_sm_row[i]
+                if dm >= 4
+                    Fm_eq = ldexp(F[i], dm)
+                    isfinite(Fm_eq) || return convert(T, NaN), zero(T), zero(T)
+                    F[i] = Fm_eq
+                    if need_jac
+                        for col in 1:n2_eq
+                            J[i, col] = ldexp(J[i, col], dm)
+                        end
+                    end
+                end
+            end
+            if i != rep_u
+                du = e_su - e_su_row[i]
+                if du >= 4
+                    Fu_eq = ldexp(F[n + i], du)
+                    isfinite(Fu_eq) || return convert(T, NaN), zero(T), zero(T)
+                    F[n + i] = Fu_eq
+                    if need_jac
+                        for col in 1:n2_eq
+                            J[n + i, col] = ldexp(J[n + i, col], du)
+                        end
+                    end
+                end
+            end
+        end
     end
 
-    # When flux scale overwhelms storage scale (m_frac or u_frac << sqrt(eps)), the flux rows
+    # When flux scale overwhelms storage scale (m_frac or u_frac << sqrt(eps)), stiff flux rows
     # sum to zero to machine precision, making J numerically singular on the constant mode.
-    # Replace component row nc (or 2*nc) with the component's exact conservation law so J stays O(1).
-    if replace_last_m
-        sum_dm = zero(T)
+    # Replace the most flux-dominated component row rep_m (or nc + rep_u) with the component's
+    # exact conservation law so J stays full-rank while non-stiff rows remain intact.
+    if rep_m > 0
+        sum_dm_s = zero(T)
         @inbounds for i in 1:n
             i_g = comp_nodes[comp_offset + i]
             mui = mu_buf[i]
             mp_i = ldexp(m_prev[i_g], -k_m)
-            sum_dm += mui * (m_cur[i] - mp_i)
+            sum_dm_s += ldexp(mui * (m_cur[i] - mp_i), -e_store_m)
         end
-        F[n] = sum_dm / store_scale_m
-        isfinite(F[n]) || return convert(T, NaN), zero(T), zero(T)
+        F[rep_m] = sum_dm_s
+        isfinite(F[rep_m]) || return convert(T, NaN), zero(T), zero(T)
         if need_jac
             @inbounds for i in 1:n
                 mui = mu_buf[i]
                 mi = m_cur[i]
-                J[n, i] = (mui * (-mi)) / store_scale_m
-                J[n, n + i] = (mui * (mi * inv_gm1)) / store_scale_m
+                J[rep_m, i] = ldexp(mui * (-mi), -e_store_m)
+                J[rep_m, n + i] = ldexp(mui * (mi * inv_gm1), -e_store_m)
             end
         end
     end
-    if replace_last_u
-        sum_du = zero(T)
+    if rep_u > 0
+        sum_du_s = zero(T)
         @inbounds for i in 1:n
             i_g = comp_nodes[comp_offset + i]
             mui = mu_buf[i]
+            mi = m_cur[i]
+            Ti = T_cur[i]
             mp_i = ldexp(m_prev[i_g], -k_m)
             Tp_i = ldexp(T_prev[i_g], -k_T)
-            ui = (m_cur[i] * T_cur[i]) * inv_gm1
-            up_i = (mp_i * Tp_i) * inv_gm1
-            sum_du += mui * (ui - up_i)
+            k1_u = (e_store_u + exponent(mi) - exponent(Ti)) ÷ 2
+            ui_s = (ldexp(mi, -k1_u) * ldexp(Ti, -(e_store_u - k1_u))) * inv_gm1
+            k1_up = (e_store_u + exponent(mp_i) - exponent(Tp_i)) ÷ 2
+            up_s = (ldexp(mp_i, -k1_up) * ldexp(Tp_i, -(e_store_u - k1_up))) * inv_gm1
+            sum_du_s += mui * (ui_s - up_s)
         end
-        F[2 * n] = sum_du / store_scale_u
-        isfinite(F[2 * n]) || return convert(T, NaN), zero(T), zero(T)
+        F[n + rep_u] = sum_du_s
+        isfinite(F[n + rep_u]) || return convert(T, NaN), zero(T), zero(T)
         if need_jac
             @inbounds for i in 1:n
                 mui = mu_buf[i]
-                ui = (m_cur[i] * T_cur[i]) * inv_gm1
-                J[2 * n, i] = (mui * (-ui)) / store_scale_u
-                J[2 * n, n + i] = (mui * (g_ratio * ui)) / store_scale_u
+                mi = m_cur[i]
+                Ti = T_cur[i]
+                k1_u = (e_store_u + exponent(mi) - exponent(Ti)) ÷ 2
+                ui_s = (ldexp(mi, -k1_u) * ldexp(Ti, -(e_store_u - k1_u))) * inv_gm1
+                J[n + rep_u, i] = mui * (-ui_s)
+                J[n + rep_u, n + i] = mui * (g_ratio * ui_s)
             end
         end
     end
@@ -1738,11 +1801,13 @@ function dual_mass_heat_step!(
         k_mu = exponent(mu_max)
         k_L = exponent(L_max_c)
 
-        mu_hat_max = zero(T)
+        mu_m_max = zero(T)
         m_hat_max = zero(T)
         T_hat_max = zero(T)
         u_hat_max = zero(T)
+        e_u_store_max = typemin(Int)
         n_hat_max = zero(T)
+        e_ig = exponent(inv_gm1)
 
         @inbounds for a in 1:nc
             i_g = comp_nodes[comp_offset + a]
@@ -1774,8 +1839,9 @@ function dual_mass_heat_step!(
             y[a] = xim
             y[nc + a] = th
 
-            if mui_h > mu_hat_max
-                mu_hat_max = mui_h
+            mu_m_i = mui_h * mi_h
+            if mu_m_i > mu_m_max
+                mu_m_max = mu_m_i
             end
             if mi_h > m_hat_max
                 m_hat_max = mi_h
@@ -1786,6 +1852,10 @@ function dual_mass_heat_step!(
             ui_h = mui_h * (mi_h * Ti_h) * inv_gm1
             if ui_h > u_hat_max
                 u_hat_max = ui_h
+            end
+            e_ui = exponent(mui_h) + exponent(mi_h) + exponent(Ti_h) + e_ig
+            if e_ui > e_u_store_max
+                e_u_store_max = e_ui
             end
             ni_h = (mi_h / ri_h) / ri_h
             if ni_h > n_hat_max
@@ -1867,16 +1937,17 @@ function dual_mass_heat_step!(
             end
         end
 
-        m_term = mu_hat_max * m_hat_max
+        m_term = mu_m_max
         Jm_term = alpha_D * n_hat_max
         sm_raw = max(m_term, isfinite(Jm_term) ? Jm_term : m_term)
         e_sm = (isfinite(sm_raw) && sm_raw > zero(T)) ? exponent(sm_raw) : 0
         scale_m = ldexp(one(T), e_sm)
 
         Ju_coeff = alpha_kappa +
-                   (isfinite(Jm_term) ? Jm_term * (inv_gm1 * inv_gm1) : zero(T))
+                   ((cross_coupling === :fickian && isfinite(Jm_term)) ?
+                    Jm_term * (inv_gm1 * inv_gm1) : zero(T))
         e_u_store = (isfinite(u_hat_max) && u_hat_max > zero(T)) ? exponent(u_hat_max) :
-                    typemin(Int)
+                    e_u_store_max
         e_Ju = (isfinite(Ju_coeff) && Ju_coeff > zero(T) && isfinite(T_hat_max) &&
                 T_hat_max > zero(T)) ? (exponent(Ju_coeff) + exponent(T_hat_max)) :
                typemin(Int)
@@ -1886,12 +1957,14 @@ function dual_mass_heat_step!(
         scale_u = ldexp(one(T), e_su)
 
         # Compute cell-local storage/flux scale exponents so extreme edge-weight contrast within
-        # a single connected component cannot hide weak-row residuals or trigger wrong replacement.
-        all_stiff_m = true
-        all_stiff_u = true
+        # a single connected component cannot hide weak-row residuals, and pick the most
+        # flux-dominated row (never a non-stiff row) for conservation-law replacement.
+        min_diff_m = typemax(Int)
+        rep_m_cand = 0
+        min_diff_u = typemax(Int)
+        rep_u_cand = 0
         e_m_hat = (isfinite(m_hat_max) && m_hat_max > zero(T)) ? exponent(m_hat_max) : 0
         e_T_hat = (isfinite(T_hat_max) && T_hat_max > zero(T)) ? exponent(T_hat_max) : 0
-        e_ig = exponent(inv_gm1)
         @inbounds for a in 1:nc
             i_g = comp_nodes[comp_offset + a]
             L_aa_h = ldexp(abs(L[i_g, i_g]), -k_L)
@@ -1900,9 +1973,11 @@ function dual_mass_heat_step!(
             sm_a = max(m_term_a, isfinite(Jm_term_a) ? Jm_term_a : m_term_a)
             e_sm_a = (isfinite(sm_a) && sm_a > zero(T)) ? exponent(sm_a) : 0
             e_sm_row[a] = e_sm_a
-            if isfinite(m_term_a) && m_term_a > zero(T) &&
-               !(exponent(m_term_a) - e_sm_a < half_prec)
-                all_stiff_m = false
+            diff_m_a = (isfinite(m_term_a) && m_term_a > zero(T)) ?
+                       (exponent(m_term_a) - e_sm_a) : 0
+            if diff_m_a <= min_diff_m
+                min_diff_m = diff_m_a
+                rep_m_cand = a
             end
 
             e_u_a = exponent(mu_buf[a]) + e_m_hat + e_T_hat + e_ig
@@ -1911,8 +1986,10 @@ function dual_mass_heat_step!(
             e_su_a_raw = max(e_u_a, e_Ju_a)
             e_su_a = clamp(e_su_a_raw, exponent(floatmin(T)), exponent(floatmax(T)))
             e_su_row[a] = e_su_a
-            if !(e_u_a - e_su_a < half_prec)
-                all_stiff_u = false
+            diff_u_a = e_u_a - e_su_a
+            if diff_u_a <= min_diff_u
+                min_diff_u = diff_u_a
+                rep_u_cand = a
             end
         end
 
@@ -1922,13 +1999,15 @@ function dual_mass_heat_step!(
         log_min_m = max(lmin, lmin - convert(T, k_m) * ln2) - lpad
 
         m_frac = isfinite(m_term) ? min(one(T), m_term / scale_m) : one(T)
-        u_frac = isfinite(u_hat_max) ? min(one(T), u_hat_max / scale_u) : one(T)
-        replace_last_m = nc >= 2 && all_stiff_m && m_frac < sqrt(eps(T)) &&
-                         isfinite(m_term) && m_term > zero(T)
-        replace_last_u = nc >= 2 && all_stiff_u && u_frac < sqrt(eps(T)) &&
-                         isfinite(u_hat_max) && u_hat_max > zero(T)
-        store_scale_m = replace_last_m ? ldexp(one(T), exponent(m_term)) : one(T)
-        store_scale_u = replace_last_u ? ldexp(one(T), exponent(u_hat_max)) : one(T)
+        u_frac = isfinite(u_hat_max) ? min(one(T), u_hat_max / scale_u) :
+                 ldexp(one(T), min(0, e_u_store - e_su))
+        rep_m = (nc >= 2 && m_frac < sqrt(eps(T)) && min_diff_m < half_prec &&
+                 isfinite(m_term) && m_term > zero(T)) ? rep_m_cand : 0
+        rep_u = (nc >= 2 && u_frac < sqrt(eps(T)) && min_diff_u < half_prec &&
+                 e_u_store != typemin(Int)) ? rep_u_cand : 0
+        e_store_m = (isfinite(m_term) && m_term > zero(T)) ? exponent(m_term) : 0
+        e_store_u = e_u_store == typemin(Int) ? 0 :
+                    clamp(e_u_store, exponent(floatmin(T)), exponent(floatmax(T)))
 
         rn, mm0, mT0 = _dual_mh_eval!(
             res, J, y, m_prev, T_prev, st_prev, R_buf, V_buf, mu_buf, L,
@@ -1936,8 +2015,8 @@ function dual_mass_heat_step!(
             log_min_T, log_max_T, log_min_m, log_max_m,
             comp_nodes, comp_offset, nc;
             k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m, scale_u = scale_u,
-            replace_last_m = replace_last_m, replace_last_u = replace_last_u,
-            store_scale_m = store_scale_m, store_scale_u = store_scale_u)
+            e_sm = e_sm, e_su = e_su, rep_m = rep_m, rep_u = rep_u,
+            e_store_m = e_store_m, e_store_u = e_store_u, equilibrate_rows = true)
         if !isfinite(rn)
             return (;
                 converged = false,
@@ -1949,9 +2028,9 @@ function dual_mass_heat_step!(
             )
         end
 
-        # In the stiff diffusion limit (m_frac or u_frac << sqrt(eps) across this component),
+        # In the stiff diffusion limit (m_frac or u_frac << sqrt(eps) on this component),
         # check the component's own conserved equilibrium (n_eq, T_eq) as an initial guess.
-        if replace_last_m || replace_last_u
+        if (rep_m > 0 || rep_u > 0) && rn > zero(T)
             sum_mu_r2 = zero(T)
             sum_m = zero(T)
             sum_mT = zero(T)
@@ -1976,15 +2055,16 @@ function dual_mass_heat_step!(
                         @inbounds for a in 1:nc
                             i_g = comp_nodes[comp_offset + a]
                             ri = R_buf[a]
-                            mi_eq = replace_last_m ? (n_eq * ri * ri) :
+                            mi_eq = rep_m > 0 ? (n_eq * ri * ri) :
                                     ldexp(m_prev[i_g], -k_m)
-                            if !(isfinite(mi_eq) && mi_eq > zero(T))
+                            th_a = rep_u > 0 ? th_eq : y[nc + a]
+                            if !(isfinite(mi_eq) && mi_eq > zero(T) && isfinite(th_a))
                                 ok_eq = false
                                 break
                             end
-                            si_eq = th_eq * inv_gm1 - log(mi_eq) + two * log(ri)
+                            si_eq = th_a * inv_gm1 - log(mi_eq) + two * log(ri)
                             y_trial[a] = si_eq - g_ratio
-                            y_trial[nc + a] = th_eq
+                            y_trial[nc + a] = th_a
                         end
                     end
                     if ok_eq
@@ -1995,10 +2075,10 @@ function dual_mass_heat_step!(
                             log_min_T, log_max_T, log_min_m, log_max_m,
                             comp_nodes, comp_offset, nc;
                             k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m,
-                            scale_u = scale_u,
-                            replace_last_m = replace_last_m,
-                            replace_last_u = replace_last_u,
-                            store_scale_m = store_scale_m, store_scale_u = store_scale_u)
+                            scale_u = scale_u, e_sm = e_sm, e_su = e_su,
+                            rep_m = rep_m, rep_u = rep_u,
+                            e_store_m = e_store_m, e_store_u = e_store_u,
+                            equilibrate_rows = true)
                         if isfinite(rn_eq) && rn_eq < rn
                             n2_c = 2 * nc
                             @inbounds for k in 1:n2_c
@@ -2010,11 +2090,10 @@ function dual_mass_heat_step!(
                                 log_min_T, log_max_T, log_min_m, log_max_m,
                                 comp_nodes, comp_offset, nc;
                                 k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m,
-                                scale_u = scale_u,
-                                replace_last_m = replace_last_m,
-                                replace_last_u = replace_last_u,
-                                store_scale_m = store_scale_m,
-                                store_scale_u = store_scale_u)
+                                scale_u = scale_u, e_sm = e_sm, e_su = e_su,
+                                rep_m = rep_m, rep_u = rep_u,
+                                e_store_m = e_store_m, e_store_u = e_store_u,
+                                equilibrate_rows = true)
                             if !isfinite(rn)
                                 return (;
                                     converged = false,
@@ -2024,6 +2103,15 @@ function dual_mass_heat_step!(
                                     min_m_iterate = min_m_all,
                                     min_T_iterate = min_T_all
                                 )
+                            end
+                        else
+                            # Restore ws.m_cur / ws.T_cur for y after rejected y_trial evaluation
+                            @inbounds for a in 1:nc
+                                th_a = y[nc + a]
+                                ri = R_buf[a]
+                                log_m_a = (th_a - gamma_T) * inv_gm1 + two * log(ri) - y[a]
+                                ws.m_cur[a] = exp(log_m_a)
+                                ws.T_cur[a] = exp(th_a)
                             end
                         end
                     end
@@ -2045,11 +2133,12 @@ function dual_mass_heat_step!(
         roundoff_floor = convert(T, 32) * eps(T) * sqrt(convert(T, nc)) * flux_factor *
                          th_span
         tol = max(abstol_T * c_frac + reltol_T * rn, roundoff_floor)
+        tol_cons = max(abstol_T, tol)
 
         comp_converged = rn <= tol &&
                          _dual_mh_local_converged(
-            res, e_sm, e_su, e_sm_row, e_su_row, nc, tol,
-            replace_last_m, replace_last_u)
+            ws.m_cur, ws.T_cur, m_prev, T_prev, mu_buf, comp_nodes, comp_offset,
+            k_m, k_T, inv_gm1, e_store_m, e_store_u, nc, tol_cons)
         comp_iters = 0
         n2 = 2 * nc
 
@@ -2094,14 +2183,16 @@ function dual_mass_heat_step!(
                             cross_coupling, ws, log_min_T, log_max_T, log_min_m, log_max_m,
                             comp_nodes, comp_offset, nc;
                             k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m,
-                            scale_u = scale_u, replace_last_m = replace_last_m,
-                            replace_last_u = replace_last_u,
-                            store_scale_m = store_scale_m, store_scale_u = store_scale_u)
+                            scale_u = scale_u, e_sm = e_sm, e_su = e_su,
+                            rep_m = rep_m, rep_u = rep_u,
+                            e_store_m = e_store_m, e_store_u = e_store_u,
+                            equilibrate_rows = true)
                         if isfinite(rn_trial) && (rn_trial < rn ||
                             (rn_trial <= tol &&
                              _dual_mh_local_converged(
-                            res_trial, e_sm, e_su, e_sm_row, e_su_row, nc, tol,
-                            replace_last_m, replace_last_u)))
+                            ws.m_cur, ws.T_cur, m_prev, T_prev, mu_buf,
+                            comp_nodes, comp_offset, k_m, k_T, inv_gm1,
+                            e_store_m, e_store_u, nc, tol_cons)))
                             accepted = true
                             break
                         end
@@ -2133,8 +2224,9 @@ function dual_mass_heat_step!(
                     log_min_T, log_max_T, log_min_m, log_max_m,
                     comp_nodes, comp_offset, nc;
                     k_m = k_m, k_T = k_T, k_L = k_L, scale_m = scale_m, scale_u = scale_u,
-                    replace_last_m = replace_last_m, replace_last_u = replace_last_u,
-                    store_scale_m = store_scale_m, store_scale_u = store_scale_u)
+                    e_sm = e_sm, e_su = e_su, rep_m = rep_m, rep_u = rep_u,
+                    e_store_m = e_store_m, e_store_u = e_store_u,
+                    equilibrate_rows = true)
                 if !isfinite(rn)
                     return (;
                         converged = false,
@@ -2163,8 +2255,8 @@ function dual_mass_heat_step!(
 
                 if rn <= tol &&
                    _dual_mh_local_converged(
-                    res, e_sm, e_su, e_sm_row, e_su_row, nc, tol,
-                    replace_last_m, replace_last_u)
+                    ws.m_cur, ws.T_cur, m_prev, T_prev, mu_buf, comp_nodes,
+                    comp_offset, k_m, k_T, inv_gm1, e_store_m, e_store_u, nc, tol_cons)
                     comp_converged = true
                     comp_iters = it
                     break
