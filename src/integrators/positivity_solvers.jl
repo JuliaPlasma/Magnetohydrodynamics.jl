@@ -647,28 +647,17 @@ function logmean_heat_step!(
                     L_row_max = av
                 end
             end
-            if iszero(L_row_max)
-                k_L_row[a] = 0
-                k_sa = exponent(ci_raw)
-                ca = ldexp(ci_raw, -k_sa)
-                c[a] = ca
-                if ca > c_hat_max
-                    c_hat_max = ca
-                end
-                alpha_L_row[a] = zero(T)
-            else
-                k_La = exponent(L_row_max)
-                k_L_row[a] = k_La
-                m_dtkL_a = m_dt * m_kap * ldexp(L_row_max, -k_La)
-                e_dtkL_a = k_dt + k_kap + k_La + exponent(m_dtkL_a)
-                k_sa = max(exponent(ci_raw), e_dtkL_a)
-                ca = ldexp(ci_raw, -k_sa)
-                c[a] = ca
-                if ca > c_hat_max
-                    c_hat_max = ca
-                end
-                alpha_L_row[a] = m_dt * m_kap * ldexp(one(T), k_dt + k_kap + k_La - k_sa)
+            k_La = exponent(L_row_max)
+            k_L_row[a] = k_La
+            m_dtkL_a = m_dt * m_kap * ldexp(L_row_max, -k_La)
+            e_dtkL_a = k_dt + k_kap + k_La + exponent(m_dtkL_a)
+            k_sa = max(exponent(ci_raw), e_dtkL_a)
+            ca = ldexp(ci_raw, -k_sa)
+            c[a] = ca
+            if ca > c_hat_max
+                c_hat_max = ca
             end
+            alpha_L_row[a] = m_dt * m_kap * ldexp(one(T), k_dt + k_kap + k_La - k_sa)
         end
 
         log_scale = convert(T, k_T) * ln2
@@ -2057,7 +2046,7 @@ function dual_mass_heat_step!(
                             ri = R_buf[a]
                             mi_eq = rep_m > 0 ? (n_eq * ri * ri) :
                                     ldexp(m_prev[i_g], -k_m)
-                            th_a = rep_u > 0 ? th_eq : y[nc + a]
+                            th_a = th_eq
                             if !(isfinite(mi_eq) && mi_eq > zero(T) && isfinite(th_a))
                                 ok_eq = false
                                 break

@@ -2558,6 +2558,27 @@ end
                 rtol = T === Float64 ? 1e-12 : 1.0f-4)
         end
 
+        # Connected 3-cell extreme contrast with D > 0, kappa = 0 (:diagonal) exercises rep_m_cand != nc
+        let
+            mp_c3d = T[1, 3, 2]
+            Tp_c3d = T[1, 1, 2]
+            mo_c3d = zeros(T, 3)
+            To_c3d = zeros(T, 3)
+            r_c3d = dual_mass_heat_step!(
+                mo_c3d, To_c3d, mp_c3d, Tp_c3d, L_conn3, one(T);
+                D = one(T), kappa = zero(T), gamma = convert(T, 2),
+                cross_coupling = :diagonal)
+            @test eltype(mo_c3d) === T && eltype(To_c3d) === T
+            @test r_c3d.converged && r_c3d.status == GeometricSolvers.SUCCESS
+            @test all(isfinite, mo_c3d) && all(isfinite, To_c3d)
+            @test all(mo_c3d .> zero(T)) && all(To_c3d .> zero(T))
+            @test mo_c3d != mp_c3d
+            tol_c3d = T === Float64 ? 1e-12 : 1.0f-4
+            @test abs(sum(mo_c3d) - sum(mp_c3d)) / sum(mp_c3d) <= tol_c3d
+            @test abs(sum(mo_c3d .* To_c3d) - sum(mp_c3d .* Tp_c3d)) /
+                  sum(mp_c3d .* Tp_c3d) <= tol_c3d
+        end
+
         # Mixed stiff/moderate connected 3-cell contrast (e_hi = 50/20, kappa = 2^24..2^26 / 2^10..2^11):
         # stiff-row replacement + conservation gate enforce exact U_h conservation and Theorem 7.3 bounds
         # and approach the exact analytic golden-ratio limit [phi, phi, 4 - 2*phi].
@@ -2654,6 +2675,17 @@ end
             D = zero(T))
         @test_throws r"^ArgumentError: logmean_heat_step!: L must have non-positive off-diagonal" logmean_heat_step!(
             zeros(T, 4), T[1, 1, 1, 2], ones(T, 4), L_negdef_weak, one(T))
+
+        # Tiny positive off-diagonal 0 < e_pos <= sym_eps * row_max is strictly rejected
+        e_pos = T === Float64 ? 1.0e-16 : 1.0f-6
+        L_tiny_pos = T[one(T) - e_pos -one(T) e_pos zero(T);
+                       -one(T) one(T) zero(T) zero(T);
+                       e_pos zero(T) one(T) - e_pos -one(T);
+                       zero(T) zero(T) -one(T) one(T)]
+        @test_throws r"^ArgumentError: logmean_heat_step!: L must have non-positive off-diagonal" logmean_heat_step!(
+            zeros(T, 4), T[1, 2, 3, 4], ones(T, 4), L_tiny_pos, one(T))
+        @test_throws r"^ArgumentError: dual_mass_heat_step!: L must have non-positive off-diagonal" dual_mass_heat_step!(
+            zeros(T, 4), zeros(T, 4), ones(T, 4), T[1, 2, 3, 4], L_tiny_pos, one(T))
 
         L_asym_weak = T[w_hi -w_hi 0 0; -w_hi w_hi 0 0; 0 0 one(T) -one(T);
                         0 0 -convert(T, 2) convert(T, 2)]

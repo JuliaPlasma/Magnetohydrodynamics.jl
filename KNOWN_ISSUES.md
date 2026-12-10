@@ -731,3 +731,32 @@
   without mutating the caller's state.
 - **kind:** found late
 - **found:** 2026-12-09 (`viscous_substep!` negative B-spline control-coefficient clause)
+
+### K65 · `dual_mass_heat_step!` and `logmean_heat_step!` stall on anti-correlated `(m, T)` profiles with opposing multi-decade scales
+
+- **location:** `src/integrators/positivity_solvers.jl` `function dual_mass_heat_step!(`
+- **evidence:** On the 2-cell Laplacian `L = T[1 -1; -1 1]` with `dt = one(T)`, `D = zero(T)`,
+  `kappa = one(T)`, `gamma = convert(T, 2)`, and opposing mass and temperature contrasts
+  `m_prev = [1.0, 1e-20]`, `T_prev = [1e-20, 1.0]` (`Float64`) or
+  `m_prev = [1.0f0, 1.0f-10]`, `T_prev = [1.0f-10, 1.0f0]` (`Float32`), both cells carry equal
+  internal energy while `T` spans 20 (`Float64`) or 10 (`Float32`) decades. `dual_mass_heat_step!`
+  terminates with `LINESEARCH_FAILED` (`Float64`: `59` iterations, `residual_norm = 1.90e-3`;
+  `Float32`: `15` iterations, `residual_norm = 1.37e-2`) without mutating the caller's state, and
+  `logmean_heat_step!` fails with `SINGULAR` in `5` iterations (`Float64`, `residual_norm = 0.609`)
+  and `LINESEARCH_FAILED` in `3` iterations (`Float32`, `residual_norm = 0.565`).
+- **kind:** found late
+- **found:** 2026-12-10 (`dual_mass_heat_step!` and `logmean_heat_step!` anti-correlated `(m, T)` scaling clause)
+
+### K66 · `dual_mass_heat_step!` accepts equilibrium `y_trial` at iteration 0 on a 4-cell two-stiff-cluster graph joined by a unit bridge
+
+- **location:** `src/integrators/positivity_solvers.jl` `function dual_mass_heat_step!(`
+- **evidence:** On the 4-cell chain graph with two stiff clusters joined by a unit bridge
+  (`w_12 = 2^60`, `w_34 = 2^50`, `w_23 = 1` in `Float64`; `w_12 = 2^30`, `w_34 = 2^24`, `w_23 = 1`
+  in `Float32`), `m_prev = ones(T, 4)`, `T_prev = T[1, 1, 2, 2]`, `dt = one(T)`, `D = zero(T)`,
+  `kappa = one(T)`, and `gamma = convert(T, 2)`, the uniform equilibrium trial state `y_trial`
+  (`T_out = fill(convert(T, 1.5), 4)`) passes the equilibrated residual tolerance at iteration `0`
+  (`Float64`: `residual_norm = 2.22e-16`; `Float32`: `residual_norm = 1.49e-8`) because the `O(1)`
+  unit bridge flux `2^-50` (`Float64`) / `2^-24` (`Float32`) in rows `3`–`4` lies below the
+  IEEE-754 `roundoff_floor`.
+- **kind:** found late
+- **found:** 2026-12-10 (`dual_mass_heat_step!` two-stiff-cluster unit-bridge limit clause)
