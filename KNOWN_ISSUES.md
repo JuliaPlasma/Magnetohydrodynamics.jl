@@ -775,3 +775,19 @@
   `NONFINITE` (`Float64`: `92` iterations; `Float32`: `6` iterations).
 - **kind:** found late
 - **found:** 2026-12-10 (`dual_mass_heat_step!` extreme-`D` `kappa = 0` limit clause)
+
+### K68 · `logmean_heat_step!` `Float16` `roundoff_floor` accepts iteration-0 `SUCCESS` with zero transfer on moderately stiff or long-chain `Float16` graphs
+
+- **location:** `src/integrators/positivity_solvers.jl` `roundoff_floor = convert(T, 64) * eps(T) * sqrt(convert(T, nc)) * th_span *`
+- **evidence:** In `Float16`, `roundoff_floor = 64 * eps(Float16) * sqrt(nc) * th_span * T_hat_max`
+  evaluates to `0.125` at `nc = 4` and `0.625` at `nc = 100` for `T_hat_max = 1` (and up to
+  `0.25`–`1.25` as `T_hat_max` approaches `2`). On the 4-cell bridged chain with
+  `w_br = Float16(8)` (`max(k_L_row) - exponent(w_bridge) = 3 < 4`, so `has_weak_cut = false`),
+  `Tp = Float16[1, 1, 2, 2]`, `m = ones(Float16, 4)`, `dt = Float16(1)`, and `gamma = Float16(2)`,
+  `logmean_heat_step!` returns `SUCCESS` at `iterations = 0` (`residual_norm = Float16(0.0884) <= 0.125`)
+  with `T_next == T_prev`. On a uniform `100`-node `Float16` chain with linear ramp
+  `Tp = Float16.(range(1.0, 2.0; length = 100))`, `m = ones(Float16, 100)`, `dt = Float16(1000)`,
+  and `gamma = Float16(2)`, `logmean_heat_step!` likewise returns `SUCCESS` at `iterations = 0`
+  (`residual_norm = Float16(0.014046) <= 0.625`) with `T_next == T_prev`.
+- **kind:** found late
+- **found:** 2026-12-10 (`logmean_heat_step!` `Float16` precision limit clause)

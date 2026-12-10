@@ -521,8 +521,8 @@ function _logmean_build_mst!(
 end
 
 # Check component-wide weighted internal energy conservation and (when stiff clusters meet
-# weaker bridges) physical balance across every weak maximum-spanning-tree cut, without
-# allocating or mutating caller state.
+# weaker bridges) physical balance on every forest cluster induced by each weak MST edge
+# exponent threshold, without allocating or mutating caller state.
 function _logmean_balance_ok(
         T_cur::Vector{T},
         T_bar::Vector{T},
@@ -571,108 +571,146 @@ function _logmean_balance_ok(
 
     has_weak_cut || return true
 
-    # 2. Weak MST fundamental-cut balance: internal stiff edges cancel identically across C_e
+    # 2. Per-cluster balance across each distinct weak MST edge exponent threshold:
+    #    deleting every MST edge with exponent <= e_thresh splits the component into clusters
+    #    whose internal stiff edges cancel identically and whose boundary edges in L all have
+    #    exponent <= e_thresh (by the MST cycle property), normalizing each cluster by its own
+    #    heat capacity and boundary flux so an adjacent high-capacity cluster cannot hide it.
     m_dt_s = convert(S, m_dt)
     m_kap_s = convert(S, m_kap)
-    @inbounds for e in 2:nc
-        p = comp_vis[e]
-        p <= 0 && continue
-        ie = comp_nodes[comp_offset + e]
-        ip = comp_nodes[comp_offset + p]
-        w_ep = -L[ie, ip]
-        (w_ep > zero(T) && max(k_L_row[e], k_L_row[p]) - exponent(w_ep) >= 4) || continue
-
-        # Mark subtree C_e rooted at e in step (1 = in C_e, -1 = outside, 0 = unmarked)
-        for a in 1:nc
-            step[a] = zero(T)
-        end
-        step[e] = one(T)
-        step[1] = -one(T)
-        for a in 1:nc
-            step[a] != zero(T) && continue
-            cur = a
-            while step[cur] == zero(T)
-                cur = comp_vis[cur]
-            end
-            mark = step[cur]
-            cur = a
-            while step[cur] == zero(T)
-                step[cur] = mark
-                cur = comp_vis[cur]
+    @inbounds for e0 in 2:nc
+        p0 = comp_vis[e0]
+        p0 <= 0 && continue
+        ie0 = comp_nodes[comp_offset + e0]
+        ip0 = comp_nodes[comp_offset + p0]
+        w0 = -L[ie0, ip0]
+        (w0 > zero(T) && max(k_L_row[e0], k_L_row[p0]) - exponent(w0) >= 4) || continue
+        e_thresh = exponent(w0)
+        seen = false
+        for e_prev in 2:(e0 - 1)
+            pp = comp_vis[e_prev]
+            pp <= 0 && continue
+            wp = -L[comp_nodes[comp_offset + e_prev], comp_nodes[comp_offset + pp]]
+            if wp > zero(T) &&
+               max(k_L_row[e_prev], k_L_row[pp]) - exponent(wp) >= 4 &&
+               exponent(wp) == e_thresh
+                seen = true
+                break
             end
         end
+        seen && continue
 
-        e_cut = typemin(Int)
-        for a in 1:nc
-            step[a] > zero(T) || continue
-            i_g = comp_nodes[comp_offset + a]
-            mu_i = mu === nothing ? one(T) : mu[i_g]
-            ci_raw = mu_i * m[i_g] * inv_gm1
-            Tpi = ldexp(T_prev[i_g], -k_T)
-            Tm_a = max(T_cur[a], Tpi)
-            e_st = exponent(ci_raw) + exponent(Tm_a) + k_T
-            if e_st > e_cut
-                e_cut = e_st
-            end
-            tba = T_bar[a]
-            for b in 1:nc
-                step[b] > zero(T) && continue
-                j_g = comp_nodes[comp_offset + b]
-                v = -L[i_g, j_g]
-                v > zero(T) || continue
-                e_fl = k_dt + k_kap + exponent(v) + exponent(max(tba, T_bar[b])) + k_T
-                if e_fl > e_cut
-                    e_cut = e_fl
+        for r in 1:nc
+            if r > 1
+                pr = comp_vis[r]
+                if pr > 0
+                    wr = -L[comp_nodes[comp_offset + r], comp_nodes[comp_offset + pr]]
+                    (wr > zero(T) && exponent(wr) > e_thresh) && continue
                 end
             end
-        end
-        e_cut == typemin(Int) && continue
 
-        cut_res = zero(S)
-        cut_scale = zero(S)
-        for a in 1:nc
-            step[a] > zero(T) || continue
-            i_g = comp_nodes[comp_offset + a]
-            mu_i = mu === nothing ? one(T) : mu[i_g]
-            ci_raw = mu_i * m[i_g] * inv_gm1
-            e_ca = exponent(ci_raw)
-            m_ca = convert(S, ldexp(ci_raw, -e_ca))
-            Tpi = ldexp(T_prev[i_g], -k_T)
-            dT_a = T_cur[a] - Tpi
-            if !iszero(dT_a)
-                e_dT = exponent(dT_a)
-                cut_res += ldexp(
-                    m_ca * convert(S, ldexp(dT_a, -e_dT)), e_ca + k_T + e_dT - e_cut)
+            # Mark forest cluster C_r in step (1 = in C_r, -1 = outside, 0 = unmarked)
+            for a in 1:nc
+                step[a] = zero(T)
             end
-            Tm_a = max(T_cur[a], Tpi)
-            e_Tm = exponent(Tm_a)
-            cut_scale += ldexp(
-                m_ca * convert(S, ldexp(Tm_a, -e_Tm)), e_ca + k_T + e_Tm - e_cut)
-            tba = T_bar[a]
-            for b in 1:nc
-                step[b] > zero(T) && continue
-                j_g = comp_nodes[comp_offset + b]
-                v = -L[i_g, j_g]
-                v > zero(T) || continue
-                e_v = exponent(v)
-                m_v = convert(S, ldexp(v, -e_v))
-                dt_tb = tba - T_bar[b]
-                if !iszero(dt_tb)
-                    e_dt_tb = exponent(dt_tb)
+            step[1] = r == 1 ? one(T) : -one(T)
+            for a in 2:nc
+                pa = comp_vis[a]
+                if pa <= 0
+                    step[a] = a == r ? one(T) : -one(T)
+                else
+                    wa = -L[comp_nodes[comp_offset + a], comp_nodes[comp_offset + pa]]
+                    if !(wa > zero(T) && exponent(wa) > e_thresh)
+                        step[a] = a == r ? one(T) : -one(T)
+                    end
+                end
+            end
+            for a in 1:nc
+                step[a] != zero(T) && continue
+                cur = a
+                while step[cur] == zero(T)
+                    cur = comp_vis[cur]
+                end
+                mark = step[cur]
+                cur = a
+                while step[cur] == zero(T)
+                    step[cur] = mark
+                    cur = comp_vis[cur]
+                end
+            end
+
+            e_cut = typemin(Int)
+            for a in 1:nc
+                step[a] > zero(T) || continue
+                i_g = comp_nodes[comp_offset + a]
+                mu_i = mu === nothing ? one(T) : mu[i_g]
+                ci_raw = mu_i * m[i_g] * inv_gm1
+                Tpi = ldexp(T_prev[i_g], -k_T)
+                Tm_a = max(T_cur[a], Tpi)
+                e_st = exponent(ci_raw) + exponent(Tm_a) + k_T
+                if e_st > e_cut
+                    e_cut = e_st
+                end
+                tba = T_bar[a]
+                for b in 1:nc
+                    step[b] > zero(T) && continue
+                    j_g = comp_nodes[comp_offset + b]
+                    v = -L[i_g, j_g]
+                    v > zero(T) || continue
+                    e_fl = k_dt + k_kap + exponent(v) + exponent(max(tba, T_bar[b])) + k_T
+                    if e_fl > e_cut
+                        e_cut = e_fl
+                    end
+                end
+            end
+            e_cut == typemin(Int) && continue
+
+            cut_res = zero(S)
+            cut_scale = zero(S)
+            for a in 1:nc
+                step[a] > zero(T) || continue
+                i_g = comp_nodes[comp_offset + a]
+                mu_i = mu === nothing ? one(T) : mu[i_g]
+                ci_raw = mu_i * m[i_g] * inv_gm1
+                e_ca = exponent(ci_raw)
+                m_ca = convert(S, ldexp(ci_raw, -e_ca))
+                Tpi = ldexp(T_prev[i_g], -k_T)
+                dT_a = T_cur[a] - Tpi
+                if !iszero(dT_a)
+                    e_dT = exponent(dT_a)
                     cut_res += ldexp(
-                        (m_dt_s * m_kap_s) * (m_v * convert(S, ldexp(dt_tb, -e_dt_tb))),
-                        k_dt + k_kap + e_v + k_T + e_dt_tb - e_cut)
+                        m_ca * convert(S, ldexp(dT_a, -e_dT)), e_ca + k_T + e_dT - e_cut)
                 end
-                Tbm = max(tba, T_bar[b])
-                e_Tbm = exponent(Tbm)
+                Tm_a = max(T_cur[a], Tpi)
+                e_Tm = exponent(Tm_a)
                 cut_scale += ldexp(
-                    (m_dt_s * m_kap_s) * (m_v * convert(S, ldexp(Tbm, -e_Tbm))),
-                    k_dt + k_kap + e_v + k_T + e_Tbm - e_cut)
+                    m_ca * convert(S, ldexp(Tm_a, -e_Tm)), e_ca + k_T + e_Tm - e_cut)
+                tba = T_bar[a]
+                for b in 1:nc
+                    step[b] > zero(T) && continue
+                    j_g = comp_nodes[comp_offset + b]
+                    v = -L[i_g, j_g]
+                    v > zero(T) || continue
+                    e_v = exponent(v)
+                    m_v = convert(S, ldexp(v, -e_v))
+                    dt_tb = tba - T_bar[b]
+                    if !iszero(dt_tb)
+                        e_dt_tb = exponent(dt_tb)
+                        cut_res += ldexp(
+                            (m_dt_s * m_kap_s) * (m_v * convert(S, ldexp(dt_tb, -e_dt_tb))),
+                            k_dt + k_kap + e_v + k_T + e_dt_tb - e_cut)
+                    end
+                    Tbm = max(tba, T_bar[b])
+                    e_Tbm = exponent(Tbm)
+                    cut_scale += ldexp(
+                        (m_dt_s * m_kap_s) * (m_v * convert(S, ldexp(Tbm, -e_Tbm))),
+                        k_dt + k_kap + e_v + k_T + e_Tbm - e_cut)
+                end
             end
-        end
-        if !(isfinite(cut_res) && isfinite(cut_scale) && cut_scale > zero(S) &&
-             abs(cut_res) <= cut_tol * cut_scale)
-            return false
+            if !(isfinite(cut_res) && isfinite(cut_scale) && cut_scale > zero(S) &&
+                 abs(cut_res) <= cut_tol * cut_scale)
+                return false
+            end
         end
     end
     return true
@@ -883,7 +921,7 @@ function logmean_heat_step!(
             k_L_row[a] = k_La
             m_dtkL_a = m_dt * m_kap * ldexp(L_row_max, -k_La)
             e_dtkL_a = k_dt + k_kap + k_La + exponent(m_dtkL_a)
-            if e_dtkL_a > e_ca + 4
+            if e_dtkL_a > e_ca
                 has_stiff_row = true
             end
             k_sa = max(e_ca, e_dtkL_a)
@@ -926,6 +964,7 @@ function logmean_heat_step!(
         u_tol = max(convert(S, abstol_T), convert(S, reltol_T),
             convert(S, 4) * convert(S, eps(T)))
         cut_tol = max(convert(S, abstol_T), convert(S, reltol_T),
+            T === Float16 ? convert(S, 4) * convert(S, eps(T)) :
             convert(S, 64) * convert(S, eps(T)) * sqrt(convert(S, nc)))
 
         comp_converged = rn <= tol && _logmean_balance_ok(

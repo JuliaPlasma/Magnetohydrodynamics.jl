@@ -2976,12 +2976,84 @@ end
         @test !r_hi.converged
         @test T_hi_out == T_hi_sent
 
+        # Asymmetric heat-capacity 2-cluster (m and mu), 3-cluster [m_hi, 1, m_hi],
+        # and 3-tier hierarchical weak-bridge balance checks
+        m_hi = T === Float64 ? convert(T, 1e15) : convert(T, 1.0f7)
+        m_asym = T[one(T), one(T), m_hi, m_hi]
+        T_asym = zeros(T, 4)
+        r_asym = logmean_heat_step!(
+            T_asym, Tp_br, m_asym, L_br, one(T);
+            gamma = convert(T, 2), kappa = one(T), workspace = ws_lm4)
+        @test r_asym.converged && r_asym.iterations >= 2
+        @test T_asym[1] > convert(T, 1.35) && T_asym[2] > convert(T, 1.35)
+        @test isapprox(sum(m_asym .* T_asym), sum(m_asym .* Tp_br);
+            rtol = T === Float64 ? 1e-12 : 1.0f-5)
+
+        m_asym_rev = T[m_hi, m_hi, one(T), one(T)]
+        Tp_asym_rev = T[2, 2, 1, 1]
+        T_asym_rev = zeros(T, 4)
+        r_asym_rev = logmean_heat_step!(
+            T_asym_rev, Tp_asym_rev, m_asym_rev, L_br, one(T);
+            gamma = convert(T, 2), kappa = one(T), workspace = ws_lm4)
+        @test r_asym_rev.converged && r_asym_rev.iterations >= 2
+        @test T_asym_rev[3] > convert(T, 1.35) && T_asym_rev[4] > convert(T, 1.35)
+
+        T_asym_mu = zeros(T, 4)
+        r_asym_mu = logmean_heat_step!(
+            T_asym_mu, Tp_br, m_br, L_br, one(T);
+            mu = m_asym, gamma = convert(T, 2), kappa = one(T), workspace = ws_lm4)
+        @test r_asym_mu.converged && r_asym_mu.iterations >= 2
+        @test T_asym_mu[1] > convert(T, 1.35) && T_asym_mu[2] > convert(T, 1.35)
+
+        L6 = zeros(T, 6, 6)
+        for (i, j, w) in (
+            (1, 2, w_br), (2, 3, one(T)), (3, 4, w_br), (4, 5, one(T)), (5, 6, w_br))
+            L6[i, j] -= w
+            L6[j, i] -= w
+            L6[i, i] += w
+            L6[j, j] += w
+        end
+        Tp6 = T[1, 1, 1, 1, 2, 2]
+        m6 = T[m_hi, m_hi, one(T), one(T), m_hi, m_hi]
+        T6_out = zeros(T, 6)
+        ws_lm6 = LogMeanHeatWorkspace{T}(6)
+        r6 = logmean_heat_step!(
+            T6_out, Tp6, m6, L6, one(T);
+            gamma = convert(T, 2), kappa = one(T), workspace = ws_lm6)
+        @test r6.converged && r6.iterations >= 2
+        @test T6_out[3] > convert(T, 1.3) && T6_out[4] > convert(T, 1.3)
+        @test isapprox(sum(m6 .* T6_out), sum(m6 .* Tp6);
+            rtol = T === Float64 ? 1e-12 : 1.0f-5)
+
+        w_mid = T === Float64 ? ldexp(one(T), 23) : ldexp(one(T), 9)
+        L8 = zeros(T, 8, 8)
+        for (i, j, w) in (
+            (1, 2, w_br), (2, 3, one(T)), (3, 4, w_br), (4, 5, w_mid),
+            (5, 6, w_br), (6, 7, one(T)), (7, 8, w_br))
+            L8[i, j] -= w
+            L8[j, i] -= w
+            L8[i, i] += w
+            L8[j, j] += w
+        end
+        Tp8 = T[1, 1, 1, 1, 1, 1, 2, 2]
+        m8 = T[m_hi, m_hi, one(T), one(T), one(T), one(T), m_hi, m_hi]
+        T8_out = zeros(T, 8)
+        ws_lm8 = LogMeanHeatWorkspace{T}(8)
+        r8 = logmean_heat_step!(
+            T8_out, Tp8, m8, L8, one(T);
+            gamma = convert(T, 2), kappa = one(T), workspace = ws_lm8)
+        @test r8.converged && r8.iterations >= 2
+        @test T8_out[3] > convert(T, 1.15) && T8_out[6] > convert(T, 1.15)
+
         # Warm 0-byte allocation checks on disconnected multi-component and weak-cut stiff solves
         if Base.JLOptions().check_bounds != 1
             f_lm_d = (tn, tp, mv, Lm, d, w) -> logmean_heat_step!(
                 tn, tp, mv, Lm, d; gamma = convert(T, 2), kappa = one(T), workspace = w)
             @test _mt4_alloc6(f_lm_d, T_lm_d, Tp_disc, mp_disc, L_disc, one(T), ws_lm4) == 0
             @test _mt4_alloc6(f_lm_d, T_br_out, Tp_br, m_br, L_br, one(T), ws_lm4) == 0
+            @test _mt4_alloc6(f_lm_d, T_asym, Tp_br, m_asym, L_br, one(T), ws_lm4) == 0
+            @test _mt4_alloc6(f_lm_d, T6_out, Tp6, m6, L6, one(T), ws_lm6) == 0
+            @test _mt4_alloc6(f_lm_d, T8_out, Tp8, m8, L8, one(T), ws_lm8) == 0
             mu_br = ones(T, 4)
             f_lm_mu = (tn, tp, mv, Lm, mu_, w) -> logmean_heat_step!(
                 tn, tp, mv, Lm, one(T);
@@ -2993,6 +3065,58 @@ end
             @test _mt4_alloc6(f_dm_d, m_dm_d, T_dm_d, mp_disc, Tp_disc, L_disc, ws_dm4) == 0
         end
     end
+
+    # Stiff-row threshold boundary (e_dtkL_a == e_ca + 4 and e_ca + 3) and Float16 cut_tol
+    w32_b = ldexp(1.0f0, 18)
+    L32_b = Float32[w32_b -w32_b 0 0; -w32_b (w32_b + 1.0f0) -1.0f0 0;
+                    0 -1.0f0 (w32_b + 1.0f0) -w32_b; 0 0 -w32_b w32_b]
+    T32_1e4 = zeros(Float32, 4)
+    r32_1e4 = logmean_heat_step!(
+        T32_1e4, Float32[1, 1, 2, 2], ones(Float32, 4), L32_b, 1.0f-4; gamma = 2.0f0)
+    @test r32_1e4.converged && r32_1e4.iterations >= 1
+    @test T32_1e4[1] > 1.0f0 + 4.0f-5
+
+    T32_5e5 = zeros(Float32, 4)
+    r32_5e5 = logmean_heat_step!(
+        T32_5e5, Float32[1, 1, 2, 2], ones(Float32, 4), L32_b, 5.0f-5; gamma = 2.0f0)
+    @test r32_5e5.converged && r32_5e5.iterations >= 1
+    @test T32_5e5[1] > 1.0f0 + 2.0f-5
+
+    w16_16 = Float16(16)
+    L16_16 = Float16[w16_16 -w16_16 0 0; -w16_16 (w16_16 + Float16(1)) -1 0;
+                     0 -1 (w16_16 + Float16(1)) -w16_16; 0 0 -w16_16 w16_16]
+    T16_16 = zeros(Float16, 4)
+    r16_16 = logmean_heat_step!(
+        T16_16, Float16[1, 1, 2, 2], ones(Float16, 4), L16_16, Float16(1);
+        gamma = Float16(2))
+    @test r16_16.converged && r16_16.iterations >= 2
+    @test T16_16[1] > Float16(1.25)
+
+    w16_32 = Float16(32)
+    L16_32 = Float16[w16_32 -w16_32 0 0; -w16_32 (w16_32 + Float16(1)) -1 0;
+                     0 -1 (w16_32 + Float16(1)) -w16_32; 0 0 -w16_32 w16_32]
+    T16_32 = zeros(Float16, 4)
+    r16_32 = logmean_heat_step!(
+        T16_32, Float16[1, 1, 1.5, 1.5], ones(Float16, 4), L16_32, Float16(1);
+        gamma = Float16(2))
+    @test r16_32.converged && r16_32.iterations >= 2
+    @test T16_32[1] > Float16(1.12) && T16_32[4] < Float16(1.38)
+
+    L16_8 = zeros(Float16, 8, 8)
+    for (i, j, w) in (
+        (1, 2, w16_32), (2, 3, w16_32), (3, 4, w16_32), (4, 5, Float16(1)),
+        (5, 6, w16_32), (6, 7, w16_32), (7, 8, w16_32))
+        L16_8[i, j] -= w
+        L16_8[j, i] -= w
+        L16_8[i, i] += w
+        L16_8[j, j] += w
+    end
+    T16_8 = zeros(Float16, 8)
+    r16_8 = logmean_heat_step!(
+        T16_8, Float16[1, 1, 1, 1, 2, 2, 2, 2], ones(Float16, 8), L16_8, Float16(1);
+        gamma = Float16(2))
+    @test r16_8.converged && r16_8.iterations >= 2
+    @test T16_8[1] > Float16(1.12) && T16_8[8] < Float16(1.88)
 
     # 7. 16x16 Float16 identity matrix and Float16 asymmetric zero-row rejected;
     #    conservative 16x16 and 2x2 Float16 Laplacians transfer heat and conserve weighted energy
