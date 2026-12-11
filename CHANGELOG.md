@@ -11,6 +11,17 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **Model compile-time optimisation and CI group split.** Factored mesh- and dissipation-independent
+  hot-path operators (`_ScalarOps`, `_BracketOps`, `_DirichletPoisson2D`, and per-model geometry
+  bundles) out of `ReducedMHD`, `ToroidalMHDPotential`, `ToroidalMHDClebsch`,
+  `MetriplecticMHDPotential`, `MetriplecticMHDVelocity`, `MetriplecticMHDClebsch`,
+  `MetriplecticMHDAugmentedClebsch`, and their preconditioners while keeping all struct fields
+  concrete, all warm hot paths at 0 B (`--check-bounds=auto`), and all `JET.report_opt` checks
+  clean. Deduplicated identical `JET.report_opt` signatures, reduced `@test`-helper specialization
+  overhead, moved `test/integrators/metriplectic_splitting.jl` into `integrators`, and split the
+  remaining metriplectic test suite across `metriplectic` and `metriplectic2` (with
+  `once = ["quality", "metriplectic", "metriplectic2"]` in `test/ci-groups.toml`).
+
 - **Renamed axisymmetric toroidal MHD API, files, scripts, and documentation (`ToroidalMHD*`).**
   Renamed the axisymmetric toroidal MHD public types and constructors without deprecation
   aliases: `SNOMHDPotential` -> `ToroidalMHDPotential`, `SNOMHDClebsch` -> `ToroidalMHDClebsch`,

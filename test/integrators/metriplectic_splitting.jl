@@ -18,22 +18,22 @@ Base.setindex!(v::_MT4OffsetVec, x, i::Int) = (v.data[i + 1] = x)
 
 struct _MT4DualTag end
 
-function _mt4_alloc1(f::F, a::A) where {F, A}
+@noinline function _mt4_alloc1(f::F, a::A) where {F, A}
     f(a)
     return @allocated f(a)
 end
 
-function _mt4_alloc2(f::F, a::A, b::B) where {F, A, B}
+@noinline function _mt4_alloc2(f::F, a::A, b::B) where {F, A, B}
     f(a, b)
     return @allocated f(a, b)
 end
 
-function _mt4_alloc4(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D}
+@noinline function _mt4_alloc4(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D}
     f(a, b, c, d)
     return @allocated f(a, b, c, d)
 end
 
-function _mt4_alloc6(
+@noinline function _mt4_alloc6(
         f::F, a::A, b::B, c::C, d::D, e::E, g::G) where {F, A, B, C, D, E, G}
     f(a, b, c, d, e, g)
     return @allocated f(a, b, c, d, e, g)
@@ -3919,8 +3919,14 @@ end
         r32_18 = dual_mass_heat_step!(
             mo32_18, To32_18, ones(Float32, 4), Float32[1, 1, 2, 2], L32_18, 1.0f0;
             D = 0.0f0, kappa = 1.0f0, gamma = 2.0f0)
-        @test (!r32_18.converged && r32_18.status == GeometricSolvers.LINESEARCH_FAILED) ||
-              (r32_18.iterations >= 1 && To32_18[1] < 1.4f0 && To32_18[4] > 1.6f0)
+        if r32_18.converged
+            @test r32_18.status == GeometricSolvers.SUCCESS
+            @test r32_18.iterations >= 1 && To32_18[1] < 1.4f0 && To32_18[4] > 1.6f0
+        else
+            @test r32_18.status == GeometricSolvers.LINESEARCH_FAILED
+            @test mo32_18 == fill(-5.0f0, 4)
+            @test To32_18 == fill(-7.0f0, 4)
+        end
 
         # Iter-0 BE weak-cut D = 0 with rejected y_trial restores ws.Tb across Float16, Float32, Float64
         for (T, ws_val, ww_val, Tp_val) in (
