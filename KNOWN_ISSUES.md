@@ -636,3 +636,76 @@
   `Leray elliptic operator is not symmetric positive definite` because `D^2` overflows.
 - **kind:** found late
 - **found:** 2026-12-09 (`leray_project!` idempotency and extreme density-contrast clause)
+
+### K59 · Literal negative integer powers on `_ScalarDual`/`_ScalarDual2` lower via `Base.literal_pow` to `inv(a)^k`, overflowing intermediate `inv(a).d12`
+
+- **location:** `src/models/metriplectic_relaxation.jl` `function Base.:^(a::_ScalarDual2{R}, n::Integer)`
+- **evidence:** Evaluating `SD2{Float32}(1.0f10, 1.0f35, 1.0f35, 0.0f0)^(-2)` with a literal
+  exponent lowers to `Base.literal_pow(^, a, Val(-2)) = inv(a)^2`, overflowing `inv(a).d12` to
+  `Inf32` (matching `ForwardDiff.Dual`), whereas binding a runtime integer exponent (`n = -2; a^n`)
+  dispatches to `Base.:^(a, n::Integer)` and returns the finite scaled value `6.0f30` (and `1.2f21`
+  for `n = -3`). Custom-potential authors should bind an integer exponent variable (`n = -2; a^n`)
+  instead of writing literal negative powers such as `a^(-2)` to avoid mixed-tangent overflow
+  during `jvp!` and `dg_jvp!`; overloading non-public `Base.literal_pow` is disallowed by
+  `ExplicitImports.check_all_qualified_accesses_are_public`.
+- **kind:** defect
+- **found:** 2026-12-08 (`ConvexDissipationPotential` custom-AD clause)
+
+### K60 · `_ScalarDual2` division `/` tests do not isolate direct scaled quotient from `a * inv(b)`
+
+- **location:** `src/models/metriplectic_relaxation.jl` `function Base.:/(a::_ScalarDual2{R}, b::_ScalarDual2{R})`
+- **evidence:** Replacing the scaled quotient path in `Base.:/(a::_ScalarDual2{R}, b::_ScalarDual2{R})`
+  with `return a * inv(b)` leaves all tests in `test/models/metriplectic_relaxation.jl` passing,
+  because the test suite does not exercise an extreme-scale quotient `a / b` where `inv(b)`
+  overflows or underflows intermediate derivatives while the direct scaled 5-term quotient remains
+  finite.
+- **kind:** missing test
+- **found:** 2026-12-09 (`ConvexDissipationPotential` custom-AD clause)
+
+### K61 · `_ScalarDual2` constant-exponent power `^` tests do not catch dropping the `iszero(m_a1a2)` guard
+
+- **location:** `src/models/metriplectic_relaxation.jl` `function Base.:^(a::_ScalarDual2{R}, b::_ScalarDual2{R})`
+- **evidence:** Replacing `if iszero(m_a1a2)` with `if false` in the constant-exponent branch of
+  `Base.:^(a::_ScalarDual2{R}, b::_ScalarDual2{R})` leaves all tests in
+  `test/models/metriplectic_relaxation.jl` passing, because no test exercises a constant-exponent
+  `_ScalarDual2` power `a^b` with `iszero(m_a1a2)` where the unguarded `m_p2` / `m_d2f` path
+  differs from the early zero return.
+- **kind:** missing test
+- **found:** 2026-12-09 (`ConvexDissipationPotential` custom-AD clause)
+
+### K62 · `_sol_dual_eval` overflows `ForwardDiff.Dual` partials in `Tv` when forming unscaled `beta * XR` and `beta * XZ` at extreme `Tv` or `kappa`
+
+- **location:** `src/models/metriplectic_relaxation.jl` `beta = (kappa * sqrtT) / (alpha_fs * nv)`
+- **evidence:** In `_sol_dual_eval`, computing `beta = (kappa * sqrtT) / (alpha_fs * nv)`,
+  `bx = beta * XR`, and `bz = beta * XZ` without factoring out large powers overflows
+  `ForwardDiff.Dual` partials to `Inf`/`NaN` when differentiating with respect to `Tv` at extreme
+  `Tv` or `kappa`: evaluating `_sol_flux_jvp` with `ForwardDiff.Dual(Tv, one(T))` returns
+  `dj_Tv = NaN32` at `Float32` `Tv = ldexp(1.0f0, -40)`, `kappa = 1.0f12`, `nv = 1.0f0` and `NaN`
+  at `Float64` `Tv = ldexp(1.0, -450)`, `kappa = 1.0`, `nv = 1.0`.
+- **kind:** found late
+- **found:** 2026-12-10 (`ConvexDissipationPotential` SOL flux-limiter JVP clause)
+
+### K63 · `Base.muladd` on `_ScalarDual` and `_ScalarDual2` computes unscaled derivative combinations that overflow to `Inf` on `floatmax` cancellation inputs
+
+- **location:** `src/models/metriplectic_relaxation.jl` `return _ScalarDual{R}(muladd(a.val, b.val, c.val),`
+- **evidence:** Unlike `Base.fma`, `Base.muladd` on `_ScalarDual` and `_ScalarDual2` evaluates
+  `a.deriv * b.val + a.val * b.deriv + c.deriv` and the corresponding 5-term `d12` expression in
+  plain `R` arithmetic without `(mantissa, exponent)` scaling. Calling
+  `muladd(_ScalarDual{Float64}(floatmax(Float64), 0.0), _ScalarDual{Float64}(0.5625, 1.5), _ScalarDual{Float64}(-0.75 * floatmax(Float64), 0.0))`
+  and the analogous `_ScalarDual2` `floatmax` cancellation input therefore overflows the derivative
+  component to `Inf`.
+- **kind:** found late
+- **found:** 2026-12-10 (`ConvexDissipationPotential` custom-AD clause)
+
+### K64 · Non-`AbstractFloat` fallback of `Base.fma` on `_ScalarDual` and `_ScalarDual2` computes derivative sums without `fma`, losing exact cancellation under `ForwardDiff.Dual`
+
+- **location:** `src/models/metriplectic_relaxation.jl` `fma(a.val, b.val, c.val), a.deriv * b.val + a.val * b.deriv + c.deriv)`
+- **evidence:** When `R` is not an `AbstractFloat` (for example `R === ForwardDiff.Dual` when
+  differentiating `residual!` with `ForwardDiff`), the fallback branch of `Base.fma` on
+  `_ScalarDual{R}` and `_ScalarDual2{R}` evaluates `a.deriv * b.val + a.val * b.deriv + c.deriv`
+  (and the analogous `d1`, `d2`, and `d12` sums) without `fma` or scaled expansion summation.
+  Differentiating a custom `ConvexDissipationPotential` that relies on exact FMA cancellation
+  (such as `(1 + eps(T)) * (1 - eps(T)) - 1 == -eps(T)^2`) through `ForwardDiff.Dual` therefore
+  loses exact `-eps(T)^2` cancellation in the derivative components.
+- **kind:** found late
+- **found:** 2026-12-10 (`ConvexDissipationPotential` custom-AD clause)
