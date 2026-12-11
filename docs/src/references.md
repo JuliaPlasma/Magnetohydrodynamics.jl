@@ -60,13 +60,83 @@ discretizations, integrators, preconditioners, and benchmarks implemented in
   extended magnetohydrodynamics models*. Physics of Plasmas, 22, 072111.
   DOI: [10.1063/1.4926821](https://doi.org/10.1063/1.4926821),
   arXiv: [1504.08293](https://arxiv.org/abs/1504.08293).
+- **R. L. Seliger and G. B. Whitham** (1968). *Variational Principles in Continuum Mechanics*.
+  Proceedings of the Royal Society A, 305(1480), 1–25.
+  DOI: [10.1098/rspa.1968.0103](https://doi.org/10.1098/rspa.1968.0103).
 - **J. E. Marsden and A. Weinstein** (1983). *Coadjoint orbits, vortices, and Clebsch
   variables for incompressible fluids*. Physica D: Nonlinear Phenomena, 7(1–3), 305–323.
   DOI: [10.1016/0167-2789(83)90134-3](https://doi.org/10.1016/0167-2789(83)90134-3).
+- **J. E. Marsden, T. Ratiu, and A. Weinstein** (1984). *Semidirect products and reduction in
+  mechanics*. Transactions of the American Mathematical Society, 281(1), 147–177.
+  DOI: [10.1090/S0002-9947-1984-0719663-1](https://doi.org/10.1090/S0002-9947-1984-0719663-1).
 - **D. D. Holm, J. E. Marsden, and T. S. Ratiu** (1998). *The Euler–Poincaré Equations and
   Semidirect Products with Applications to Continuum Theories*. Advances in Mathematics,
   137(1), 1–81.
   DOI: [10.1006/aima.1998.1721](https://doi.org/10.1006/aima.1998.1721).
+
+## Metriplectic, GENERIC, and Nonequilibrium Thermodynamics
+
+- **A. N. Kaufman** (1984). *Dissipative Hamiltonian systems: A unifying principle*.
+  Physics Letters A, 100(8), 419–422.
+  DOI: [10.1016/0375-9601(84)90634-0](https://doi.org/10.1016/0375-9601(84)90634-0).
+- **P. J. Morrison** (1984). *Bracket formulation for irreversible classical fields*.
+  Physics Letters A, 100(8), 423–427.
+  DOI: [10.1016/0375-9601(84)90635-2](https://doi.org/10.1016/0375-9601(84)90635-2).
+- **M. Grmela** (1984). *Bracket formulation of dissipative fluid mechanics equations*.
+  Physics Letters A, 102(8), 355–358.
+  DOI: [10.1016/0375-9601(84)90297-4](https://doi.org/10.1016/0375-9601(84)90297-4).
+- **P. J. Morrison** (1986). *A paradigm for joined Hamiltonian and dissipative systems*.
+  Physica D: Nonlinear Phenomena, 18(1–3), 410–419.
+  DOI: [10.1016/0167-2789(86)90209-5](https://doi.org/10.1016/0167-2789(86)90209-5).
+- **M. Grmela and H. C. Öttinger** (1997). *Dynamics and thermodynamics of complex fluids.
+  I. Development of a general formalism*. Physical Review E, 56(6), 6620–6632.
+  DOI: [10.1103/PhysRevE.56.6620](https://doi.org/10.1103/PhysRevE.56.6620).
+- **H. C. Öttinger and M. Grmela** (1997). *Dynamics and thermodynamics of complex fluids.
+  II. Illustrations of a general formalism*. Physical Review E, 56(6), 6633–6655.
+  DOI: [10.1103/PhysRevE.56.6633](https://doi.org/10.1103/PhysRevE.56.6633).
+- **M. Materassi and E. Tassi** (2012). *Metriplectic framework for dissipative
+  magneto-hydrodynamics*. Physica D: Nonlinear Phenomena, 241(6), 729–734.
+  DOI: [10.1016/j.physd.2011.12.013](https://doi.org/10.1016/j.physd.2011.12.013).
+- **M. Pavelka, V. Klika, and M. Grmela** (2014). *Time reversal in nonequilibrium
+  thermodynamics*. Physical Review E, 90(6), 062131.
+  DOI: [10.1103/PhysRevE.90.062131](https://doi.org/10.1103/PhysRevE.90.062131).
+- **F. Gay-Balmaz and H. Yoshimura** (2017). *A Lagrangian variational formulation for
+  nonequilibrium thermodynamics. Part I: Discrete systems*. Journal of Geometry and Physics,
+  111, 169–193.
+  DOI: [10.1016/j.geomphys.2016.08.018](https://doi.org/10.1016/j.geomphys.2016.08.018).
+- **F. Gay-Balmaz and H. Yoshimura** (2017). *A Lagrangian variational formulation for
+  nonequilibrium thermodynamics. Part II: Continuum systems*. Journal of Geometry and Physics,
+  111, 194–212.
+  DOI: [10.1016/j.geomphys.2016.08.019](https://doi.org/10.1016/j.geomphys.2016.08.019).
+- **M. Pavelka, V. Klika, and M. Grmela** (2018). *Multiscale Thermo-Dynamics: Introduction
+  to GENERIC*. De Gruyter, Berlin.
+  DOI: [10.1515/9783110350951](https://doi.org/10.1515/9783110350951).
+- **C. Bressan, M. Kraus, P. J. Morrison, and O. Maj** (2018). *Relaxation to
+  magnetohydrodynamics equilibria via collision brackets*. Journal of Physics: Conference
+  Series, 1125(1), 012002.
+  DOI: [10.1088/1742-6596/1125/1/012002](https://doi.org/10.1088/1742-6596/1125/1/012002),
+  arXiv: [1809.03949](https://arxiv.org/abs/1809.03949).
+- **B. Coquinot and P. J. Morrison** (2020). *A general metriplectic framework with
+  application to dissipative extended magnetohydrodynamics*. Journal of Plasma Physics,
+  86(3), 835860302.
+  DOI: [10.1017/S0022377820000392](https://doi.org/10.1017/S0022377820000392),
+  arXiv: [1906.08313](https://arxiv.org/abs/1906.08313).
+- **C. Eldred and F. Gay-Balmaz** (2020). *Single and double generator bracket formulations
+  of multicomponent fluids with irreversible processes*. Journal of Physics A: Mathematical
+  and Theoretical, 53(39), 395701.
+  DOI: [10.1088/1751-8121/ab91d3](https://doi.org/10.1088/1751-8121/ab91d3).
+- **P. J. Morrison and M. H. Updike** (2024). *Inclusive curvaturelike framework for
+  describing dissipation: Metriplectic 4-bracket dynamics*. Physical Review E, 109(4), 045202.
+  DOI: [10.1103/PhysRevE.109.045202](https://doi.org/10.1103/PhysRevE.109.045202),
+  arXiv: [2306.06787](https://arxiv.org/abs/2306.06787).
+- **A. Zaidni and P. J. Morrison** (2025). *Metriplectic four-bracket algorithm for
+  constructing thermodynamically consistent dynamical systems*. Physical Review E,
+  112(2), 025101.
+  DOI: [10.1103/r2lb-xkq6](https://doi.org/10.1103/r2lb-xkq6),
+  arXiv: [2501.00159](https://arxiv.org/abs/2501.00159).
+- **C. Bressan, M. Kraus, O. Maj, and P. J. Morrison** (2026). *Metriplectic relaxation to
+  equilibria*. Communications in Nonlinear Science and Numerical Simulation, 161, 110076.
+  DOI: [10.1016/j.cnsns.2026.110076](https://doi.org/10.1016/j.cnsns.2026.110076).
 
 ## Structure-Preserving Spatial Discretization and Dissipation
 
@@ -80,6 +150,10 @@ discretizations, integrators, preconditioners, and benchmarks implemented in
 - **A. Buffa, J. Rivas, G. Sangalli, and R. Vázquez** (2011). *Isogeometric Discrete
   Differential Forms in Three Dimensions*. SIAM Journal on Numerical Analysis, 49(2), 818–844.
   DOI: [10.1137/100786708](https://doi.org/10.1137/100786708).
+- **G. K. Vallis, G. F. Carnevale, and W. R. Young** (1989). *Extremal energy properties and
+  construction of stable solutions of the Euler equations*. Journal of Fluid Mechanics,
+  207, 133–152.
+  DOI: [10.1017/S0022112089002533](https://doi.org/10.1017/S0022112089002533).
 - **A. M. Bloch, P. S. Krishnaprasad, J. E. Marsden, and T. S. Ratiu** (1996). *The
   Euler–Poincaré Equations and Double Bracket Dissipation*.
   Communications in Mathematical Physics, 175(1), 1–42.
@@ -95,6 +169,9 @@ discretizations, integrators, preconditioners, and benchmarks implemented in
   Structure-Preserving Algorithms for Ordinary Differential Equations* (2nd ed.).
   Springer Berlin Heidelberg. ISBN 978-3-540-30663-4.
   DOI: [10.1007/3-540-30666-8](https://doi.org/10.1007/3-540-30666-8).
+- **T. Itoh and K. Abe** (1988). *Hamiltonian-conserving discrete canonical equations based
+  on variational difference quotients*. Journal of Computational Physics, 76(1), 85–102.
+  DOI: [10.1016/0021-9991(88)90132-5](https://doi.org/10.1016/0021-9991(88)90132-5).
 - **O. Gonzalez** (1996). *Time Integration and Discrete Hamiltonian Systems*.
   Journal of Nonlinear Science, 6(5), 449–467.
   DOI: [10.1007/BF02440162](https://doi.org/10.1007/BF02440162).
@@ -102,6 +179,10 @@ discretizations, integrators, preconditioners, and benchmarks implemented in
   using discrete gradients*. Philosophical Transactions of the Royal Society of London.
   Series A: Mathematical, Physical and Engineering Sciences, 357(1754), 1021–1045.
   DOI: [10.1098/rsta.1999.0363](https://doi.org/10.1098/rsta.1999.0363).
+- **M. Kraus and E. Hirvijoki** (2017). *Metriplectic integrators for the Landau collision
+  operator*. Physics of Plasmas, 24(10), 102311.
+  DOI: [10.1063/1.4998610](https://doi.org/10.1063/1.4998610),
+  arXiv: [1707.01801](https://arxiv.org/abs/1707.01801).
 - **L. Chacón, D. A. Knoll, and J. M. Finn** (2002). *An implicit, nonlinear reduced
   resistive MHD solver*. Journal of Computational Physics, 178(1), 15–36.
   DOI: [10.1006/jcph.2002.7015](https://doi.org/10.1006/jcph.2002.7015).
@@ -145,5 +226,9 @@ discretizations, integrators, preconditioners, and benchmarks implemented in
   [`ToroidalMHDDissipation`](@ref), and [`ToroidalMHDPreconditioner`](@ref).
 - **M. Kraus**. *Metriplectic Formulations of Toroidal Reduced Magnetohydrodynamics: Velocity,
   Potential, and Clebsch Representations* (unpublished working note). Develops the
-  thermodynamic diagnosis and metriplectic analysis of the axisymmetric toroidal reduced MHD
-  blob model across constrained velocity, potential/vorticity, and Clebsch representations.
+  thermodynamic diagnosis, six metriplectic dissipation classes, discrete-gradient splitting,
+  Rayleigh–Ritz CG projection, positivity-preserving solvers, and Onsager–Casimir parity
+  analysis discretized in [`MetriplecticMHDVelocity`](@ref),
+  [`MetriplecticMHDPotential`](@ref), [`MetriplecticMHDClebsch`](@ref),
+  [`MetriplecticMHDAugmentedClebsch`](@ref), [`MetriplecticStrangSplitting`](@ref), and
+  [`MetriplecticMHDPreconditioner`](@ref).

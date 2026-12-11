@@ -4,6 +4,10 @@ CurrentModule = Magnetohydrodynamics
 
 # [Models and Dissipation API](@id library-models)
 
+For derivations and usage workflows covering the metriplectic reduced MHD models and six
+dissipation classes, see [Metriplectic Reduced MHD Theory](@ref theory-metriplectic-mhd)
+and the [Metriplectic Reduced MHD Manual](@ref metriplectic-mhd-manual).
+
 ## Abstract Interfaces and Dissipation Operators
 
 ```@docs

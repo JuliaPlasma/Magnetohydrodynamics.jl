@@ -2,7 +2,8 @@
 #   - reduced_mhd     (ReducedMHD: 3 hydrodynamic vorticity + 5 magnetic RMHD benchmarks)
 #   - ideal_mhd       (IdealMHD: 6 primitive-variable 2D ideal MHD benchmarks)
 #   - inertial_mhd    (InertialMHD: 2 primitive-variable 2D inertial MHD benchmarks)
-#   - toroidal_mhd    (ToroidalMHDPotential / ToroidalMHDClebsch: 4 axisymmetric toroidal blob benchmarks)
+#   - toroidal_mhd     (ToroidalMHDPotential / ToroidalMHDClebsch: 4 axisymmetric toroidal blob benchmarks)
+#   - metriplectic_mhd (MetriplecticMHDPotential / MetriplecticMHDAugmentedClebsch: 6 metriplectic blob benchmarks)
 #
 # Writes per-model simulation archives to <runs-dir>/<model>/ and diagnostic PNGs,
 # MP4 animations, and summary reports to <results-dir>/<model>/, plus a master table
@@ -15,8 +16,11 @@ Base.include(@__MODULE__, joinpath(@__DIR__, "reduced_mhd_examples.jl"))
 Base.include(@__MODULE__, joinpath(@__DIR__, "ideal_mhd_examples.jl"))
 Base.include(@__MODULE__, joinpath(@__DIR__, "inertial_mhd_examples.jl"))
 Base.include(@__MODULE__, joinpath(@__DIR__, "toroidal_mhd_examples.jl"))
+Base.include(@__MODULE__, joinpath(@__DIR__, "metriplectic_mhd_examples.jl"))
 
-const ALL_MODEL_GROUPS = ("reduced_mhd", "ideal_mhd", "inertial_mhd", "toroidal_mhd")
+const ALL_MODEL_GROUPS = (
+    "reduced_mhd", "ideal_mhd", "inertial_mhd", "toroidal_mhd", "metriplectic_mhd"
+)
 
 function parse_all_examples_args(args::AbstractVector{<:AbstractString})
     runs_dir = joinpath(pwd(), "runs")
@@ -124,6 +128,8 @@ function run_all_examples(opts)
             run_inertial_mhd_examples(parse_inertial_mhd_args(m_args))
         elseif model_group == "toroidal_mhd"
             run_toroidal_mhd_examples(parse_toroidal_mhd_args(m_args))
+        elseif model_group == "metriplectic_mhd"
+            run_metriplectic_mhd_examples(parse_metriplectic_mhd_args(m_args))
         end
 
         for r in out.results

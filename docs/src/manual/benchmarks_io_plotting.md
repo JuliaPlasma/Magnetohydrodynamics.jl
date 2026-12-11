@@ -140,12 +140,18 @@ with their own `scripts/Project.toml`.
   [`DiscreteGradient`](@ref), [`ToroidalMHDClebsch`](@ref) momentum-map equivalence, and
   dissipative multi-blob evolution with [`ToroidalMHDPreconditioner`](@ref) and positivity
   diagnostics.
+- `scripts/verify_metriplectic_mhd.jl`: verifies exact First Law, mass conservation, and
+  Second Law across Formulations I–III and all six metriplectic dissipation classes, spatial
+  ``L^2`` convergence across ``p \in 1:4``, 2nd-order temporal accuracy, ``2 \times 2``
+  Rayleigh–Ritz CG restoration vs raw CG failure, logarithmic-mean heat positivity vs
+  Crank–Nicolson negativity, dual entropy-variable mass–heat diffusion, Onsager–Casimir
+  ``\mathcal{T}``-parity, and augmented Clebsch label re-initialization.
 
 ### Model Example Drivers
 
-Five model-organized example drivers (sharing CLI parsing, precomputed B-spline samplers,
+Six model-organized example drivers (sharing CLI parsing, precomputed B-spline samplers,
 HDF5/CSV archiving, and `CairoMakie` plotting/animation helpers in `scripts/examples_common.jl`)
-collect all 20 benchmark runs by model family:
+collect all 26 benchmark runs by model family:
 
 - `scripts/reduced_mhd_examples.jl`: runs all eight [`ReducedMHD`](@ref) examples
   (`lamb_dipole`, `gaussian_vortex`, `vortex_sheet`, `orszag_tang`, `current_sheet`,
@@ -160,9 +166,15 @@ collect all 20 benchmark runs by model family:
   examples using [`ToroidalMHDPotential`](@ref), [`ToroidalMHDClebsch`](@ref), [`ToroidalMHDDissipation`](@ref),
   and [`DiscreteGradient`](@ref) (`ideal_single_blob`, `clebsch_vs_potential`,
   `dissipative_single_blob`, `dissipative_multi_blob`) and writes `toroidal_mhd_summary.md`.
+- `scripts/metriplectic_mhd_examples.jl`: runs all six metriplectic reduced MHD examples
+  using [`MetriplecticMHDPotential`](@ref), [`MetriplecticMHDAugmentedClebsch`](@ref),
+  [`MetriplecticStrangSplitting`](@ref), and [`DiscreteGradient`](@ref) (`single_blob_ideal`,
+  `single_blob_jorek_vs_toroidal`, `single_blob_newtonian_onsager`, `single_blob_mdb`,
+  `single_blob_augmented_clebsch`, `multi_blob_metriplectic`) and writes
+  `metriplectic_mhd_summary.md`.
 - `scripts/run_all_examples.jl`: master runner dispatching across
-  `("reduced_mhd", "ideal_mhd", "inertial_mhd", "toroidal_mhd")`, writing per-model outputs to
-  `<runs-dir>/<model>/` and `<results-dir>/<model>/` plus a consolidated
+  `("reduced_mhd", "ideal_mhd", "inertial_mhd", "toroidal_mhd", "metriplectic_mhd")`, writing
+  per-model outputs to `<runs-dir>/<model>/` and `<results-dir>/<model>/` plus a consolidated
   `<results-dir>/all_examples_summary.md`.
 
 Every script accepts `--runs-dir` and `--results-dir` (in either `--flag value` or

@@ -135,7 +135,7 @@ with their own `scripts/Project.toml`:
 
 ### Model Example Drivers
 
-Five model-organized example drivers (sharing `scripts/examples_common.jl`) archive CSV/HDF5
+Six model-organized example drivers (sharing `scripts/examples_common.jl`) archive CSV/HDF5
 diagnostics under `--runs-dir` and render snapshot PNGs, invariant plots, MP4 animations, and
 markdown summaries under `--results-dir`:
 
@@ -149,9 +149,15 @@ markdown summaries under `--results-dir`:
 - `scripts/toroidal_mhd_examples.jl`: four axisymmetric toroidal MHD runs using
   `ToroidalMHDPotential`, `ToroidalMHDClebsch`, and `ToroidalMHDDissipation` (`ideal_single_blob`,
   `clebsch_vs_potential`, `dissipative_single_blob`, `dissipative_multi_blob`).
+- `scripts/metriplectic_mhd_examples.jl`: six metriplectic reduced MHD runs using
+  `MetriplecticMHDPotential`, `MetriplecticMHDAugmentedClebsch`, and
+  `MetriplecticStrangSplitting` (`single_blob_ideal`, `single_blob_jorek_vs_toroidal`,
+  `single_blob_newtonian_onsager`, `single_blob_mdb`, `single_blob_augmented_clebsch`,
+  `multi_blob_metriplectic`).
 - `scripts/run_all_examples.jl`: master runner across `reduced_mhd`, `ideal_mhd`,
-  `inertial_mhd`, and `toroidal_mhd` (accepting `--models all|<comma-list>`, `--runs-dir`,
-  `--results-dir`, `--animate`/`--no-animate`, `--high-resolution`, `--fps`, and `--nt`).
+  `inertial_mhd`, `toroidal_mhd`, and `metriplectic_mhd` (accepting
+  `--models all|<comma-list>`, `--runs-dir`, `--results-dir`, `--animate`/`--no-animate`,
+  `--high-resolution`, `--fps`, and `--nt`).
 
 Each script accepts `--runs-dir` and `--results-dir` (either `--flag value` or `--flag=value`)
 so numerical data goes under `--runs-dir` and rendered figures, animations, and markdown

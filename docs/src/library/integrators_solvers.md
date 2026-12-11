@@ -4,6 +4,12 @@ CurrentModule = Magnetohydrodynamics
 
 # [Integrators, Predictors, and Preconditioners API](@id library-integrators-solvers)
 
+For derivations and usage workflows covering [`MetriplecticStrangSplitting`](@ref),
+[`viscous_substep!`](@ref), [`logmean_heat_step!`](@ref), [`dual_mass_heat_step!`](@ref),
+and [`MetriplecticMHDPreconditioner`](@ref), see
+[Metriplectic Reduced MHD Theory](@ref theory-metriplectic-mhd) and the
+[Metriplectic Reduced MHD Manual](@ref metriplectic-mhd-manual).
+
 ## Time Integrators
 
 ```@docs
