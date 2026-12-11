@@ -938,7 +938,7 @@
   (`T_next[1] = Float16(1.32)` and `Float16(1.008)`); on `L32_18` (`w = ldexp(1.0f0, 18)`) and
   `L64_46` (`w = ldexp(1.0, 46)`), matching-exponent steps (`dt = ldexp(one(T), -18)` /
   `ldexp(one(T), -46)`, `Tp = T[1, 1, 1e4, 1e4]`) return `SUCCESS` at `iterations = 0`
-  (`residual_norm = 6.58475f-6` / `2.45302e-14`) with `T_next == T_prev` (whereas `D = zero(T)`
+  (`residual_norm = 6.58475f-6` / `2.45302e-14`) with `T_next ≈ T_prev` (within `4 * eps(T)`) (whereas `D = zero(T)`
   transfers heat to `T_next[1] = 1.00951f0` / `1.0 + 3.55e-11`), and `dt = one(T)` with
   `Tp = T[1, 1, 2, 2]` accepts global equilibrium `T_next = T[1.5, 1.5, 1.5, 1.5]` at
   `iterations = 0` (`residual_norm = 9.53765f-7` / `3.55305e-15`) instead of rejecting the
