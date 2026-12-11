@@ -100,11 +100,11 @@ discretizations, integrators, preconditioners, and benchmarks implemented in
 - **M. Pavelka, V. Klika, and M. Grmela** (2014). *Time reversal in nonequilibrium
   thermodynamics*. Physical Review E, 90(6), 062131.
   DOI: [10.1103/PhysRevE.90.062131](https://doi.org/10.1103/PhysRevE.90.062131).
-- **F. Gay-Balmaz and H. Yoshimura** (2017). *A Lagrangian variational formulation for
+- **F. Gay-Balmaz and H. Yoshimura** (2017a). *A Lagrangian variational formulation for
   nonequilibrium thermodynamics. Part I: Discrete systems*. Journal of Geometry and Physics,
   111, 169–193.
   DOI: [10.1016/j.geomphys.2016.08.018](https://doi.org/10.1016/j.geomphys.2016.08.018).
-- **F. Gay-Balmaz and H. Yoshimura** (2017). *A Lagrangian variational formulation for
+- **F. Gay-Balmaz and H. Yoshimura** (2017b). *A Lagrangian variational formulation for
   nonequilibrium thermodynamics. Part II: Continuum systems*. Journal of Geometry and Physics,
   111, 194–212.
   DOI: [10.1016/j.geomphys.2016.08.019](https://doi.org/10.1016/j.geomphys.2016.08.019).

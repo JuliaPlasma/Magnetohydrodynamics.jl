@@ -53,6 +53,13 @@ vectors from ``(\phi, \psi)`` callables (computing ``\omega = -\Delta\phi``,
 | [`blob_toroidal_mhd`](@ref) | [`ToroidalMHDPotential`](@ref), [`ToroidalMHDClebsch`](@ref) | ``[9.5, 10.5] \times [-0.5, 0.5]`` | Single or custom Gaussian density/temperature blob(s) above `(n_bg, T_bg)` |
 | [`multi_blob_toroidal_mhd`](@ref) | [`ToroidalMHDPotential`](@ref) | ``[9.5, 10.5] \times [-0.5, 0.5]`` | Deterministic JOREK/BOUT++ multi-blob interchange benchmark (`1:10` blobs, positivity-preserving lumped-mass excess projection) |
 
+### Metriplectic Reduced MHD Benchmarks
+
+| Constructor | Target Model | Canonical Domain | Description |
+|:--|:--|:--|:--|
+| [`blob_metriplectic_mhd`](@ref) | [`MetriplecticMHDVelocity`](@ref), [`MetriplecticMHDPotential`](@ref), [`MetriplecticMHDClebsch`](@ref), [`MetriplecticMHDAugmentedClebsch`](@ref) | ``[9.5, 10.5] \times [-0.5, 0.5]`` | Single or custom Gaussian density/temperature blob(s) in metriplectic entropy variables across Formulations I–III |
+| [`multi_blob_metriplectic_mhd`](@ref) | [`MetriplecticMHDPotential`](@ref), [`MetriplecticMHDVelocity`](@ref) | ``[9.5, 10.5] \times [-0.5, 0.5]`` | Deterministic multi-blob metriplectic interchange benchmark with positivity-preserving lumped-mass excess projection |
+
 ## HDF5 Checkpoint and Restart I/O
 
 [`RMHDCheckpoint`](@ref) bundles a [`ReducedMHD`](@ref) model, a non-decreasing time grid,

@@ -1006,7 +1006,7 @@ function run_metriplectic_verification(opts)
     open(report_path, "w") do io
         println(io, "# Metriplectic Reduced MHD Verification Report\n")
         println(io, "## 1. Thermodynamic Laws Across Formulations I–III and Six Dissipation Classes\n")
-        println(io, "| Case | Formulation | max |ΔH|/H₀ | max |ΔM|/M₀ | ΔS_total | min n | min T |")
+        println(io, "| Case | Formulation | max \\|ΔH\\|/H₀ | max \\|ΔM\\|/M₀ | ΔS_total | min n | min T |")
         println(io, "|:--|:--|:--|:--|:--|:--|:--|")
         for r in laws.rows
             @printf(io, "| `%s` | %s | %.2e | %.2e | %+.3e | %.4f | %.4f |\n",
@@ -1043,7 +1043,7 @@ function run_metriplectic_verification(opts)
             rr.rr_dim, rr.rr_dH, rr.rr_dK, rr.rr_dS, string(rr.rr_T_monotone))
 
         println(io, "## 4. Logarithmic-Mean Heat Positivity and Dual Entropy Solver\n")
-        println(io, "| Δt | Newton iters | |ΔU|/U₀ | ΔS | min T^{n+1} | bounds ok |")
+        println(io, "| Δt | Newton iters | \\|ΔU\\|/U₀ | ΔS | min T^{n+1} | bounds ok |")
         println(io, "|:--|:--|:--|:--|:--|:--|")
         for r in pos.lm_rows
             @printf(io, "| %.2e | %d | %.2e | %+.3e | %.4f | %s |\n",
