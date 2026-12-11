@@ -306,7 +306,7 @@ axisymmetric toroidal blob model to [`ToroidalMHDPotential`](@ref):
 Inside [`ToroidalMHDPreconditioner`](@ref) (and the matrix-free PCG elliptic projection in
 [`project_constraints!`](@ref)), the variable-coefficient elliptic operator ``\mathbb{S}_m``
 is preconditioned by a congruent symmetric positive-definite scaling around a constant-coefficient
-`PoissonSolvers.PoissonSolverSpline` solve:
+tensor-product spectral Dirichlet Poisson solve:
 
 ```math
 P_{\mathrm{ell}}^{-1} = D\, \mathbb{K}_{\mathrm{dir}}^{-1}\, D, \qquad

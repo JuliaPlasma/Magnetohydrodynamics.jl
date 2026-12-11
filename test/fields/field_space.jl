@@ -401,3 +401,51 @@ end
             (a = fs1,), (g = fs_other,))
     end
 end
+
+@noinline function _allocations_poisson(out::Matrix{T}, op, rhs::Matrix{T}) where {T}
+    Magnetohydrodynamics._solve_dirichlet_poisson!(out, op, rhs)
+    return @allocated Magnetohydrodynamics._solve_dirichlet_poisson!(out, op, rhs)
+end
+
+@testset "_DirichletPoisson2D accuracy, transpose-wrapper zero-alloc, and Float16 scaling" begin
+    for T in (Float64, Float32)
+        b1 = BSplineBasis(UniformMesh(4, zero(T) .. one(T)), 2, Dirichlet())
+        b2 = BSplineBasis(UniformMesh(5, zero(T) .. convert(T, 1.5)), 2, Dirichlet())
+        b = b1 ⊗ b2
+        op = Magnetohydrodynamics._build_dirichlet_poisson_2d(b)
+        @test eltype(op.V1) === T
+        @test eltype(op.V2) === T
+        @test eltype(op.inv_eig) === T
+
+        q = TensorProductQuadrature(b)
+        q1, q2 = quadratures(q)
+        K1 = Matrix{T}(stiffness_matrix(q1))
+        M1 = Matrix{T}(mass_matrix(q1))
+        K2 = Matrix{T}(stiffness_matrix(q2))
+        M2 = Matrix{T}(mass_matrix(q2))
+
+        rng = MersenneTwister(42)
+        rhs = randn(rng, T, size(b)...)
+        out = similar(rhs)
+        Magnetohydrodynamics._solve_dirichlet_poisson!(out, op, rhs)
+        res = K1 * out * M2' + M1 * out * K2' - rhs
+        @test norm(res) <= 64 * eps(T) * norm(rhs)
+        @test _allocations_poisson(out, op, rhs) == 0
+    end
+
+    # Float16 small-domain check: eigenvalue sum > floatmax(Float16) (~65504) must still yield
+    # finite strictly positive reciprocals when inverted in Float64 before converting to Float16.
+    b1_16 = BSplineBasis(UniformMesh(2, Float16(0) .. Float16(1)), 2, Dirichlet())
+    b2_16 = BSplineBasis(
+        UniformMesh(2, Float16(0) .. Float16(1 / 128)), 2, Dirichlet())
+    b_16 = b1_16 ⊗ b2_16
+    op_16 = Magnetohydrodynamics._build_dirichlet_poisson_2d(b_16)
+    @test all(isfinite, op_16.inv_eig)
+    @test all(>(zero(Float16)), op_16.inv_eig)
+    rhs_16 = ones(Float16, size(b_16)...)
+    out_16 = similar(rhs_16)
+    Magnetohydrodynamics._solve_dirichlet_poisson!(out_16, op_16, rhs_16)
+    @test all(isfinite, out_16)
+    @test any(!iszero, out_16)
+    @test _allocations_poisson(out_16, op_16, rhs_16) == 0
+end

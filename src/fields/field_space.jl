@@ -226,9 +226,7 @@ end
 
 struct _DirichletPoisson2D{T}
     V1::Matrix{T}
-    V1T::Matrix{T}
     V2::Matrix{T}
-    V2T::Matrix{T}
     inv_eig::Matrix{T}
     W1::Matrix{T}
     W2::Matrix{T}
@@ -245,24 +243,22 @@ function _build_dirichlet_poisson_2d(b_dir::SimpleSplines.TensorProductBasis{
     eg1 = LinearAlgebra.eigen(LinearAlgebra.Symmetric(K1), LinearAlgebra.Symmetric(M1))
     eg2 = LinearAlgebra.eigen(LinearAlgebra.Symmetric(K2), LinearAlgebra.Symmetric(M2))
     V1 = Matrix{T}(eg1.vectors)
-    V1T = Matrix{T}(transpose(V1))
     V2 = Matrix{T}(eg2.vectors)
-    V2T = Matrix{T}(transpose(V2))
     n1, n2 = size(b_dir)
     inv_eig = Matrix{T}(undef, n1, n2)
     @inbounds for j in 1:n2, i in 1:n1
 
-        inv_eig[i, j] = inv(convert(T, eg1.values[i] + eg2.values[j]))
+        inv_eig[i, j] = convert(T, inv(eg1.values[i] + eg2.values[j]))
     end
     W1 = Matrix{T}(undef, n1, n2)
     W2 = Matrix{T}(undef, n1, n2)
-    return _DirichletPoisson2D{T}(V1, V1T, V2, V2T, inv_eig, W1, W2)
+    return _DirichletPoisson2D{T}(V1, V2, inv_eig, W1, W2)
 end
 
 @noinline function _solve_dirichlet_poisson!(
         out::Matrix{T}, op::_DirichletPoisson2D{T}, rhs::Matrix{T}
 ) where {T}
-    LinearAlgebra.mul!(op.W1, op.V1T, rhs)
+    LinearAlgebra.mul!(op.W1, LinearAlgebra.transpose(op.V1), rhs)
     LinearAlgebra.mul!(op.W2, op.W1, op.V2)
     W2 = op.W2
     inv_eig = op.inv_eig
@@ -270,6 +266,6 @@ end
         W2[idx] *= inv_eig[idx]
     end
     LinearAlgebra.mul!(op.W1, op.V1, W2)
-    LinearAlgebra.mul!(out, op.W1, op.V2T)
+    LinearAlgebra.mul!(out, op.W1, LinearAlgebra.transpose(op.V2))
     return out
 end
