@@ -62,8 +62,6 @@ function _build_clebsch_kr_data(fs_f::FieldSpace{T}, fs_d::FieldSpace{T}) where 
     return _ClebschKRData{T}(lamR, lamZ, VR, VRT, VZ, VZT)
 end
 
-const _ClebschOps = _ScalarOps
-
 struct _ClebschGeom{T, MF <: SimpleSplines.KroneckerMass{T, 2}}
     fs_m::_ScalarOps{T}
     fs_stilde::_ScalarOps{T}
@@ -2223,7 +2221,7 @@ end
 
 @inline function _eval_free_grad!(
         fR::Matrix{R}, fZ::Matrix{R}, tmp_qR::Matrix{R},
-        fs_f::Union{FieldSpace{T}, _ClebschOps{T}}, mat::AbstractMatrix
+        fs_f::Union{FieldSpace{T}, _ScalarOps{T}}, mat::AbstractMatrix
 ) where {T, R}
     LinearAlgebra.mul!(tmp_qR, fs_f.X1T, mat)
     LinearAlgebra.mul!(fR, tmp_qR, fs_f.Y0)

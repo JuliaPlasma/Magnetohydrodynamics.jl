@@ -1,5 +1,5 @@
 # Coupled physics-based right preconditioner (MetriplecticMHDPreconditioner) backed by
-# PoissonSolvers.PoissonSolverSpline with overflow-safe congruent diagonal density scaling
+# a tensor-product spectral Dirichlet Poisson solver with overflow-safe congruent diagonal density scaling
 # and 1D R^3-weighted generalized-eigenpair viscous Schur preconditioning for JorekViscosity,
 # plus allocation-free matrix-free PCG helper for MetriplecticMHDPotential,
 # MetriplecticMHDClebsch, and MetriplecticMHDAugmentedClebsch project_constraints!.
@@ -652,7 +652,7 @@ P_\Phi = D\,\mathbb{K}_0^{-1}\,D, \qquad
 D_{ij} = \Bigl(\frac{n_{ij}}{n_{\mathrm{bg}}}\Bigr)^{-\gamma_p} (n_{\mathrm{bg}} R_0^3)^{-1/2},
 ```
 
-backed by `PoissonSolvers.PoissonSolverSpline` on `b_dir`, yielding
+backed by a tensor-product spectral Dirichlet Poisson solver on `b_dir`, yielding
 ``z_\Phi = P_\Phi (r_\varpi - r_\Phi / c)`` for [`MetriplecticMHDPotential`](@ref) and
 diagonal elliptic solve ``z_\Phi = -P_\Phi (r_\Phi / c)`` for [`MetriplecticMHDClebsch`](@ref)
 and [`MetriplecticMHDAugmentedClebsch`](@ref). When [`JorekViscosity`](@ref) is active on

@@ -311,62 +311,6 @@ end
 # MetriplecticMHDVelocity struct and constructors
 # ---------------------------------------------------------------------------
 
-@doc raw"""
-    MetriplecticMHDVelocity(dr::SimpleSplines.DeRhamComplex{T};
-                            gamma = convert(T, 5) / convert(T, 3),
-                            n_bg = convert(T, 0.1),
-                            T_bg = one(T),
-                            dissipation = nothing,
-                            wall_bc = :isolated)
-    MetriplecticMHDVelocity(V0_dir::SimpleSplines.TensorProductBasis{T, 2};
-                            gamma = convert(T, 5) / convert(T, 3),
-                            n_bg = convert(T, 0.1),
-                            T_bg = one(T),
-                            nq = nothing,
-                            dissipation = nothing,
-                            wall_bc = :isolated)
-    MetriplecticMHDVelocity(mR::SimpleSplines.Mesh{T},
-                            mZ::SimpleSplines.Mesh{T},
-                            p::Union{Integer, Tuple{Integer, Integer}};
-                            gamma = convert(T, 5) / convert(T, 3),
-                            n_bg = convert(T, 0.1),
-                            T_bg = one(T),
-                            nq = nothing,
-                            dissipation = nothing,
-                            wall_bc = :isolated)
-
-Thermodynamically consistent axisymmetric toroidal velocity-form metriplectic reduced MHD
-model (Formulation I) on `SimpleSplines.DeRhamComplex(V0_dir; form = :div)` with flat state
-``(n, \mathcal{S}, w_R, w_Z, \lambda)`` and trailing scalar gauge multiplier
-(`has_gauge(model) == true`).
-
-Physical velocity is ``\vec{v} = R\vec{w} \in \mathfrak{X}_\omega(\Omega)`` with
-``(w_R, w_Z) \in V^1_{\mathrm{div}}`` satisfying impermeable wall conditions
-``\vec{v}\cdot\hat{\vec{n}}|_{\partial\Omega} = 0`` strongly and the constraint
-``\nabla\cdot(\vec{v}/R^2) = R^{-1}\mathrm{div}\,\vec{w} = 0`` strongly via `dr.C`, so
-the constraint force ``-R^{-2}\nabla\lambda`` performs exact zero virtual work. The trailing
-scalar gauge multiplier enforces ``\int_\Omega \lambda\,dR\,dZ = 0``, keeping coupled
-Jacobians nonsingular for both `UMFPACKFactorization` and `GMRES`.
-
-Supports ideal dynamics across spline degrees ``p \in 1:4``, full 3D axisymmetric
-cylindrical [`NewtonianViscosity`](@ref) (requiring ``p \ge 2`` on both axes), and
-[`OnsagerDiffusion`](@ref) in both momentum-conserving Type A (`:type_a`) and
-velocity-conserving Type B (`:type_b`) variants (or their [`CompositeDissipation`](@ref)).
-Under [`DiscreteGradient`](@ref) with `wall_bc = :isolated`, conserves total energy
-``H_h = K_h + U_h`` and total mass ``M_h`` to solver tolerance with ``\Delta S_h \ge 0``
-and exact Onsager–Casimir ``\mathcal{T}``-parity
-``\mathcal{T}(n, \mathcal{S}, \vec{w}, \lambda) = (n, \mathcal{S}, -\vec{w}, \lambda)``.
-One model instance belongs to one task.
-
-```jldoctest
-julia> mR = UniformMesh(4, 9.5 .. 10.5); mZ = UniformMesh(4, -0.5 .. 0.5);
-
-julia> m = MetriplecticMHDVelocity(mR, mZ, 2);
-
-julia> (dynamical_fields(m), algebraic_fields(m), has_gauge(m))
-((:n, :S, :wR, :wZ), (:lambda,), true)
-```
-"""
 struct _VelGeom{
     T,
     MVF <: SimpleSplines.KroneckerMass{T, 2},
@@ -425,6 +369,62 @@ struct _VelGeom{
     R0::T
 end
 
+@doc raw"""
+    MetriplecticMHDVelocity(dr::SimpleSplines.DeRhamComplex{T};
+                            gamma = convert(T, 5) / convert(T, 3),
+                            n_bg = convert(T, 0.1),
+                            T_bg = one(T),
+                            dissipation = nothing,
+                            wall_bc = :isolated)
+    MetriplecticMHDVelocity(V0_dir::SimpleSplines.TensorProductBasis{T, 2};
+                            gamma = convert(T, 5) / convert(T, 3),
+                            n_bg = convert(T, 0.1),
+                            T_bg = one(T),
+                            nq = nothing,
+                            dissipation = nothing,
+                            wall_bc = :isolated)
+    MetriplecticMHDVelocity(mR::SimpleSplines.Mesh{T},
+                            mZ::SimpleSplines.Mesh{T},
+                            p::Union{Integer, Tuple{Integer, Integer}};
+                            gamma = convert(T, 5) / convert(T, 3),
+                            n_bg = convert(T, 0.1),
+                            T_bg = one(T),
+                            nq = nothing,
+                            dissipation = nothing,
+                            wall_bc = :isolated)
+
+Thermodynamically consistent axisymmetric toroidal velocity-form metriplectic reduced MHD
+model (Formulation I) on `SimpleSplines.DeRhamComplex(V0_dir; form = :div)` with flat state
+``(n, \mathcal{S}, w_R, w_Z, \lambda)`` and trailing scalar gauge multiplier
+(`has_gauge(model) == true`).
+
+Physical velocity is ``\vec{v} = R\vec{w} \in \mathfrak{X}_\omega(\Omega)`` with
+``(w_R, w_Z) \in V^1_{\mathrm{div}}`` satisfying impermeable wall conditions
+``\vec{v}\cdot\hat{\vec{n}}|_{\partial\Omega} = 0`` strongly and the constraint
+``\nabla\cdot(\vec{v}/R^2) = R^{-1}\mathrm{div}\,\vec{w} = 0`` strongly via `dr.C`, so
+the constraint force ``-R^{-2}\nabla\lambda`` performs exact zero virtual work. The trailing
+scalar gauge multiplier enforces ``\int_\Omega \lambda\,dR\,dZ = 0``, keeping coupled
+Jacobians nonsingular for both `UMFPACKFactorization` and `GMRES`.
+
+Supports ideal dynamics across spline degrees ``p \in 1:4``, full 3D axisymmetric
+cylindrical [`NewtonianViscosity`](@ref) (requiring ``p \ge 2`` on both axes), and
+[`OnsagerDiffusion`](@ref) in both momentum-conserving Type A (`:type_a`) and
+velocity-conserving Type B (`:type_b`) variants (or their [`CompositeDissipation`](@ref)).
+Under [`DiscreteGradient`](@ref) with `wall_bc = :isolated`, conserves total energy
+``H_h = K_h + U_h`` and total mass ``M_h`` to solver tolerance with ``\Delta S_h \ge 0``
+and exact Onsager–Casimir ``\mathcal{T}``-parity
+``\mathcal{T}(n, \mathcal{S}, \vec{w}, \lambda) = (n, \mathcal{S}, -\vec{w}, \lambda)``.
+One model instance belongs to one task.
+
+```jldoctest
+julia> mR = UniformMesh(4, 9.5 .. 10.5); mZ = UniformMesh(4, -0.5 .. 0.5);
+
+julia> m = MetriplecticMHDVelocity(mR, mZ, 2);
+
+julia> (dynamical_fields(m), algebraic_fields(m), has_gauge(m))
+((:n, :S, :wR, :wZ), (:lambda,), true)
+```
+"""
 struct MetriplecticMHDVelocity{
     T,
     DR <: SimpleSplines.DeRhamComplex{T},
@@ -1238,7 +1238,7 @@ for [`MetriplecticMHDVelocity`](@ref), writing the projected 1-form coefficients
 
 Solves ``\mathrm{dr.G}^\top \mathbb{M}_{n R^3} \mathrm{dr.G}\,\hat{\Phi} = \mathrm{dr.G}^\top \mathbb{M}_{n R^3} \hat{w}_{\mathrm{in}}``
 via matrix-free preconditioned conjugate gradients using congruent density-scaled
-`PoissonSolvers.PoissonSolverSpline` solves on `dr.V0`, allocating zero bytes on matching
+tensor-product spectral Dirichlet Poisson solves on `dr.V0`, allocating zero bytes on matching
 `Vector{T}` buffers. Supports in-place projection (`w_out === w_in`). Throws `ArgumentError`
 if `n` is non-positive or non-finite on the domain or `w_in` contains non-finite entries.
 

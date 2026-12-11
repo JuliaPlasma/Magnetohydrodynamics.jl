@@ -1,5 +1,5 @@
 # Coupled axisymmetric toroidal MHD right preconditioner (ToroidalMHDPreconditioner) backed by
-# PoissonSolvers.PoissonSolverSpline with congruent diagonal density scaling,
+# a tensor-product spectral Dirichlet Poisson solver with congruent diagonal density scaling,
 # pinned-boundary mass+BC inversion, and 1D R^3-weighted viscous Schur preconditioning,
 # plus allocation-free matrix-free PCG helper for toroidal MHD project_constraints!.
 
@@ -469,7 +469,7 @@ P_\Phi = D\,\mathbb{K}_0^{-1}\,D, \qquad
 D_{ij} = \Bigl(\frac{n_{ij}}{n_{\mathrm{bg}}}\Bigr)^{-\gamma_p} (n_{\mathrm{bg}} R_0^3)^{-1/2},
 ```
 
-backed by `PoissonSolvers.PoissonSolverSpline` on `b_dir`. When viscosity ``\eta > 0`` is
+backed by a tensor-product spectral Dirichlet Poisson solver on `b_dir`. When viscosity ``\eta > 0`` is
 active on [`ToroidalMHDPotential`](@ref), precomputes the 1D ``R^3``-weighted generalized
 eigenpairs ``(K_{R,R^3}, M_{R,R^3})`` and ``(K_Z, M_Z)`` on `b_dir` and inverts the viscous
 Schur block ``(\mathbb{S}_m + c\,\mathbb{B}_\eta)`` via
