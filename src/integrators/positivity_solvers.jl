@@ -307,6 +307,71 @@ end
     return clamp(k_raw, k_lo, k_hi)
 end
 
+# Symmetric undirected edge weight for off-diagonal (i, j) entries of a validated graph
+# Laplacian L: exact on symmetric L (including subnormals), overflow-safe near floatmax(T),
+# and identically symmetric w(i, j) === w(j, i).
+@inline function _pos_edge_weight(
+        L::AbstractMatrix{T}, i::Int, j::Int
+) where {T <: AbstractFloat}
+    v = -L[i, j]
+    vt = -L[j, i]
+    if v == vt
+        return v
+    end
+    half = inv(convert(T, 2))
+    return half * v + half * vt
+end
+
+# Compute exact power-of-two exponent k_La and mantissa m_La in [1, 2) of the implied
+# symmetric diagonal sum_{b != a} _pos_edge_weight(L, i_g, j_g) without overflow.
+@inline function _pos_implied_row_scale(
+        L::AbstractMatrix{T},
+        comp_nodes::Vector{Int},
+        comp_offset::Int,
+        nc::Int,
+        a::Int
+) where {T <: AbstractFloat}
+    i_g = @inbounds comp_nodes[comp_offset + a]
+    w_max = zero(T)
+    @inbounds for b in 1:nc
+        b == a && continue
+        w_ab = _pos_edge_weight(L, i_g, comp_nodes[comp_offset + b])
+        if w_ab > w_max
+            w_max = w_ab
+        end
+    end
+    iszero(w_max) && return 0, zero(T)
+    k_w = exponent(w_max)
+    S = T === Float16 ? Float32 : T
+    diag_s = zero(S)
+    @inbounds for b in 1:nc
+        b == a && continue
+        w_ab = _pos_edge_weight(L, i_g, comp_nodes[comp_offset + b])
+        if w_ab > zero(T)
+            diag_s += convert(S, ldexp(w_ab, -k_w))
+        end
+    end
+    e_ds = exponent(diag_s)
+    k_La = k_w + e_ds
+    m_La = convert(T, ldexp(diag_s, -e_ds))
+    if m_La >= convert(T, 2)
+        k_La += 1
+        m_La = one(T)
+    end
+    return k_La, m_La
+end
+
+# Overflow/underflow-safe (mantissa in [1, 2), exponent) of cell heat capacity mu_i * m_i / (gamma - 1).
+@inline function _pos_cap_mant_exp(
+        m_i::T, mu_i::T, e_ig::Int, m_ig::Float64
+) where {T <: AbstractFloat}
+    e_m = exponent(m_i)
+    e_mu = exponent(mu_i)
+    p = Float64(ldexp(mu_i, -e_mu)) * Float64(ldexp(m_i, -e_m)) * m_ig
+    e_p = exponent(p)
+    return ldexp(p, -e_p), e_mu + e_m + e_ig + e_p
+end
+
 # ---------------------------------------------------------------------------
 # 1. LogMeanHeatWorkspace and logmean_heat_step!
 # ---------------------------------------------------------------------------
@@ -336,6 +401,10 @@ struct LogMeanHeatWorkspace{T <: AbstractFloat}
     comp_nodes::Vector{Int}
     comp_ptr::Vector{Int}
     comp_vis::Vector{Int}
+    cid::Vector{Int}
+    e_cut_c::Vector{Int}
+    cut_res_c::Vector{Float64}
+    cut_scale_c::Vector{Float64}
     function LogMeanHeatWorkspace{T}(n::Integer) where {T <: AbstractFloat}
         isconcretetype(T) || throw(ArgumentError(
             "LogMeanHeatWorkspace: T must be a concrete AbstractFloat type, got $T"))
@@ -361,7 +430,11 @@ struct LogMeanHeatWorkspace{T <: AbstractFloat}
             Vector{Int}(undef, ni),
             Vector{Int}(undef, ni),
             Vector{Int}(undef, ni + 1),
-            Vector{Int}(undef, ni)
+            Vector{Int}(undef, ni),
+            Vector{Int}(undef, ni),
+            Vector{Int}(undef, ni),
+            Vector{Float64}(undef, ni),
+            Vector{Float64}(undef, ni)
         )
     end
 end
@@ -395,6 +468,10 @@ Base.eltype(::Type{<:LogMeanHeatWorkspace{T}}) where {T} = T
     _arrays_alias(arr, ws.comp_nodes) && _throw_pos_ws_alias(fn, arr_name, "comp_nodes")
     _arrays_alias(arr, ws.comp_ptr) && _throw_pos_ws_alias(fn, arr_name, "comp_ptr")
     _arrays_alias(arr, ws.comp_vis) && _throw_pos_ws_alias(fn, arr_name, "comp_vis")
+    _arrays_alias(arr, ws.cid) && _throw_pos_ws_alias(fn, arr_name, "cid")
+    _arrays_alias(arr, ws.e_cut_c) && _throw_pos_ws_alias(fn, arr_name, "e_cut_c")
+    _arrays_alias(arr, ws.cut_res_c) && _throw_pos_ws_alias(fn, arr_name, "cut_res_c")
+    _arrays_alias(arr, ws.cut_scale_c) && _throw_pos_ws_alias(fn, arr_name, "cut_scale_c")
     return nothing
 end
 
@@ -446,9 +523,9 @@ function _eval_logmean_heat_residual!(
         for b in 1:nc
             b == a && continue
             j_g = comp_nodes[comp_offset + b]
-            v = L[i_g, j_g]
-            iszero(v) && continue
-            lt += ldexp(-v, -k_La) * (tba - T_bar[b])
+            w_ab = _pos_edge_weight(L, i_g, j_g)
+            w_ab > zero(T) || continue
+            lt += ldexp(w_ab, -k_La) * (tba - T_bar[b])
         end
         Tpi = ldexp(T_prev[i_g], -k_T)
         ri = c_hat[a] * (T_cur[a] - Tpi) + alpha_L_row[a] * lt
@@ -456,6 +533,41 @@ function _eval_logmean_heat_residual!(
         res[a] = ri
     end
     return _pos_norm_n(res, nc)
+end
+
+# Assemble scaled T-space Jacobian J_T[a, b] differentiating the exact symmetric edge-difference
+# residual evaluated by _eval_logmean_heat_residual!.
+function _assemble_logmean_heat_jacobian!(
+        J::Matrix{T},
+        c::Vector{T},
+        dTbar_dT::Vector{T},
+        L::AbstractMatrix{T},
+        alpha_L_row::Vector{T},
+        k_L_row::Vector{Int},
+        comp_nodes::Vector{Int},
+        comp_offset::Int,
+        nc::Int
+) where {T <: AbstractFloat}
+    @inbounds for a in 1:nc
+        i_g = comp_nodes[comp_offset + a]
+        k_La = k_L_row[a]
+        alpha_a = alpha_L_row[a]
+        diag_w = zero(T)
+        for b in 1:nc
+            b == a && continue
+            j_g = comp_nodes[comp_offset + b]
+            w_ab = _pos_edge_weight(L, i_g, j_g)
+            if w_ab > zero(T)
+                w_s = ldexp(w_ab, -k_La)
+                J[a, b] = -alpha_a * w_s * dTbar_dT[b]
+                diag_w += w_s
+            else
+                J[a, b] = zero(T)
+            end
+        end
+        J[a, a] = c[a] + alpha_a * diag_w * dTbar_dT[a]
+    end
+    return J
 end
 
 # Build a maximum spanning tree of a connected component in comp_vis[1:nc] (1-based local
@@ -478,7 +590,7 @@ function _logmean_build_mst!(
     i1 = @inbounds comp_nodes[comp_offset + 1]
     @inbounds for b in 2:nc
         jb = comp_nodes[comp_offset + b]
-        w = -L[i1, jb]
+        w = _pos_edge_weight(L, i1, jb)
         if w > zero(T)
             best_w[b] = w
             comp_vis[b] = -1
@@ -499,7 +611,7 @@ function _logmean_build_mst!(
         for b in 2:nc
             if comp_vis[b] <= 0
                 jb = comp_nodes[comp_offset + b]
-                w = -L[iu, jb]
+                w = _pos_edge_weight(L, iu, jb)
                 if w > best_w[b]
                     best_w[b] = w
                     comp_vis[b] = -u
@@ -512,7 +624,7 @@ function _logmean_build_mst!(
         p <= 0 && continue
         ia = comp_nodes[comp_offset + a]
         ip = comp_nodes[comp_offset + p]
-        w_ap = -L[ia, ip]
+        w_ap = _pos_edge_weight(L, ia, ip)
         if w_ap > zero(T) && max(k_L_row[a], k_L_row[p]) - exponent(w_ap) >= 4
             return true
         end
@@ -522,7 +634,7 @@ end
 
 # Check component-wide weighted internal energy conservation and (when stiff clusters meet
 # weaker bridges) physical balance on every forest cluster induced by each weak MST edge
-# exponent threshold, without allocating or mutating caller state.
+# exponent threshold in O(nc^2) per threshold, without allocating or mutating caller state.
 function _logmean_balance_ok(
         T_cur::Vector{T},
         T_bar::Vector{T},
@@ -541,31 +653,35 @@ function _logmean_balance_ok(
         comp_nodes::Vector{Int},
         comp_offset::Int,
         comp_vis::Vector{Int},
-        step::Vector{T},
+        cid::Vector{Int},
+        e_cut_c::Vector{Int},
+        cut_res_c::Vector{Float64},
+        cut_scale_c::Vector{Float64},
         nc::Int,
         has_weak_cut::Bool,
         u_tol::S,
         cut_tol::S
 ) where {T <: AbstractFloat, S <: AbstractFloat, MU}
-    # 1. Weighted component internal energy balance in storage units (accumulated in S)
-    dU = zero(S)
-    U0 = zero(S)
+    e_ig = exponent(inv_gm1)
+    m_ig = Float64(ldexp(inv_gm1, -e_ig))
+
+    # 1. Weighted component internal energy balance in storage units (accumulated in Float64)
+    dU = 0.0
+    U0 = 0.0
     @inbounds for a in 1:nc
         i_g = comp_nodes[comp_offset + a]
         mu_i = mu === nothing ? one(T) : mu[i_g]
-        ci_raw = mu_i * m[i_g] * inv_gm1
-        e_ca = exponent(ci_raw)
-        m_ca = convert(S, ldexp(ci_raw, -e_ca))
+        m_ca, e_ca = _pos_cap_mant_exp(m[i_g], mu_i, e_ig, m_ig)
         Tpi = ldexp(T_prev[i_g], -k_T)
         dT_a = T_cur[a] - Tpi
         if !iszero(dT_a)
             e_dT = exponent(dT_a)
-            dU += ldexp(m_ca * convert(S, ldexp(dT_a, -e_dT)), e_ca + k_T + e_dT - e_u_max)
+            dU += ldexp(m_ca * Float64(ldexp(dT_a, -e_dT)), e_ca + k_T + e_dT - e_u_max)
         end
         e_Tp = exponent(Tpi)
-        U0 += ldexp(m_ca * convert(S, ldexp(Tpi, -e_Tp)), e_ca + k_T + e_Tp - e_u_max)
+        U0 += ldexp(m_ca * Float64(ldexp(Tpi, -e_Tp)), e_ca + k_T + e_Tp - e_u_max)
     end
-    if !(isfinite(dU) && isfinite(U0) && U0 > zero(S) && abs(dU) <= u_tol * U0)
+    if !(isfinite(dU) && isfinite(U0) && U0 > 0.0 && abs(dU) <= Float64(u_tol) * U0)
         return false
     end
 
@@ -574,23 +690,24 @@ function _logmean_balance_ok(
     # 2. Per-cluster balance across each distinct weak MST edge exponent threshold:
     #    deleting every MST edge with exponent <= e_thresh splits the component into clusters
     #    whose internal stiff edges cancel identically and whose boundary edges in L all have
-    #    exponent <= e_thresh (by the MST cycle property), normalizing each cluster by its own
-    #    heat capacity and boundary flux so an adjacent high-capacity cluster cannot hide it.
-    m_dt_s = convert(S, m_dt)
-    m_kap_s = convert(S, m_kap)
+    #    exponent <= e_thresh (by the MST cycle property). Label all clusters once in O(nc)
+    #    and scan undirected cross-cluster edges once in O(nc^2) per threshold.
+    m_dtk_f64 = Float64(m_dt) * Float64(m_kap)
+    cut_tol_f64 = Float64(cut_tol)
     @inbounds for e0 in 2:nc
         p0 = comp_vis[e0]
         p0 <= 0 && continue
         ie0 = comp_nodes[comp_offset + e0]
         ip0 = comp_nodes[comp_offset + p0]
-        w0 = -L[ie0, ip0]
+        w0 = _pos_edge_weight(L, ie0, ip0)
         (w0 > zero(T) && max(k_L_row[e0], k_L_row[p0]) - exponent(w0) >= 4) || continue
         e_thresh = exponent(w0)
         seen = false
         for e_prev in 2:(e0 - 1)
             pp = comp_vis[e_prev]
             pp <= 0 && continue
-            wp = -L[comp_nodes[comp_offset + e_prev], comp_nodes[comp_offset + pp]]
+            wp = _pos_edge_weight(
+                L, comp_nodes[comp_offset + e_prev], comp_nodes[comp_offset + pp])
             if wp > zero(T) &&
                max(k_L_row[e_prev], k_L_row[pp]) - exponent(wp) >= 4 &&
                exponent(wp) == e_thresh
@@ -600,115 +717,135 @@ function _logmean_balance_ok(
         end
         seen && continue
 
-        for r in 1:nc
-            if r > 1
-                pr = comp_vis[r]
-                if pr > 0
-                    wr = -L[comp_nodes[comp_offset + r], comp_nodes[comp_offset + pr]]
-                    (wr > zero(T) && exponent(wr) > e_thresh) && continue
-                end
-            end
-
-            # Mark forest cluster C_r in step (1 = in C_r, -1 = outside, 0 = unmarked)
-            for a in 1:nc
-                step[a] = zero(T)
-            end
-            step[1] = r == 1 ? one(T) : -one(T)
-            for a in 2:nc
-                pa = comp_vis[a]
-                if pa <= 0
-                    step[a] = a == r ? one(T) : -one(T)
+        # Pass 1 (O(nc)): label forest cluster roots in cid[1:nc] with path compression
+        cid[1] = 1
+        e_cut_c[1] = typemin(Int)
+        cut_res_c[1] = 0.0
+        cut_scale_c[1] = 0.0
+        for a in 2:nc
+            pa = comp_vis[a]
+            if pa > 0
+                wa = _pos_edge_weight(
+                    L, comp_nodes[comp_offset + a], comp_nodes[comp_offset + pa])
+                if wa > zero(T) && exponent(wa) > e_thresh
+                    cid[a] = 0
                 else
-                    wa = -L[comp_nodes[comp_offset + a], comp_nodes[comp_offset + pa]]
-                    if !(wa > zero(T) && exponent(wa) > e_thresh)
-                        step[a] = a == r ? one(T) : -one(T)
-                    end
+                    cid[a] = a
+                    e_cut_c[a] = typemin(Int)
+                    cut_res_c[a] = 0.0
+                    cut_scale_c[a] = 0.0
                 end
+            else
+                cid[a] = a
+                e_cut_c[a] = typemin(Int)
+                cut_res_c[a] = 0.0
+                cut_scale_c[a] = 0.0
             end
-            for a in 1:nc
-                step[a] != zero(T) && continue
-                cur = a
-                while step[cur] == zero(T)
-                    cur = comp_vis[cur]
-                end
-                mark = step[cur]
-                cur = a
-                while step[cur] == zero(T)
-                    step[cur] = mark
-                    cur = comp_vis[cur]
-                end
+        end
+        for a in 2:nc
+            cid[a] != 0 && continue
+            cur = a
+            while cid[cur] == 0
+                cur = comp_vis[cur]
             end
+            root = cid[cur]
+            cur = a
+            while cid[cur] == 0
+                cid[cur] = root
+                cur = comp_vis[cur]
+            end
+        end
 
-            e_cut = typemin(Int)
-            for a in 1:nc
-                step[a] > zero(T) || continue
-                i_g = comp_nodes[comp_offset + a]
-                mu_i = mu === nothing ? one(T) : mu[i_g]
-                ci_raw = mu_i * m[i_g] * inv_gm1
-                Tpi = ldexp(T_prev[i_g], -k_T)
-                Tm_a = max(T_cur[a], Tpi)
-                e_st = exponent(ci_raw) + exponent(Tm_a) + k_T
-                if e_st > e_cut
-                    e_cut = e_st
+        # Pass 2 (O(nc) + O(nc^2)): per-cluster max scale exponent e_cut_c[c]
+        for a in 1:nc
+            ca = cid[a]
+            i_g = comp_nodes[comp_offset + a]
+            mu_i = mu === nothing ? one(T) : mu[i_g]
+            _, e_ca = _pos_cap_mant_exp(m[i_g], mu_i, e_ig, m_ig)
+            Tpi = ldexp(T_prev[i_g], -k_T)
+            Tm_a = max(T_cur[a], Tpi)
+            e_st = e_ca + exponent(Tm_a) + k_T
+            if e_st > e_cut_c[ca]
+                e_cut_c[ca] = e_st
+            end
+        end
+        for a in 1:(nc - 1)
+            ca = cid[a]
+            i_g = comp_nodes[comp_offset + a]
+            tba = T_bar[a]
+            for b in (a + 1):nc
+                cb = cid[b]
+                cb == ca && continue
+                j_g = comp_nodes[comp_offset + b]
+                v = _pos_edge_weight(L, i_g, j_g)
+                v > zero(T) || continue
+                e_fl = k_dt + k_kap + exponent(v) + exponent(max(tba, T_bar[b])) + k_T
+                if e_fl > e_cut_c[ca]
+                    e_cut_c[ca] = e_fl
                 end
-                tba = T_bar[a]
-                for b in 1:nc
-                    step[b] > zero(T) && continue
-                    j_g = comp_nodes[comp_offset + b]
-                    v = -L[i_g, j_g]
-                    v > zero(T) || continue
-                    e_fl = k_dt + k_kap + exponent(v) + exponent(max(tba, T_bar[b])) + k_T
-                    if e_fl > e_cut
-                        e_cut = e_fl
-                    end
+                if e_fl > e_cut_c[cb]
+                    e_cut_c[cb] = e_fl
                 end
             end
-            e_cut == typemin(Int) && continue
+        end
 
-            cut_res = zero(S)
-            cut_scale = zero(S)
-            for a in 1:nc
-                step[a] > zero(T) || continue
-                i_g = comp_nodes[comp_offset + a]
-                mu_i = mu === nothing ? one(T) : mu[i_g]
-                ci_raw = mu_i * m[i_g] * inv_gm1
-                e_ca = exponent(ci_raw)
-                m_ca = convert(S, ldexp(ci_raw, -e_ca))
-                Tpi = ldexp(T_prev[i_g], -k_T)
-                dT_a = T_cur[a] - Tpi
-                if !iszero(dT_a)
-                    e_dT = exponent(dT_a)
-                    cut_res += ldexp(
-                        m_ca * convert(S, ldexp(dT_a, -e_dT)), e_ca + k_T + e_dT - e_cut)
-                end
-                Tm_a = max(T_cur[a], Tpi)
-                e_Tm = exponent(Tm_a)
-                cut_scale += ldexp(
-                    m_ca * convert(S, ldexp(Tm_a, -e_Tm)), e_ca + k_T + e_Tm - e_cut)
-                tba = T_bar[a]
-                for b in 1:nc
-                    step[b] > zero(T) && continue
-                    j_g = comp_nodes[comp_offset + b]
-                    v = -L[i_g, j_g]
-                    v > zero(T) || continue
-                    e_v = exponent(v)
-                    m_v = convert(S, ldexp(v, -e_v))
-                    dt_tb = tba - T_bar[b]
-                    if !iszero(dt_tb)
-                        e_dt_tb = exponent(dt_tb)
-                        cut_res += ldexp(
-                            (m_dt_s * m_kap_s) * (m_v * convert(S, ldexp(dt_tb, -e_dt_tb))),
-                            k_dt + k_kap + e_v + k_T + e_dt_tb - e_cut)
-                    end
-                    Tbm = max(tba, T_bar[b])
-                    e_Tbm = exponent(Tbm)
-                    cut_scale += ldexp(
-                        (m_dt_s * m_kap_s) * (m_v * convert(S, ldexp(Tbm, -e_Tbm))),
-                        k_dt + k_kap + e_v + k_T + e_Tbm - e_cut)
-                end
+        # Pass 3 (O(nc) + O(nc^2)): per-cluster residual and scale accumulation in Float64
+        for a in 1:nc
+            ca = cid[a]
+            e_cut = e_cut_c[ca]
+            i_g = comp_nodes[comp_offset + a]
+            mu_i = mu === nothing ? one(T) : mu[i_g]
+            m_ca, e_ca = _pos_cap_mant_exp(m[i_g], mu_i, e_ig, m_ig)
+            Tpi = ldexp(T_prev[i_g], -k_T)
+            dT_a = T_cur[a] - Tpi
+            if !iszero(dT_a)
+                e_dT = exponent(dT_a)
+                cut_res_c[ca] += ldexp(
+                    m_ca * Float64(ldexp(dT_a, -e_dT)), e_ca + k_T + e_dT - e_cut)
             end
-            if !(isfinite(cut_res) && isfinite(cut_scale) && cut_scale > zero(S) &&
-                 abs(cut_res) <= cut_tol * cut_scale)
+            Tm_a = max(T_cur[a], Tpi)
+            e_Tm = exponent(Tm_a)
+            cut_scale_c[ca] += ldexp(
+                m_ca * Float64(ldexp(Tm_a, -e_Tm)), e_ca + k_T + e_Tm - e_cut)
+        end
+        for a in 1:(nc - 1)
+            ca = cid[a]
+            i_g = comp_nodes[comp_offset + a]
+            tba = T_bar[a]
+            e_cut_a = e_cut_c[ca]
+            for b in (a + 1):nc
+                cb = cid[b]
+                cb == ca && continue
+                j_g = comp_nodes[comp_offset + b]
+                v = _pos_edge_weight(L, i_g, j_g)
+                v > zero(T) || continue
+                e_v = exponent(v)
+                m_v = Float64(ldexp(v, -e_v))
+                e_cut_b = e_cut_c[cb]
+                dt_tb = tba - T_bar[b]
+                if !iszero(dt_tb)
+                    e_dt_tb = exponent(dt_tb)
+                    mf = m_dtk_f64 * (m_v * Float64(ldexp(dt_tb, -e_dt_tb)))
+                    e_f = k_dt + k_kap + e_v + k_T + e_dt_tb
+                    cut_res_c[ca] += ldexp(mf, e_f - e_cut_a)
+                    cut_res_c[cb] -= ldexp(mf, e_f - e_cut_b)
+                end
+                Tbm = max(tba, T_bar[b])
+                e_Tbm = exponent(Tbm)
+                ms = m_dtk_f64 * (m_v * Float64(ldexp(Tbm, -e_Tbm)))
+                e_s = k_dt + k_kap + e_v + k_T + e_Tbm
+                cut_scale_c[ca] += ldexp(ms, e_s - e_cut_a)
+                cut_scale_c[cb] += ldexp(ms, e_s - e_cut_b)
+            end
+        end
+
+        # Pass 4 (O(nc)): verify every cluster root
+        for c in 1:nc
+            cid[c] == c || continue
+            cr = cut_res_c[c]
+            cs = cut_scale_c[c]
+            if !(isfinite(cr) && isfinite(cs) && cs > 0.0 &&
+                 abs(cr) <= cut_tol_f64 * cs)
                 return false
             end
         end
@@ -835,6 +972,10 @@ function logmean_heat_step!(
     comp_nodes = ws.comp_nodes
     comp_ptr = ws.comp_ptr
     comp_vis = ws.comp_vis
+    cid = ws.cid
+    e_cut_c = ws.e_cut_c
+    cut_res_c = ws.cut_res_c
+    cut_scale_c = ws.cut_scale_c
 
     k_dt = exponent(dt_T)
     k_kap = exponent(kappa_T)
@@ -899,7 +1040,6 @@ function logmean_heat_step!(
 
         c_hat_max = zero(T)
         e_u_max = typemin(Int)
-        has_stiff_row = false
         @inbounds for a in 1:nc
             i_g = comp_nodes[comp_offset + a]
             mu_i = mu === nothing ? one(T) : mu[i_g]
@@ -909,21 +1049,10 @@ function logmean_heat_step!(
             if e_ua > e_u_max
                 e_u_max = e_ua
             end
-            L_row_max = zero(T)
-            for b in 1:nc
-                j_g = comp_nodes[comp_offset + b]
-                av = abs(L[i_g, j_g])
-                if av > L_row_max
-                    L_row_max = av
-                end
-            end
-            k_La = exponent(L_row_max)
+            k_La, m_La = _pos_implied_row_scale(L, comp_nodes, comp_offset, nc, a)
             k_L_row[a] = k_La
-            m_dtkL_a = m_dt * m_kap * ldexp(L_row_max, -k_La)
+            m_dtkL_a = m_dt * m_kap * m_La
             e_dtkL_a = k_dt + k_kap + k_La + exponent(m_dtkL_a)
-            if e_dtkL_a > e_ca
-                has_stiff_row = true
-            end
             k_sa = max(e_ca, e_dtkL_a)
             ca = ldexp(ci_raw, -k_sa)
             c[a] = ca
@@ -933,7 +1062,7 @@ function logmean_heat_step!(
             alpha_L_row[a] = m_dt * m_kap * ldexp(one(T), k_dt + k_kap + k_La - k_sa)
         end
 
-        has_weak_cut = (has_stiff_row && nc > 2) ?
+        has_weak_cut = nc > 2 ?
                        _logmean_build_mst!(
             comp_vis, res_trial, L, k_L_row, comp_nodes, comp_offset, nc) :
                        false
@@ -970,21 +1099,14 @@ function logmean_heat_step!(
         comp_converged = rn <= tol && _logmean_balance_ok(
             T_cur, T_bar, T_prev, m, mu, inv_gm1, L, k_T, e_u_max,
             k_dt, k_kap, m_dt, m_kap, k_L_row, comp_nodes, comp_offset,
-            comp_vis, step, nc, has_weak_cut, u_tol, cut_tol)
+            comp_vis, cid, e_cut_c, cut_res_c, cut_scale_c,
+            nc, has_weak_cut, u_tol, cut_tol)
         comp_iters = 0
 
         if !comp_converged
             for it in 1:maxit
-                # Assemble scaled T-space Jacobian J_T[a, b] = delta_ab * c_hat_a + alpha_L_a * L_hat_ab * dTbar_dT_b
-                @inbounds for b in 1:nc
-                    j_g = comp_nodes[comp_offset + b]
-                    db = dTbar_dT[b]
-                    for a in 1:nc
-                        i_g = comp_nodes[comp_offset + a]
-                        J[a, b] = alpha_L_row[a] * ldexp(L[i_g, j_g], -k_L_row[a]) * db
-                    end
-                    J[b, b] += c[b]
-                end
+                _assemble_logmean_heat_jacobian!(
+                    J, c, dTbar_dT, L, alpha_L_row, k_L_row, comp_nodes, comp_offset, nc)
                 @inbounds for a in 1:nc
                     step[a] = res[a]
                 end
@@ -1098,7 +1220,8 @@ function logmean_heat_step!(
                 if rn <= tol && _logmean_balance_ok(
                     T_cur, T_bar, T_prev, m, mu, inv_gm1, L, k_T, e_u_max,
                     k_dt, k_kap, m_dt, m_kap, k_L_row, comp_nodes, comp_offset,
-                    comp_vis, step, nc, has_weak_cut, u_tol, cut_tol)
+                    comp_vis, cid, e_cut_c, cut_res_c, cut_scale_c,
+                    nc, has_weak_cut, u_tol, cut_tol)
                     comp_converged = true
                     comp_iters = it
                     break
@@ -1190,6 +1313,11 @@ struct DualMassHeatWorkspace{T <: AbstractFloat}
     comp_nodes::Vector{Int}
     comp_ptr::Vector{Int}
     comp_vis::Vector{Int}
+    k_L_row::Vector{Int}
+    cid::Vector{Int}
+    e_cut_c::Vector{Int}
+    cut_res_c::Vector{Float64}
+    cut_scale_c::Vector{Float64}
     function DualMassHeatWorkspace{T}(n::Integer) where {T <: AbstractFloat}
         isconcretetype(T) || throw(ArgumentError(
             "DualMassHeatWorkspace: T must be a concrete AbstractFloat type, got $T"))
@@ -1233,7 +1361,12 @@ struct DualMassHeatWorkspace{T <: AbstractFloat}
             Vector{Int}(undef, ni),
             Vector{Int}(undef, ni),
             Vector{Int}(undef, ni + 1),
-            Vector{Int}(undef, ni)
+            Vector{Int}(undef, ni),
+            Vector{Int}(undef, ni),
+            Vector{Int}(undef, ni),
+            Vector{Int}(undef, ni),
+            Vector{Float64}(undef, ni),
+            Vector{Float64}(undef, ni)
         )
     end
 end
@@ -1284,6 +1417,11 @@ Base.eltype(::Type{<:DualMassHeatWorkspace{T}}) where {T} = T
     _arrays_alias(arr, ws.comp_nodes) && _throw_pos_ws_alias(fn, arr_name, "comp_nodes")
     _arrays_alias(arr, ws.comp_ptr) && _throw_pos_ws_alias(fn, arr_name, "comp_ptr")
     _arrays_alias(arr, ws.comp_vis) && _throw_pos_ws_alias(fn, arr_name, "comp_vis")
+    _arrays_alias(arr, ws.k_L_row) && _throw_pos_ws_alias(fn, arr_name, "k_L_row")
+    _arrays_alias(arr, ws.cid) && _throw_pos_ws_alias(fn, arr_name, "cid")
+    _arrays_alias(arr, ws.e_cut_c) && _throw_pos_ws_alias(fn, arr_name, "e_cut_c")
+    _arrays_alias(arr, ws.cut_res_c) && _throw_pos_ws_alias(fn, arr_name, "cut_res_c")
+    _arrays_alias(arr, ws.cut_scale_c) && _throw_pos_ws_alias(fn, arr_name, "cut_scale_c")
     return nothing
 end
 
@@ -1570,7 +1708,7 @@ function _dual_mh_eval!(
 
         i_g = comp_nodes[comp_offset + i]
         j_g = comp_nodes[comp_offset + j]
-        w_e = -ldexp(L[i_g, j_g], -k_L)
+        w_e = ldexp(_pos_edge_weight(L, i_g, j_g), -k_L)
         w_e > zero(T) || continue
 
         nb_i = n_bar[i]
@@ -1986,6 +2124,11 @@ function dual_mass_heat_step!(
     comp_nodes = ws.comp_nodes
     comp_ptr = ws.comp_ptr
     comp_vis = ws.comp_vis
+    k_L_row = ws.k_L_row
+    cid = ws.cid
+    e_cut_c = ws.e_cut_c
+    cut_res_c = ws.cut_res_c
+    cut_scale_c = ws.cut_scale_c
     two = convert(T, 2)
     half = inv(two)
     cap_log = convert(T, 16)
@@ -1995,6 +2138,11 @@ function dual_mass_heat_step!(
     lpad = convert(T, 64) * eps(T) * abs(lmin)
     k_dt = exponent(dt_T)
     m_dt = ldexp(dt_T, -k_dt)
+    check_heat_balance = iszero(D_T) && !iszero(kappa_T)
+    k_kap_hb = iszero(kappa_T) ? 0 : exponent(kappa_T)
+    m_kap_hb = iszero(kappa_T) ? zero(T) : ldexp(kappa_T, -k_kap_hb)
+    e_ig_hb = exponent(inv_gm1)
+    m_ig_hb = Float64(ldexp(inv_gm1, -e_ig_hb))
     half_prec = exponent(eps(T)) ÷ 2
 
     n_comp = _pos_find_components!(comp_nodes, comp_ptr, comp_vis, L, n)
@@ -2023,7 +2171,8 @@ function dual_mass_heat_step!(
         mu_max = mu === nothing ? one(T) : mu[i0]
         R_min = R === nothing ? one(T) : R[i0]
         R_max = R_min
-        L_max_c = zero(T)
+        k_L = typemin(Int)
+        e_u_max_phys = typemin(Int)
         @inbounds for a in 1:nc
             i_g = comp_nodes[comp_offset + a]
             mi = m_prev[i_g]
@@ -2051,14 +2200,32 @@ function dual_mass_heat_step!(
             if ri > R_max
                 R_max = ri
             end
-            for b in 1:nc
-                j_g = comp_nodes[comp_offset + b]
-                av = abs(L[i_g, j_g])
-                if av > L_max_c
-                    L_max_c = av
+            if check_heat_balance
+                _, e_ca_p = _pos_cap_mant_exp(mi, mui, e_ig_hb, m_ig_hb)
+                e_ua_p = e_ca_p + exponent(Ti)
+                if e_ua_p > e_u_max_phys
+                    e_u_max_phys = e_ua_p
                 end
             end
+            k_La, m_La = _pos_implied_row_scale(L, comp_nodes, comp_offset, nc, a)
+            k_L_row[a] = k_La
+            ws.div_Jm[a] = m_La
+            if k_La > k_L
+                k_L = k_La
+            end
         end
+
+        has_weak_cut = (check_heat_balance && nc > 2) ?
+                       _logmean_build_mst!(
+            comp_vis, res_trial, L, k_L_row, comp_nodes, comp_offset, nc) :
+                       false
+        S_hb = T === Float16 ? Float32 : T
+        u_tol_hb = max(convert(S_hb, abstol_T), convert(S_hb, reltol_T),
+            T === Float16 ? convert(S_hb, 4) * convert(S_hb, eps(T)) :
+            convert(S_hb, 32) * convert(S_hb, eps(T)) * sqrt(convert(S_hb, nc)))
+        cut_tol_hb = max(convert(S_hb, abstol_T), convert(S_hb, reltol_T),
+            T === Float16 ? convert(S_hb, 4) * convert(S_hb, eps(T)) :
+            convert(S_hb, 64) * convert(S_hb, eps(T)) * sqrt(convert(S_hb, nc)))
 
         # Exact power-of-two unit normalization (m, T, R, mu, L) per component
         em_min = exponent(m_min)
@@ -2080,7 +2247,6 @@ function dual_mass_heat_step!(
         eR_max = exponent(R_max)
         k_R = _pos_scale_exp(eR_min, eR_max, T)
         k_mu = exponent(mu_max)
-        k_L = exponent(L_max_c)
 
         mu_m_max = zero(T)
         m_hat_max = zero(T)
@@ -2186,11 +2352,15 @@ function dual_mass_heat_step!(
                     i_g = comp_nodes[comp_offset + a]
                     ci_s = ldexp(ws.m_cur[a], -k_eq)
                     ws.T_cur[a] = ci_s * ldexp(T_prev[i_g], -k_T)
+                    diag_s = zero(T)
                     for b in 1:nc
+                        b == a && continue
                         j_g = comp_nodes[comp_offset + b]
-                        J[a, b] = ak_s * ldexp(L[i_g, j_g], -k_L)
+                        w_ab_s = ldexp(_pos_edge_weight(L, i_g, j_g), -k_L)
+                        J[a, b] = -ak_s * w_ab_s
+                        diag_s += w_ab_s
                     end
-                    J[a, a] += ci_s
+                    J[a, a] = ci_s + ak_s * diag_s
                 end
                 if _pos_solve_lu_n!(J, ws.T_cur, nc)
                     all_pos = true
@@ -2247,8 +2417,7 @@ function dual_mass_heat_step!(
         e_m_hat = (isfinite(m_hat_max) && m_hat_max > zero(T)) ? exponent(m_hat_max) : 0
         e_T_hat = (isfinite(T_hat_max) && T_hat_max > zero(T)) ? exponent(T_hat_max) : 0
         @inbounds for a in 1:nc
-            i_g = comp_nodes[comp_offset + a]
-            L_aa_h = ldexp(abs(L[i_g, i_g]), -k_L)
+            L_aa_h = ldexp(ws.div_Jm[a], k_L_row[a] - k_L)
             m_term_a = mu_buf[a] * m_hat_max
             Jm_term_a = alpha_D * L_aa_h * n_hat_max
             sm_a = max(m_term_a, isfinite(Jm_term_a) ? Jm_term_a : m_term_a)
@@ -2349,6 +2518,11 @@ function dual_mass_heat_step!(
                         end
                     end
                     if ok_eq
+                        if check_heat_balance
+                            @inbounds for a in 1:nc
+                                step[a] = ws.Tb[a]
+                            end
+                        end
                         rn_eq, _, _ = _dual_mh_eval!(
                             res_trial, nothing, y_trial, m_prev, T_prev, st_prev,
                             R_buf, V_buf, mu_buf, L,
@@ -2360,7 +2534,16 @@ function dual_mass_heat_step!(
                             rep_m = rep_m, rep_u = rep_u,
                             e_store_m = e_store_m, e_store_u = e_store_u,
                             equilibrate_rows = true)
-                        if isfinite(rn_eq) && rn_eq < rn
+                        eq_ok = isfinite(rn_eq) && rn_eq < rn
+                        if eq_ok && check_heat_balance && has_weak_cut
+                            eq_ok = _logmean_balance_ok(
+                                ws.T_cur, ws.Tb, T_prev, m_prev, mu, inv_gm1, L, k_T,
+                                e_u_max_phys, k_dt, k_kap_hb, m_dt, m_kap_hb, k_L_row,
+                                comp_nodes, comp_offset, comp_vis, cid, e_cut_c,
+                                cut_res_c, cut_scale_c, nc, has_weak_cut, u_tol_hb,
+                                cut_tol_hb)
+                        end
+                        if eq_ok
                             n2_c = 2 * nc
                             @inbounds for k in 1:n2_c
                                 y[k] = y_trial[k]
@@ -2394,6 +2577,11 @@ function dual_mass_heat_step!(
                                 ws.m_cur[a] = exp(log_m_a)
                                 ws.T_cur[a] = exp(th_a)
                             end
+                            if check_heat_balance
+                                @inbounds for a in 1:nc
+                                    ws.Tb[a] = step[a]
+                                end
+                            end
                         end
                     end
                 end
@@ -2418,8 +2606,13 @@ function dual_mass_heat_step!(
 
         comp_converged = rn <= tol &&
                          _dual_mh_local_converged(
-            ws.m_cur, ws.T_cur, m_prev, T_prev, mu_buf, comp_nodes, comp_offset,
-            k_m, k_T, inv_gm1, e_store_m, e_store_u, nc, tol_cons)
+                             ws.m_cur, ws.T_cur, m_prev, T_prev, mu_buf, comp_nodes, comp_offset,
+                             k_m, k_T, inv_gm1, e_store_m, e_store_u, nc, tol_cons) &&
+                         (!check_heat_balance || _logmean_balance_ok(
+                             ws.T_cur, ws.Tb, T_prev, m_prev, mu, inv_gm1, L, k_T, e_u_max_phys,
+                             k_dt, k_kap_hb, m_dt, m_kap_hb, k_L_row, comp_nodes, comp_offset,
+                             comp_vis, cid, e_cut_c, cut_res_c, cut_scale_c,
+                             nc, has_weak_cut, u_tol_hb, cut_tol_hb))
         comp_iters = 0
         n2 = 2 * nc
 
@@ -2471,9 +2664,15 @@ function dual_mass_heat_step!(
                         if isfinite(rn_trial) && (rn_trial < rn ||
                             (rn_trial <= tol &&
                              _dual_mh_local_converged(
-                            ws.m_cur, ws.T_cur, m_prev, T_prev, mu_buf,
-                            comp_nodes, comp_offset, k_m, k_T, inv_gm1,
-                            e_store_m, e_store_u, nc, tol_cons)))
+                                 ws.m_cur, ws.T_cur, m_prev, T_prev, mu_buf,
+                                 comp_nodes, comp_offset, k_m, k_T, inv_gm1,
+                                 e_store_m, e_store_u, nc, tol_cons) &&
+                             (!check_heat_balance || _logmean_balance_ok(
+                                 ws.T_cur, ws.Tb, T_prev, m_prev, mu, inv_gm1, L, k_T,
+                                 e_u_max_phys, k_dt, k_kap_hb, m_dt, m_kap_hb, k_L_row,
+                                 comp_nodes, comp_offset, comp_vis, cid, e_cut_c,
+                                 cut_res_c, cut_scale_c, nc, has_weak_cut, u_tol_hb,
+                                 cut_tol_hb))))
                             accepted = true
                             break
                         end
@@ -2536,8 +2735,13 @@ function dual_mass_heat_step!(
 
                 if rn <= tol &&
                    _dual_mh_local_converged(
-                    ws.m_cur, ws.T_cur, m_prev, T_prev, mu_buf, comp_nodes,
-                    comp_offset, k_m, k_T, inv_gm1, e_store_m, e_store_u, nc, tol_cons)
+                       ws.m_cur, ws.T_cur, m_prev, T_prev, mu_buf, comp_nodes,
+                       comp_offset, k_m, k_T, inv_gm1, e_store_m, e_store_u, nc, tol_cons) &&
+                   (!check_heat_balance || _logmean_balance_ok(
+                       ws.T_cur, ws.Tb, T_prev, m_prev, mu, inv_gm1, L, k_T, e_u_max_phys,
+                       k_dt, k_kap_hb, m_dt, m_kap_hb, k_L_row, comp_nodes, comp_offset,
+                       comp_vis, cid, e_cut_c, cut_res_c, cut_scale_c,
+                       nc, has_weak_cut, u_tol_hb, cut_tol_hb))
                     comp_converged = true
                     comp_iters = it
                     break

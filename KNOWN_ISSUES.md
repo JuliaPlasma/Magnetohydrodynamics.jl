@@ -894,21 +894,7 @@
 - **kind:** found late
 - **found:** 2026-12-10 (`dual_mass_heat_step!` and `logmean_heat_step!` anti-correlated `(m, T)` scaling clause)
 
-### K77 · `dual_mass_heat_step!` accepts equilibrium `y_trial` at iteration 0 on a 4-cell two-stiff-cluster graph joined by a unit bridge
-
-- **location:** `src/integrators/positivity_solvers.jl` `function dual_mass_heat_step!(`
-- **evidence:** On the 4-cell chain graph with two stiff clusters joined by a unit bridge
-  (`w_12 = 2^60`, `w_34 = 2^50`, `w_23 = 1` in `Float64`; `w_12 = 2^30`, `w_34 = 2^24`, `w_23 = 1`
-  in `Float32`), `m_prev = ones(T, 4)`, `T_prev = T[1, 1, 2, 2]`, `dt = one(T)`, `D = zero(T)`,
-  `kappa = one(T)`, and `gamma = convert(T, 2)`, the uniform equilibrium trial state `y_trial`
-  (`T_out = fill(convert(T, 1.5), 4)`) passes the equilibrated residual tolerance at iteration `0`
-  (`Float64`: `residual_norm = 2.22e-16`; `Float32`: `residual_norm = 1.49e-8`) because the `O(1)`
-  unit bridge flux `2^-50` (`Float64`) / `2^-24` (`Float32`) in rows `3`–`4` lies below the
-  IEEE-754 `roundoff_floor`.
-- **kind:** found late
-- **found:** 2026-12-10 (`dual_mass_heat_step!` two-stiff-cluster unit-bridge limit clause)
-
-### K78 · `dual_mass_heat_step!` fails at `kappa = 0` under extreme mass-diffusion stiffness (`D = 1e20`/`1f10`) with non-uniform `mu`/`R` or 40-decade `T_prev`
+### K77 · `dual_mass_heat_step!` fails at `kappa = 0` under extreme mass-diffusion stiffness (`D = 1e20`/`1f10`) with non-uniform `mu`/`R` or 40-decade `T_prev`
 
 - **location:** `src/integrators/positivity_solvers.jl` `function dual_mass_heat_step!(`
 - **evidence:** On the 3-cell chain Laplacian `L = T[1 -1 0; -1 2 -1; 0 -1 1]` with
@@ -923,7 +909,7 @@
 - **kind:** found late
 - **found:** 2026-12-10 (`dual_mass_heat_step!` extreme-`D` `kappa = 0` limit clause)
 
-### K79 · `logmean_heat_step!` `Float16` `roundoff_floor` accepts iteration-0 `SUCCESS` with zero transfer on moderately stiff or long-chain `Float16` graphs
+### K78 · `logmean_heat_step!` `Float16` `roundoff_floor` accepts iteration-0 `SUCCESS` with zero transfer on moderately stiff or long-chain `Float16` graphs
 
 - **location:** `src/integrators/positivity_solvers.jl` `roundoff_floor = convert(T, 64) * eps(T) * sqrt(convert(T, nc)) * th_span *`
 - **evidence:** In `Float16`, `roundoff_floor = 64 * eps(Float16) * sqrt(nc) * th_span * T_hat_max`
