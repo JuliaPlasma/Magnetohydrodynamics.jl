@@ -924,3 +924,41 @@
   (`residual_norm = Float16(0.014046) <= 0.625`) with `T_next == T_prev`.
 - **kind:** found late
 - **found:** 2026-12-10 (`logmean_heat_step!` `Float16` precision limit clause)
+
+### K79 · `dual_mass_heat_step!` skips `_logmean_balance_ok` for tiny nonzero `0 < D << 1`, exiting at iteration 0 with zero transfer or false equilibrium on weak-cut bridged chains
+
+- **location:** `src/integrators/positivity_solvers.jl` `check_heat_balance = iszero(D_T) && !iszero(kappa_T)`
+- **evidence:** Because `dual_mass_heat_step!` enables `_logmean_balance_ok` only when
+  `iszero(D_T) && !iszero(kappa_T)`, passing tiny nonzero `D = nextfloat(zero(T))` bypasses
+  weak-cut heat-balance checks on 4-cell unit-bridge chains (`m_prev = ones(T, 4)`,
+  `kappa = one(T)`, `gamma = convert(T, 2)`): on `L16_32` (`w = Float16(32)`,
+  `Tp = Float16[1, 1, 2, 2]`), both `dt = Float16(1)` and `dt = Float16(1 / 32)` return
+  `SUCCESS` at `iterations = 0` (`residual_norm = Float16(0.0221)`) with `T_next == T_prev`
+  (zero heat transfer), whereas `D = Float16(0)` converges in `2` and `1` iterations
+  (`T_next[1] = Float16(1.32)` and `Float16(1.008)`); on `L32_18` (`w = ldexp(1.0f0, 18)`) and
+  `L64_46` (`w = ldexp(1.0, 46)`), matching-exponent steps (`dt = ldexp(one(T), -18)` /
+  `ldexp(one(T), -46)`, `Tp = T[1, 1, 1e4, 1e4]`) return `SUCCESS` at `iterations = 0`
+  (`residual_norm = 6.58475f-6` / `2.45302e-14`) with `T_next == T_prev` (whereas `D = zero(T)`
+  transfers heat to `T_next[1] = 1.00951f0` / `1.0 + 3.55e-11`), and `dt = one(T)` with
+  `Tp = T[1, 1, 2, 2]` accepts global equilibrium `T_next = T[1.5, 1.5, 1.5, 1.5]` at
+  `iterations = 0` (`residual_norm = 9.53765f-7` / `3.55305e-15`) instead of rejecting the
+  non-balanced `y_trial` (`LINESEARCH_FAILED` at `D = zero(T)`).
+- **kind:** found late
+- **found:** 2026-12-11 (`dual_mass_heat_step!` tiny-`D` weak-cut heat-balance clause)
+
+### K80 · `dual_mass_heat_step!` at `D = 0` with `rep_u > 0` hits `MAXITERS` after `y_trial` equilibrium rejection on extreme weak-cut graphs
+
+- **location:** `src/integrators/positivity_solvers.jl` `if eq_ok && check_heat_balance && has_weak_cut`
+- **evidence:** On 4-cell unit-bridge weak-cut chains (`m_prev = ones(T, 4)`, `dt = one(T)`,
+  `D = zero(T)`, `kappa = one(T)`, `gamma = convert(T, 2)`) where `rep_u > 0` triggers the
+  equilibrium trial and `_logmean_balance_ok` rejects it, damped Newton in
+  `dual_mass_heat_step!` stalls to `MAXITERS` (`200` iterations) without mutating the caller's
+  state whereas `logmean_heat_step!` converges: in `Float64` (`w = ldexp(1.0, 40)`,
+  `Tp = Float64[1, 1, ldexp(1.0, 54), ldexp(1.0, 54)]`), `dual_mass_heat_step!` returns
+  `MAXITERS` (`residual_norm = 4.30916e-5`) while `logmean_heat_step!` converges in `5`
+  iterations (`residual_norm = 6.23954e-17`, `T_next = [7.01401e15, 7.01401e15, 1.10004e16, 1.10004e16]`);
+  in `Float32` (`w = 4096.0f0`, `Tp = Float32[1, 1, 1.0f10, 1.0f10]`), `dual_mass_heat_step!`
+  returns `MAXITERS` (`residual_norm = 2.09666f-4`) while `logmean_heat_step!` converges in `4`
+  iterations (`residual_norm = 3.82134f-8`, `T_next = Float32[3.85591f9, 3.87768f9, 6.13241f9, 6.134f9]`).
+- **kind:** found late
+- **found:** 2026-12-11 (`dual_mass_heat_step!` extreme weak-cut `D = 0` clause)

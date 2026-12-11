@@ -3437,10 +3437,40 @@ end
                 mo_rev, To_d_rev, m16_c[perm], Tp16[perm], L16_c_rev, Float16(1);
                 D = Float16(0.25), kappa = Float16(1), gamma = Float16(2),
                 cross_coupling = :fickian)
-            @test rdc_fwd.converged && rdc_fwd.iterations >= 1
-            @test rdc_rev.converged && rdc_rev.iterations >= 1
+            @test rdc_fwd.converged && rdc_rev.converged
+            @test rdc_fwd.iterations >= 1 && rdc_rev.iterations >= 1
             @test isapprox(mo_fwd, mo_rev[perm]; rtol = Float16(8) * eps(Float16))
             @test isapprox(To_d_fwd, To_d_rev[perm]; rtol = Float16(8) * eps(Float16))
+
+            # Wide temperature contrast triggers the Backward-Euler predictor in dual_mass_heat_step!;
+            # using symmetric implied diagonal preserves vertex-order invariance and energy conservation
+            # at D = 0 and D = 0.25 (raw asymmetric L violates energy by >13% at iter 0).
+            Tp16_wide = Float16[1, 1, 2048, 2048]
+            for D_val in (Float16(0), Float16(0.25))
+                cc = iszero(D_val) ? :diagonal : :fickian
+                mf_w = zeros(Float16, 4)
+                Tf_w = zeros(Float16, 4)
+                mr_w = zeros(Float16, 4)
+                Tr_w = zeros(Float16, 4)
+                rf_w = dual_mass_heat_step!(
+                    mf_w, Tf_w, m16, Tp16_wide, L16, Float16(0.5);
+                    D = D_val, kappa = Float16(1), gamma = Float16(2), cross_coupling = cc)
+                rr_w = dual_mass_heat_step!(
+                    mr_w, Tr_w, m16, Tp16_wide[perm], L16_rev, Float16(0.5);
+                    D = D_val, kappa = Float16(1), gamma = Float16(2), cross_coupling = cc)
+                @test rf_w.converged && rr_w.converged
+                if !iszero(D_val)
+                    @test rf_w.iterations == 0 && rr_w.iterations == 0
+                end
+                @test eltype(mf_w) === Float16 && eltype(Tf_w) === Float16
+                @test all(isfinite, mf_w) && all(mf_w .> Float16(0))
+                @test all(isfinite, Tf_w) && all(Tf_w .> Float16(0))
+                @test isapprox(mf_w, mr_w[perm]; rtol = Float16(8) * eps(Float16))
+                @test isapprox(Tf_w, Tr_w[perm]; rtol = Float16(8) * eps(Float16))
+                U0_w = sum(Float32.(m16) .* Float32.(Tp16_wide))
+                U1_w = sum(Float32.(mf_w) .* Float32.(Tf_w))
+                @test abs(U1_w - U0_w) / U0_w <= Float32(4 * eps(Float16))
+            end
         end
 
         for (T, w_end) in ((Float64, ldexp(1.0, 46)), (Float32, ldexp(1.0f0, 18)))
@@ -3580,6 +3610,76 @@ end
             end
             J_ad = ForwardDiff.jacobian(res_fn, Tc_p)
             @test norm(J_ana .- J_ad) <= convert(T, 8) * eps(T) * opnorm(J_ad)
+
+            # Perturbed-diagonal complete graph with wide Tp in dual_mass_heat_step!
+            hi_p = T === Float64 ? ldexp(one(T), 55) : ldexp(one(T), 25)
+            Tp_dp = T[hi_p, one(T), one(T), one(T)]
+            m_dp = ones(T, 4)
+            mo_dp = zeros(T, 4)
+            To_dp = zeros(T, 4)
+            r_dp = dual_mass_heat_step!(
+                mo_dp, To_dp, m_dp, Tp_dp, L_p, convert(T, 100);
+                D = zero(T), kappa = one(T), gamma = convert(T, 2))
+            @test r_dp.converged
+            @test eltype(mo_dp) === T && eltype(To_dp) === T
+            @test all(isfinite, mo_dp) && all(mo_dp .> zero(T))
+            @test all(isfinite, To_dp) && all(To_dp .> zero(T))
+            @test isapprox(sum(mo_dp .* To_dp), sum(m_dp .* Tp_dp);
+                rtol = T === Float64 ? 1e-12 : 1.0f-4)
+        end
+
+        # Perturbed-diagonal Laplacians in dual_mass_heat_step! (Float16 33-node star and 2x2)
+        let
+            m_star = ones(Float16, n_star)
+            mo_s0 = zeros(Float16, n_star)
+            To_s0 = zeros(Float16, n_star)
+            r_s0 = dual_mass_heat_step!(
+                mo_s0, To_s0, m_star, Tp_star, L_star, Float16(100);
+                D = Float16(0), kappa = Float16(1), gamma = Float16(2))
+            @test r_s0.converged
+            @test eltype(mo_s0) === Float16 && eltype(To_s0) === Float16
+            @test all(isfinite, mo_s0) && all(mo_s0 .> Float16(0))
+            @test all(isfinite, To_s0) && all(To_s0 .> Float16(0))
+            U0_s0 = sum(Float32.(m_star) .* Float32.(Tp_star))
+            U1_s0 = sum(Float32.(mo_s0) .* Float32.(To_s0))
+            @test abs(U1_s0 - U0_s0) / U0_s0 <= Float32(4 * eps(Float16))
+
+            Tp_star_hi = fill(Float16(1), n_star)
+            Tp_star_hi[1] = Float16(2048)
+            mo_s1 = zeros(Float16, n_star)
+            To_s1 = zeros(Float16, n_star)
+            r_s1 = dual_mass_heat_step!(
+                mo_s1, To_s1, m_star, Tp_star_hi, L_star, Float16(100);
+                D = Float16(0.25), kappa = Float16(1), gamma = Float16(2),
+                cross_coupling = :fickian)
+            @test r_s1.converged
+            @test eltype(mo_s1) === Float16 && eltype(To_s1) === Float16
+            @test all(isfinite, mo_s1) && all(mo_s1 .> Float16(0))
+            @test all(isfinite, To_s1) && all(To_s1 .> Float16(0))
+
+            mo_d2 = zeros(Float16, 2)
+            To_d2 = zeros(Float16, 2)
+            r_d2 = dual_mass_heat_step!(
+                mo_d2, To_d2, ones(Float16, 2), Float16[1, 2048], L16_d, Float16(100);
+                D = Float16(0), kappa = Float16(1), gamma = Float16(2))
+            @test r_d2.converged
+            @test eltype(mo_d2) === Float16 && eltype(To_d2) === Float16
+            @test abs(Float32(sum(mo_d2 .* To_d2)) - 2049.0f0) / 2049.0f0 <=
+                  Float32(4 * eps(Float16))
+
+            # _pos_implied_row_scale Float16 mantissa carry branch (m_La >= 2 -> k1 == 1, m1 == 1)
+            w_carry = Float16[1.0, 0.999, 0.0006]
+            L_c16 = zeros(Float16, 4, 4)
+            for (j, wj) in zip(2:4, w_carry)
+                L_c16[1, j] = -wj
+                L_c16[j, 1] = -wj
+                L_c16[j, j] = wj
+                L_c16[1, 1] += wj
+            end
+            k1, m1 = Magnetohydrodynamics._pos_implied_row_scale(
+                L_c16, [1, 2, 3, 4], 0, 4, 1)
+            @test k1 == 1 && m1 == one(Float16)
+            @test ldexp(m1, k1) == Float16(2)
         end
     end
 
@@ -3784,6 +3884,7 @@ end
                 mo_k77, To_k77, mp_d, Tp_d, L_k77, one(T);
                 D = zero(T), kappa = one(T), gamma = convert(T, 2), workspace = ws_dm)
             @test !r_k77.converged
+            @test r_k77.status == GeometricSolvers.LINESEARCH_FAILED
             @test mo_k77 == m_sent && To_k77 == T_sent
 
             if Base.JLOptions().check_bounds != 1
@@ -3818,8 +3919,41 @@ end
         r32_18 = dual_mass_heat_step!(
             mo32_18, To32_18, ones(Float32, 4), Float32[1, 1, 2, 2], L32_18, 1.0f0;
             D = 0.0f0, kappa = 1.0f0, gamma = 2.0f0)
-        @test !r32_18.converged ||
+        @test (!r32_18.converged && r32_18.status == GeometricSolvers.LINESEARCH_FAILED) ||
               (r32_18.iterations >= 1 && To32_18[1] < 1.4f0 && To32_18[4] > 1.6f0)
+
+        # Iter-0 BE weak-cut D = 0 with rejected y_trial restores ws.Tb across Float16, Float32, Float64
+        for (T, ws_val, ww_val, Tp_val) in (
+            (Float16, Float16(1024), Float16(2.0^-8), Float16[1, 1, 2048, 2048]),
+            (Float32, ldexp(1.0f0, 20), 1.0f-10,
+            Float32[1, 1, ldexp(1.0f0, 25), ldexp(1.0f0, 25)]),
+            (Float64, ldexp(1.0, 45), 1e-20,
+            Float64[1.0, 1.0, ldexp(1.0, 54), ldexp(1.0, 54)])
+        )
+            L_tb = T[ws_val -ws_val 0 0;
+                     -ws_val (ws_val + ww_val) -ww_val 0;
+                     0 -ww_val (ws_val + ww_val) -ws_val;
+                     0 0 -ws_val ws_val]
+            m_tb = ones(T, 4)
+            mo_tb = zeros(T, 4)
+            To_tb = zeros(T, 4)
+            r_tb = dual_mass_heat_step!(
+                mo_tb, To_tb, m_tb, Tp_val, L_tb, one(T);
+                D = zero(T), kappa = one(T), gamma = convert(T, 2))
+            @test r_tb.converged && r_tb.iterations == 0
+            @test eltype(mo_tb) === T && eltype(To_tb) === T
+            @test all(isfinite, mo_tb) && all(mo_tb .> zero(T))
+            @test all(isfinite, To_tb) && all(To_tb .> zero(T))
+            @test To_tb[1] < convert(T, 10)
+            if T === Float16
+                U0_tb = sum(Float32.(m_tb) .* Float32.(Tp_val))
+                U1_tb = sum(Float32.(mo_tb) .* Float32.(To_tb))
+                @test abs(U1_tb - U0_tb) / U0_tb <= Float32(4 * eps(Float16))
+            else
+                @test isapprox(sum(mo_tb .* To_tb), sum(m_tb .* Tp_val);
+                    rtol = T === Float64 ? 1e-12 : 1.0f-5)
+            end
+        end
 
         # Workspace alias guards cover the Float64 cluster scratch buffers
         ws_lm_al = LogMeanHeatWorkspace{Float64}(4)
