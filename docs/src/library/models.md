@@ -16,6 +16,10 @@ CompositeDissipation
 JorekViscosity
 NewtonianViscosity
 OnsagerDiffusion
+MetriplecticDoubleBracket
+GlobalRelaxation
+StateDependentClosure
+ConvexDissipationPotential
 ```
 
 ## Spatial Field Models
@@ -28,6 +32,8 @@ ToroidalMHDPotential
 ToroidalMHDClebsch
 MetriplecticMHDPotential
 MetriplecticMHDVelocity
+MetriplecticMHDClebsch
+MetriplecticMHDAugmentedClebsch
 ```
 
 ## Model Contract and Diagnostics
@@ -48,6 +54,7 @@ logmean
 dg_internal_energy
 reconstruct_potential
 momentum_map
+reinitialize_labels!
 invariants
 verify_structure
 blob_metriplectic_mhd

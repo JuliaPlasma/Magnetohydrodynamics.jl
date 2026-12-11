@@ -637,7 +637,154 @@
 - **kind:** found late
 - **found:** 2026-12-09 (`leray_project!` idempotency and extreme density-contrast clause)
 
-### K59 · High-order `JorekViscosity(1e-4; order = 2)` at `dt = 0.05` exceeds default `f_abstol` roundoff floor on `DiscreteGradient` and `MetriplecticStrangSplitting`
+### K59 · Literal negative integer powers on `_ScalarDual`/`_ScalarDual2` lower via `Base.literal_pow` to `inv(a)^k`, overflowing intermediate `inv(a).d12`
+
+- **location:** `src/models/metriplectic_relaxation.jl` `function Base.:^(a::_ScalarDual2{R}, n::Integer)`
+- **evidence:** Evaluating `SD2{Float32}(1.0f10, 1.0f35, 1.0f35, 0.0f0)^(-2)` with a literal
+  exponent lowers to `Base.literal_pow(^, a, Val(-2)) = inv(a)^2`, overflowing `inv(a).d12` to
+  `Inf32` (matching `ForwardDiff.Dual`), whereas binding a runtime integer exponent (`n = -2; a^n`)
+  dispatches to `Base.:^(a, n::Integer)` and returns the finite scaled value `6.0f30` (and `1.2f21`
+  for `n = -3`). Custom-potential authors should bind an integer exponent variable (`n = -2; a^n`)
+  instead of writing literal negative powers such as `a^(-2)` to avoid mixed-tangent overflow
+  during `jvp!` and `dg_jvp!`; overloading non-public `Base.literal_pow` is disallowed by
+  `ExplicitImports.check_all_qualified_accesses_are_public`.
+- **kind:** defect
+- **found:** 2026-12-08 (`ConvexDissipationPotential` custom-AD clause)
+
+### K60 · `_ScalarDual2` division `/` tests do not isolate direct scaled quotient from `a * inv(b)`
+
+- **location:** `src/models/metriplectic_relaxation.jl` `function Base.:/(a::_ScalarDual2{R}, b::_ScalarDual2{R})`
+- **evidence:** Replacing the scaled quotient path in `Base.:/(a::_ScalarDual2{R}, b::_ScalarDual2{R})`
+  with `return a * inv(b)` leaves all tests in `test/models/metriplectic_relaxation.jl` passing,
+  because the test suite does not exercise an extreme-scale quotient `a / b` where `inv(b)`
+  overflows or underflows intermediate derivatives while the direct scaled 5-term quotient remains
+  finite.
+- **kind:** missing test
+- **found:** 2026-12-09 (`ConvexDissipationPotential` custom-AD clause)
+
+### K61 · `_ScalarDual2` constant-exponent power `^` tests do not catch dropping the `iszero(m_a1a2)` guard
+
+- **location:** `src/models/metriplectic_relaxation.jl` `function Base.:^(a::_ScalarDual2{R}, b::_ScalarDual2{R})`
+- **evidence:** Replacing `if iszero(m_a1a2)` with `if false` in the constant-exponent branch of
+  `Base.:^(a::_ScalarDual2{R}, b::_ScalarDual2{R})` leaves all tests in
+  `test/models/metriplectic_relaxation.jl` passing, because no test exercises a constant-exponent
+  `_ScalarDual2` power `a^b` with `iszero(m_a1a2)` where the unguarded `m_p2` / `m_d2f` path
+  differs from the early zero return.
+- **kind:** missing test
+- **found:** 2026-12-09 (`ConvexDissipationPotential` custom-AD clause)
+
+### K62 · `_sol_dual_eval` overflows `ForwardDiff.Dual` partials in `Tv` when forming unscaled `beta * XR` and `beta * XZ` at extreme `Tv` or `kappa`
+
+- **location:** `src/models/metriplectic_relaxation.jl` `beta = (kappa * sqrtT) / (alpha_fs * nv)`
+- **evidence:** In `_sol_dual_eval`, computing `beta = (kappa * sqrtT) / (alpha_fs * nv)`,
+  `bx = beta * XR`, and `bz = beta * XZ` without factoring out large powers overflows
+  `ForwardDiff.Dual` partials to `Inf`/`NaN` when differentiating with respect to `Tv` at extreme
+  `Tv` or `kappa`: evaluating `_sol_flux_jvp` with `ForwardDiff.Dual(Tv, one(T))` returns
+  `dj_Tv = NaN32` at `Float32` `Tv = ldexp(1.0f0, -40)`, `kappa = 1.0f12`, `nv = 1.0f0` and `NaN`
+  at `Float64` `Tv = ldexp(1.0, -450)`, `kappa = 1.0`, `nv = 1.0`.
+- **kind:** found late
+- **found:** 2026-12-10 (`ConvexDissipationPotential` SOL flux-limiter JVP clause)
+
+### K63 · `Base.muladd` on `_ScalarDual` and `_ScalarDual2` computes unscaled derivative combinations that overflow to `Inf` on `floatmax` cancellation inputs
+
+- **location:** `src/models/metriplectic_relaxation.jl` `return _ScalarDual{R}(muladd(a.val, b.val, c.val),`
+- **evidence:** Unlike `Base.fma`, `Base.muladd` on `_ScalarDual` and `_ScalarDual2` evaluates
+  `a.deriv * b.val + a.val * b.deriv + c.deriv` and the corresponding 5-term `d12` expression in
+  plain `R` arithmetic without `(mantissa, exponent)` scaling. Calling
+  `muladd(_ScalarDual{Float64}(floatmax(Float64), 0.0), _ScalarDual{Float64}(0.5625, 1.5), _ScalarDual{Float64}(-0.75 * floatmax(Float64), 0.0))`
+  and the analogous `_ScalarDual2` `floatmax` cancellation input therefore overflows the derivative
+  component to `Inf`.
+- **kind:** found late
+- **found:** 2026-12-10 (`ConvexDissipationPotential` custom-AD clause)
+
+### K64 · Non-`AbstractFloat` fallback of `Base.fma` on `_ScalarDual` and `_ScalarDual2` computes derivative sums without `fma`, losing exact cancellation under `ForwardDiff.Dual`
+
+- **location:** `src/models/metriplectic_relaxation.jl` `fma(a.val, b.val, c.val), a.deriv * b.val + a.val * b.deriv + c.deriv)`
+- **evidence:** When `R` is not an `AbstractFloat` (for example `R === ForwardDiff.Dual` when
+  differentiating `residual!` with `ForwardDiff`), the fallback branch of `Base.fma` on
+  `_ScalarDual{R}` and `_ScalarDual2{R}` evaluates `a.deriv * b.val + a.val * b.deriv + c.deriv`
+  (and the analogous `d1`, `d2`, and `d12` sums) without `fma` or scaled expansion summation.
+  Differentiating a custom `ConvexDissipationPotential` that relies on exact FMA cancellation
+  (such as `(1 + eps(T)) * (1 - eps(T)) - 1 == -eps(T)^2`) through `ForwardDiff.Dual` therefore
+  loses exact `-eps(T)^2` cancellation in the derivative components.
+- **kind:** found late
+- **found:** 2026-12-10 (`ConvexDissipationPotential` custom-AD clause)
+
+### K65 · `MetriplecticMHDPotential` `_verify_metriplectic_jvp` finite-difference `fd_scale` overflows to `Inf` on near-`floatmin` and extreme low-density / high-potential states
+
+- **location:** `src/models/metriplectic_mhd.jl` `function _verify_metriplectic_jvp(` (called by `src/models/metriplectic_mhd.jl` `function _verify_jvp(`)
+- **evidence:** `MetriplecticMHDPotential` and the Clebsch models use separate `_verify_jvp`
+  implementations; `MetriplecticMHDPotential`'s `_verify_metriplectic_jvp` divides
+  `norm(r_plus) + norm(r_minus)` by `2 * h_half`. On a `4×4` `p = 2` uniform mesh
+  (`[9.5, 10.5] × [-0.5, 0.5]`) at `n_bg = floatmin(Float64) * 1.7e3`, `T_bg = 1.0`,
+  `phi0 = 1.3e-3` (`blobs = ()`), the positive-density step clamp produces a subnormal step
+  `h = 1.30076e-308` (`h / 2 = 6.50382e-309`), so `(norm(r_plus) + norm(r_minus)) / (2 * h_half)`
+  overflows `fd_scale` to `Inf` and `_verify_jvp` returns `(false, NaN)` on
+  `MetriplecticMHDPotential` even though `_verify_invariants` passes (`energy = 1.25e-16`). The
+  same `fd_scale` overflow also triggers on extreme low-density / high-potential opposite-scale
+  states (`Float64`: `n_bg = 1e-160`, `T_bg = 1.0`, `phi0 = 1e80`; `Float32`: `n_bg = 1f-20`,
+  `T_bg = 1f0`, `phi0 = 1f12`).
+- **kind:** found late
+- **found:** 2026-12-09 (`MetriplecticMHDPotential` `verify_structure` extreme-scale clause)
+
+### K66 · `MetriplecticMHDPotential` `_verify_invariants` forms unscaled `ml2_scale`, `sl2_scale`, and `ms_scale` that overflow to `Inf` near `1e120`
+
+- **location:** `src/models/metriplectic_mhd.jl` `function _verify_invariants(`
+- **evidence:** On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) with
+  `MetriplecticMHDPotential` at `n_bg = 1.3e120`, `T_bg = 1.7e120`, `phi0 = 1.1e60` (`blobs = ()`),
+  `sl2_scale = 2 * norm(stilde) * norm(r_st)` overflows to `Inf`, causing `_verify_invariants`
+  and `verify_structure` to return `false` (`stilde_l2 = 1.91e-16`, `energy = 5.84e-16`).
+- **kind:** found late
+- **found:** 2026-12-09 (`MetriplecticMHDPotential` `_verify_invariants` extreme-scale clause)
+
+### K67 · `MetriplecticMHDPotential` `invariants` and `_verify_invariants` form unscaled `kinetic_energy` and `ke_quad` that lose precision or underflow/overflow at extreme `phi` scales
+
+- **location:** `src/models/metriplectic_mhd.jl` `function invariants(model::MetriplecticMHDPotential{T}` and `src/models/metriplectic_mhd.jl` `function _verify_invariants(`
+- **evidence:** On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) with
+  `MetriplecticMHDPotential`: at `(n_bg = 1.0, T_bg = 1e160, phi0 = 1e-160)` (`Float64`),
+  unscaled `dot(phi, w.tmp_d)` and `p_R.^2 + p_Z.^2` lose subnormal mantissa bits, giving
+  `ke = 2.47504e-317` and `_verify_invariants` `energy = 3.59e-6` (`1.51e-6` with two blobs)
+  with `passed === false`; at `(n_bg = 1e150, T_bg = 1.0, phi0 = 1e-165)` (`Float64`) and
+  `(n_bg = 1f15, T_bg = 1f0, phi0 = 1f-25)` (`Float32`), true kinetic energy is normal
+  (`2.47504e-177` and `2.47504f-32`) while unscaled `p_R.^2 + p_Z.^2` underflows `ke_quad` to
+  `0`, causing `_verify_invariants` to fail with `energy = 1.0`.
+- **kind:** found late
+- **found:** 2026-12-09 (`MetriplecticMHDPotential` `invariants` and `_verify_invariants` extreme-scale clause)
+
+### K68 · Discrete-gradient thermodynamics helpers multiply `V_eff` outside `exp(...)`, overflowing to `Inf`/`NaN` at extreme `gamma` when `V_eff * exp(...)` is finite
+
+- **location:** `src/models/thermodynamics.jl` `function _dg_s_step_val(`, `src/models/thermodynamics.jl` `function _dg_s_step_with_partials(`, `src/models/thermodynamics.jl` `function _dg_m_step_val(`, and `src/models/thermodynamics.jl` `function _dg_m_step_with_partials(`
+- **evidence:** The shared discrete-gradient helpers evaluate `V_eff * exp(...)` instead of folding
+  `log(V_eff)` inside `exp(...)`. On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) at
+  `gamma = 101.0`, `m .= 2.0`, `stilde .= 13.0` (`V_q[1] = 1.5777972472810775e-198`),
+  `invariants`, `residual!`, and `jvp!` remain finite (`internal_energy = 7.038011528408155e112`,
+  `min_temperature = 2.45437590909682e108`), whereas
+  `dg_internal_energy(2.0, 13.0, 2.0, 13.0, V_q[1], 101.0)` returns
+  `(-Inf, 3.912586909354758e116)`, `_dg_m_step_with_partials(2.0, 2.0, 13.0, V_q[1], 101.0)`
+  returns `(-Inf, Inf, NaN)`, `_dg_s_step_val(2.0, 14.5, 14.5, V_q[1], 101.0)` returns `Inf`,
+  `_dg_s_step_with_partials(2.0, 14.5, 14.5, V_q[1], 101.0)` returns `(Inf, -Inf, Inf)`,
+  `dg_residual!` produces `36` `Inf` entries on `MetriplecticMHDAugmentedClebsch` (`16` `NaN` on
+  `MetriplecticMHDPotential`), and `dg_jvp!` produces `36` `NaN` entries on
+  `MetriplecticMHDAugmentedClebsch`.
+- **kind:** found late
+- **found:** 2026-12-10 (PR #18)
+
+### K69 · `_has_injective_dest` treats non-`SubArray` structured array wrappers such as `vec(Symmetric(...))` as injective destinations in `reinitialize_labels!`
+
+- **location:** `src/models/metriplectic_clebsch_mhd.jl` `function _has_injective_dest(a::AbstractArray)` (called by `src/models/metriplectic_clebsch_mhd.jl` `function reinitialize_labels!(`)
+- **evidence:** The fallback `_has_injective_dest(a::AbstractArray)` recurses into `parent(a)`
+  without inspecting wrapper-induced aliasing outside `SubArray`. On a `3×3` `p = 1`
+  `MetriplecticMHDAugmentedClebsch` (`n = 132`), `S = Symmetric(ones(12, 12))` and
+  `sv = view(vec(S), 1:132)` both return `_has_injective_dest(...) === true` because `parent(S)` is
+  a `Matrix{Float64}`; `reinitialize_labels!(sv, model)` therefore passes the destination aliasing
+  guard, performs the staged reconstruction and `project_constraints!`, and fails during the final
+  `copyto!(u, u_tmp)` with
+  `ArgumentError("Cannot set a non-diagonal index in a symmetric matrix")` (and would allow aliased
+  writes on a mutable custom non-`SubArray` aliasing wrapper).
+- **kind:** found late
+- **found:** 2026-12-10 (PR #18)
+
+### K70 · High-order `JorekViscosity(1e-4; order = 2)` at `dt = 0.05` exceeds default `f_abstol` roundoff floor on `DiscreteGradient` and `MetriplecticStrangSplitting`
 
 - **location:** `src/models/metriplectic_dissipation.jl` `function _add_jorek_residual!(`
 - **evidence:** On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) with
@@ -656,7 +803,7 @@
 - **kind:** found late
 - **found:** 2026-12-08 (`MetriplecticStrangSplitting` hyperviscosity clause)
 
-### K60 · `dual_mass_heat_step!` with strong `:fickian` Soret cross-coupling (`D = 1`) fails to converge on extreme temperature-contrast profiles without `D`-homotopy globalization
+### K71 · `dual_mass_heat_step!` with strong `:fickian` Soret cross-coupling (`D = 1`) fails to converge on extreme temperature-contrast profiles without `D`-homotopy globalization
 
 - **location:** `src/integrators/positivity_solvers.jl` `function dual_mass_heat_step!(`
 - **evidence:** On the 4-cell chain Laplacian with `m_prev = ones(T, 4)`, `D = 1`, `kappa = 1`,
@@ -681,7 +828,7 @@
 - **kind:** found late
 - **found:** 2026-12-09 (`dual_mass_heat_step!` wide-range Soret cross-coupling clause)
 
-### K61 · `dual_mass_heat_step!` fails with `LINESEARCH_FAILED` in the ultra-stiff `:fickian` regime `alpha_D >> alpha_kappa >> 1`
+### K72 · `dual_mass_heat_step!` fails with `LINESEARCH_FAILED` in the ultra-stiff `:fickian` regime `alpha_D >> alpha_kappa >> 1`
 
 - **location:** `src/integrators/positivity_solvers.jl` `function dual_mass_heat_step!(`
 - **evidence:** On the 4-cell chain Laplacian with `m_prev = T[1, 2, 1.5, 0.8]`,
@@ -694,7 +841,7 @@
 - **kind:** found late
 - **found:** 2026-12-09 (`dual_mass_heat_step!` non-power-of-two `mu`/`R` scaling clause)
 
-### K62 · `logmean_heat_step!` returns `SINGULAR` in ultra-stiff regimes because it lacks conservation-row replacement
+### K73 · `logmean_heat_step!` returns `SINGULAR` in ultra-stiff regimes because it lacks conservation-row replacement
 
 - **location:** `src/integrators/positivity_solvers.jl` `function logmean_heat_step!(`
 - **evidence:** On the 4-cell chain Laplacian with `T_prev = T[1, 4, 2, 1.5]` and
@@ -707,7 +854,7 @@
 - **kind:** found late
 - **found:** 2026-12-09 (`logmean_heat_step!` ultra-stiff limit clause)
 
-### K63 · `dual_mass_heat_step!` returns `NONFINITE` at iteration 0 when `T_prev` spans the full `[nextfloat(zero(T)), floatmax(T)]` exponent range simultaneously
+### K74 · `dual_mass_heat_step!` returns `NONFINITE` at iteration 0 when `T_prev` spans the full `[nextfloat(zero(T)), floatmax(T)]` exponent range simultaneously
 
 - **location:** `src/integrators/positivity_solvers.jl` `function _pos_scale_exp(`
 - **evidence:** On the 4-cell chain Laplacian with `m_prev = ones(T, 4)`,
@@ -719,7 +866,7 @@
 - **kind:** found late
 - **found:** 2026-12-09 (`dual_mass_heat_step!` full-range temperature scaling clause)
 
-### K64 · `_viscous_solve_heating!` returns `NONFINITE` on negative B-spline `m_prev` with quadrature `m_q` spanning subnormals to `~1e304`
+### K75 · `_viscous_solve_heating!` returns `NONFINITE` on negative B-spline `m_prev` with quadrature `m_q` spanning subnormals to `~1e304`
 
 - **location:** `src/integrators/metriplectic_splitting.jl` `function _viscous_solve_heating!(`
 - **evidence:** On a `6×6` `p = 2` `MetriplecticMHDPotential` with `JorekViscosity(0.08)`,
@@ -732,7 +879,7 @@
 - **kind:** found late
 - **found:** 2026-12-09 (`viscous_substep!` negative B-spline control-coefficient clause)
 
-### K65 · `dual_mass_heat_step!` and `logmean_heat_step!` stall on anti-correlated `(m, T)` profiles with opposing multi-decade scales
+### K76 · `dual_mass_heat_step!` and `logmean_heat_step!` stall on anti-correlated `(m, T)` profiles with opposing multi-decade scales
 
 - **location:** `src/integrators/positivity_solvers.jl` `function dual_mass_heat_step!(`
 - **evidence:** On the 2-cell Laplacian `L = T[1 -1; -1 1]` with `dt = one(T)`, `D = zero(T)`,
@@ -747,7 +894,7 @@
 - **kind:** found late
 - **found:** 2026-12-10 (`dual_mass_heat_step!` and `logmean_heat_step!` anti-correlated `(m, T)` scaling clause)
 
-### K66 · `dual_mass_heat_step!` accepts equilibrium `y_trial` at iteration 0 on a 4-cell two-stiff-cluster graph joined by a unit bridge
+### K77 · `dual_mass_heat_step!` accepts equilibrium `y_trial` at iteration 0 on a 4-cell two-stiff-cluster graph joined by a unit bridge
 
 - **location:** `src/integrators/positivity_solvers.jl` `function dual_mass_heat_step!(`
 - **evidence:** On the 4-cell chain graph with two stiff clusters joined by a unit bridge
@@ -761,7 +908,7 @@
 - **kind:** found late
 - **found:** 2026-12-10 (`dual_mass_heat_step!` two-stiff-cluster unit-bridge limit clause)
 
-### K67 · `dual_mass_heat_step!` fails at `kappa = 0` under extreme mass-diffusion stiffness (`D = 1e20`/`1f10`) with non-uniform `mu`/`R` or 40-decade `T_prev`
+### K78 · `dual_mass_heat_step!` fails at `kappa = 0` under extreme mass-diffusion stiffness (`D = 1e20`/`1f10`) with non-uniform `mu`/`R` or 40-decade `T_prev`
 
 - **location:** `src/integrators/positivity_solvers.jl` `function dual_mass_heat_step!(`
 - **evidence:** On the 3-cell chain Laplacian `L = T[1 -1 0; -1 2 -1; 0 -1 1]` with
@@ -776,7 +923,7 @@
 - **kind:** found late
 - **found:** 2026-12-10 (`dual_mass_heat_step!` extreme-`D` `kappa = 0` limit clause)
 
-### K68 · `logmean_heat_step!` `Float16` `roundoff_floor` accepts iteration-0 `SUCCESS` with zero transfer on moderately stiff or long-chain `Float16` graphs
+### K79 · `logmean_heat_step!` `Float16` `roundoff_floor` accepts iteration-0 `SUCCESS` with zero transfer on moderately stiff or long-chain `Float16` graphs
 
 - **location:** `src/integrators/positivity_solvers.jl` `roundoff_floor = convert(T, 64) * eps(T) * sqrt(convert(T, nc)) * th_span *`
 - **evidence:** In `Float16`, `roundoff_floor = 64 * eps(Float16) * sqrt(nc) * th_span * T_hat_max`
