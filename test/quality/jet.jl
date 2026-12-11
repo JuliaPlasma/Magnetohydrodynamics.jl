@@ -768,6 +768,107 @@ end
     end
 end
 
+@testset "JET report_opt on MetriplecticMHDPotential relaxation dissipation hot paths" begin
+    _jet_wall_alpha(R, Z) = sin(pi * (R - 9.5))^2 * sin(pi * (Z + 0.5))^2
+    _jet_eta(z) = oftype(z.phi, 1e-3) * (one(z.phi) + oftype(z.phi, 2.0) * z.phi)
+    _jet_zb(z) = oftype(z.T, 1e-3) * (one(z.T) + oftype(z.T, 0.1) * z.T)
+    _jet_al(z) = oftype(z.phi, 1e-4) * (one(z.phi) + z.phi * z.phi)
+    _jet_pot(X, z) = oftype(z.T, 0.01) * z.T * z.T * (X[1] * X[1] + X[2] * X[2])
+
+    for T in (Float64, Float32)
+        mR = UniformMesh(5, convert(T, 9.5) .. convert(T, 10.5))
+        mZ = UniformMesh(5, convert(T, -0.5) .. convert(T, 0.5))
+
+        ops = (
+            MetriplecticDoubleBracket(convert(T, 1e-4)),
+            MetriplecticDoubleBracket(_jet_wall_alpha),
+            GlobalRelaxation(convert(T, 0.2); weight = :mu),
+            GlobalRelaxation(convert(T, 5e-5); weight = :V),
+            StateDependentClosure(eta = _jet_eta, zeta_b = _jet_zb, alpha = _jet_al),
+            StateDependentClosure(zeta_b = _jet_zb),
+            ConvexDissipationPotential(; kappa = convert(T, 0.015), alpha_fs = convert(T, 0.3)),
+            ConvexDissipationPotential(_jet_pot),
+            CompositeDissipation(
+                MetriplecticDoubleBracket(convert(T, 1e-4)),
+                GlobalRelaxation(convert(T, 0.2); weight = :mu),
+                StateDependentClosure(eta = _jet_eta, zeta_b = _jet_zb, alpha = _jet_al),
+                ConvexDissipationPotential(; kappa = convert(T, 0.015), alpha_fs = convert(T, 0.3))
+            )
+        )
+
+        for op in ops
+            m = MetriplecticMHDPotential(mR, mZ, 2; dissipation = op)
+            n = state_length(m)
+            u = zeros(T, n)
+            u2 = zeros(T, n)
+            v = zeros(T, n)
+            out = zeros(T, n)
+
+            r_res = JET.report_opt(
+                residual!, (typeof(out), typeof(m), typeof(u));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_res))
+
+            r_jvp = JET.report_opt(
+                jvp!, (typeof(out), typeof(m), typeof(u), typeof(v));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_jvp))
+
+            r_dgr = JET.report_opt(
+                Magnetohydrodynamics.dg_residual!,
+                (typeof(out), typeof(m), typeof(u), typeof(u2), T);
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_dgr))
+
+            r_dgj = JET.report_opt(
+                Magnetohydrodynamics.dg_jvp!,
+                (typeof(out), typeof(m), typeof(u), typeof(u2), typeof(v), T);
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_dgj))
+        end
+
+        for cdp_op in (
+            ConvexDissipationPotential(; kappa = convert(T, 0.015), alpha_fs = convert(T, 0.3)),
+            ConvexDissipationPotential(_jet_pot)
+        )
+            m_dir = MetriplecticMHDPotential(
+                mR, mZ, 2; dissipation = cdp_op, wall_bc = :dirichlet)
+            n = state_length(m_dir)
+            u = zeros(T, n)
+            u2 = zeros(T, n)
+            v = zeros(T, n)
+            out = zeros(T, n)
+
+            r_mass = JET.report_opt(
+                mass_apply!, (typeof(out), typeof(m_dir), typeof(u));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_mass))
+
+            r_res = JET.report_opt(
+                residual!, (typeof(out), typeof(m_dir), typeof(u));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_res))
+
+            r_jvp = JET.report_opt(
+                jvp!, (typeof(out), typeof(m_dir), typeof(u), typeof(v));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_jvp))
+
+            r_dgr = JET.report_opt(
+                Magnetohydrodynamics.dg_residual!,
+                (typeof(out), typeof(m_dir), typeof(u), typeof(u2), T);
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_dgr))
+
+            r_dgj = JET.report_opt(
+                Magnetohydrodynamics.dg_jvp!,
+                (typeof(out), typeof(m_dir), typeof(u), typeof(u2), typeof(v), T);
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_dgj))
+        end
+    end
+end
+
 @testset "JET report_opt on MetriplecticMHDVelocity hot paths" begin
     for T in (Float64, Float32)
         for graded in (false, true)

@@ -16,6 +16,10 @@ CompositeDissipation
 JorekViscosity
 NewtonianViscosity
 OnsagerDiffusion
+MetriplecticDoubleBracket
+GlobalRelaxation
+StateDependentClosure
+ConvexDissipationPotential
 ```
 
 ## Spatial Field Models
