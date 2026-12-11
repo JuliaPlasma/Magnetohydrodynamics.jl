@@ -258,7 +258,7 @@ end
 @noinline function _solve_dirichlet_poisson!(
         out::Matrix{T}, op::_DirichletPoisson2D{T}, rhs::Matrix{T}
 ) where {T}
-    LinearAlgebra.mul!(op.W1, LinearAlgebra.transpose(op.V1), rhs)
+    LinearAlgebra.mul!(op.W1, transpose(op.V1), rhs)
     LinearAlgebra.mul!(op.W2, op.W1, op.V2)
     W2 = op.W2
     inv_eig = op.inv_eig
@@ -266,6 +266,6 @@ end
         W2[idx] *= inv_eig[idx]
     end
     LinearAlgebra.mul!(op.W1, op.V1, W2)
-    LinearAlgebra.mul!(out, op.W1, LinearAlgebra.transpose(op.V2))
+    LinearAlgebra.mul!(out, op.W1, transpose(op.V2))
     return out
 end

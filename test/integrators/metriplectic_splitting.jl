@@ -1334,19 +1334,24 @@ end
         @test_throws r"^ArgumentError: init_integrator: dt" init_integrator(
             mod_conv, MetriplecticStrangSplitting(), u0_c, nextfloat(zero(T)))
 
-        # Verify predictor = LinearExtrapolation() reduces JVP calls vs PreviousState()
+        # Verify predictor = LinearExtrapolation() reduces JVP calls vs PreviousState().
+        # Use fixed linear forcing so the comparison isolates the initial-guess quality
+        # without adaptive Eisenstat-Walker forcing-ratio feedback.
+        ls_pred = GMRES(; maxiter = 100, restart = 50, flexible = true,
+            preconditioner = pc_id, forcing = FixedForcing(convert(T, 1e-3)))
         c_p_prev = init_integrator(
             mod_id, MetriplecticStrangSplitting(), u0_id, convert(T, 0.05);
-            linsolve = ls_id, predictor = PreviousState(), f_abstol = tol_conv)
+            linsolve = ls_pred, predictor = PreviousState(), f_abstol = tol_conv)
         c_p_lin = init_integrator(
             mod_id, MetriplecticStrangSplitting(), u0_id, convert(T, 0.05);
-            linsolve = ls_id, predictor = LinearExtrapolation(), f_abstol = tol_conv)
+            linsolve = ls_pred, predictor = LinearExtrapolation(), f_abstol = tol_conv)
         u_p_prev = copy(u0_id)
         u_p_lin = copy(u0_id)
         r_p_prev = integrate!(u_p_prev, c_p_prev, 4)
         r_p_lin = integrate!(u_p_lin, c_p_lin, 4)
         @test r_p_prev.converged && r_p_lin.converged
         @test r_p_lin.total_jvp_calls < r_p_prev.total_jvp_calls
+        @test r_p_lin.total_iterations < r_p_prev.total_iterations
         @test norm(u_p_lin .- u_p_prev) / norm(u_p_prev) <
               (T === Float64 ? 1e-11 : convert(T, 5e-4))
 
