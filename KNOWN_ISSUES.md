@@ -709,3 +709,77 @@
   loses exact `-eps(T)^2` cancellation in the derivative components.
 - **kind:** found late
 - **found:** 2026-12-10 (`ConvexDissipationPotential` custom-AD clause)
+
+### K65 · `MetriplecticMHDPotential` `_verify_metriplectic_jvp` finite-difference `fd_scale` overflows to `Inf` on near-`floatmin` and extreme low-density / high-potential states
+
+- **location:** `src/models/metriplectic_mhd.jl` `function _verify_metriplectic_jvp(` (called by `src/models/metriplectic_mhd.jl` `function _verify_jvp(`)
+- **evidence:** `MetriplecticMHDPotential` and the Clebsch models use separate `_verify_jvp`
+  implementations; `MetriplecticMHDPotential`'s `_verify_metriplectic_jvp` divides
+  `norm(r_plus) + norm(r_minus)` by `2 * h_half`. On a `4×4` `p = 2` uniform mesh
+  (`[9.5, 10.5] × [-0.5, 0.5]`) at `n_bg = floatmin(Float64) * 1.7e3`, `T_bg = 1.0`,
+  `phi0 = 1.3e-3` (`blobs = ()`), the positive-density step clamp produces a subnormal step
+  `h = 1.30076e-308` (`h / 2 = 6.50382e-309`), so `(norm(r_plus) + norm(r_minus)) / (2 * h_half)`
+  overflows `fd_scale` to `Inf` and `_verify_jvp` returns `(false, NaN)` on
+  `MetriplecticMHDPotential` even though `_verify_invariants` passes (`energy = 1.25e-16`). The
+  same `fd_scale` overflow also triggers on extreme low-density / high-potential opposite-scale
+  states (`Float64`: `n_bg = 1e-160`, `T_bg = 1.0`, `phi0 = 1e80`; `Float32`: `n_bg = 1f-20`,
+  `T_bg = 1f0`, `phi0 = 1f12`).
+- **kind:** found late
+- **found:** 2026-12-09 (`MetriplecticMHDPotential` `verify_structure` extreme-scale clause)
+
+### K66 · `MetriplecticMHDPotential` `_verify_invariants` forms unscaled `ml2_scale`, `sl2_scale`, and `ms_scale` that overflow to `Inf` near `1e120`
+
+- **location:** `src/models/metriplectic_mhd.jl` `function _verify_invariants(`
+- **evidence:** On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) with
+  `MetriplecticMHDPotential` at `n_bg = 1.3e120`, `T_bg = 1.7e120`, `phi0 = 1.1e60` (`blobs = ()`),
+  `sl2_scale = 2 * norm(stilde) * norm(r_st)` overflows to `Inf`, causing `_verify_invariants`
+  and `verify_structure` to return `false` (`stilde_l2 = 1.91e-16`, `energy = 5.84e-16`).
+- **kind:** found late
+- **found:** 2026-12-09 (`MetriplecticMHDPotential` `_verify_invariants` extreme-scale clause)
+
+### K67 · `MetriplecticMHDPotential` `invariants` and `_verify_invariants` form unscaled `kinetic_energy` and `ke_quad` that lose precision or underflow/overflow at extreme `phi` scales
+
+- **location:** `src/models/metriplectic_mhd.jl` `function invariants(model::MetriplecticMHDPotential{T}` and `src/models/metriplectic_mhd.jl` `function _verify_invariants(`
+- **evidence:** On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) with
+  `MetriplecticMHDPotential`: at `(n_bg = 1.0, T_bg = 1e160, phi0 = 1e-160)` (`Float64`),
+  unscaled `dot(phi, w.tmp_d)` and `p_R.^2 + p_Z.^2` lose subnormal mantissa bits, giving
+  `ke = 2.47504e-317` and `_verify_invariants` `energy = 3.59e-6` (`1.51e-6` with two blobs)
+  with `passed === false`; at `(n_bg = 1e150, T_bg = 1.0, phi0 = 1e-165)` (`Float64`) and
+  `(n_bg = 1f15, T_bg = 1f0, phi0 = 1f-25)` (`Float32`), true kinetic energy is normal
+  (`2.47504e-177` and `2.47504f-32`) while unscaled `p_R.^2 + p_Z.^2` underflows `ke_quad` to
+  `0`, causing `_verify_invariants` to fail with `energy = 1.0`.
+- **kind:** found late
+- **found:** 2026-12-09 (`MetriplecticMHDPotential` `invariants` and `_verify_invariants` extreme-scale clause)
+
+### K68 · Discrete-gradient thermodynamics helpers multiply `V_eff` outside `exp(...)`, overflowing to `Inf`/`NaN` at extreme `gamma` when `V_eff * exp(...)` is finite
+
+- **location:** `src/models/thermodynamics.jl` `function _dg_s_step_val(`, `src/models/thermodynamics.jl` `function _dg_s_step_with_partials(`, `src/models/thermodynamics.jl` `function _dg_m_step_val(`, and `src/models/thermodynamics.jl` `function _dg_m_step_with_partials(`
+- **evidence:** The shared discrete-gradient helpers evaluate `V_eff * exp(...)` instead of folding
+  `log(V_eff)` inside `exp(...)`. On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) at
+  `gamma = 101.0`, `m .= 2.0`, `stilde .= 13.0` (`V_q[1] = 1.5777972472810775e-198`),
+  `invariants`, `residual!`, and `jvp!` remain finite (`internal_energy = 7.038011528408155e112`,
+  `min_temperature = 2.45437590909682e108`), whereas
+  `dg_internal_energy(2.0, 13.0, 2.0, 13.0, V_q[1], 101.0)` returns
+  `(-Inf, 3.912586909354758e116)`, `_dg_m_step_with_partials(2.0, 2.0, 13.0, V_q[1], 101.0)`
+  returns `(-Inf, Inf, NaN)`, `_dg_s_step_val(2.0, 14.5, 14.5, V_q[1], 101.0)` returns `Inf`,
+  `_dg_s_step_with_partials(2.0, 14.5, 14.5, V_q[1], 101.0)` returns `(Inf, -Inf, Inf)`,
+  `dg_residual!` produces `36` `Inf` entries on `MetriplecticMHDAugmentedClebsch` (`16` `NaN` on
+  `MetriplecticMHDPotential`), and `dg_jvp!` produces `36` `NaN` entries on
+  `MetriplecticMHDAugmentedClebsch`.
+- **kind:** found late
+- **found:** 2026-12-10 (PR #18)
+
+### K69 · `_has_injective_dest` treats non-`SubArray` structured array wrappers such as `vec(Symmetric(...))` as injective destinations in `reinitialize_labels!`
+
+- **location:** `src/models/metriplectic_clebsch_mhd.jl` `function _has_injective_dest(a::AbstractArray)` (called by `src/models/metriplectic_clebsch_mhd.jl` `function reinitialize_labels!(`)
+- **evidence:** The fallback `_has_injective_dest(a::AbstractArray)` recurses into `parent(a)`
+  without inspecting wrapper-induced aliasing outside `SubArray`. On a `3×3` `p = 1`
+  `MetriplecticMHDAugmentedClebsch` (`n = 132`), `S = Symmetric(ones(12, 12))` and
+  `sv = view(vec(S), 1:132)` both return `_has_injective_dest(...) === true` because `parent(S)` is
+  a `Matrix{Float64}`; `reinitialize_labels!(sv, model)` therefore passes the destination aliasing
+  guard, performs the staged reconstruction and `project_constraints!`, and fails during the final
+  `copyto!(u, u_tmp)` with
+  `ArgumentError("Cannot set a non-diagonal index in a symmetric matrix")` (and would allow aliased
+  writes on a mutable custom non-`SubArray` aliasing wrapper).
+- **kind:** found late
+- **found:** 2026-12-10 (PR #18)
