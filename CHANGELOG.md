@@ -33,6 +33,34 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### New Features
 
+- **Metriplectic Strang splitting, decoupled Rayleigh–Ritz JOREK viscous substep, and
+  positivity-preserving thermodynamic solvers (`MetriplecticStrangSplitting`,
+  `viscous_substep!`, `logmean_heat_step!`, `LogMeanHeatWorkspace`, `dual_mass_heat_step!`,
+  and `DualMassHeatWorkspace`).**
+  Added `viscous_substep!(u_next, model, u_prev, dt; cg_maxiter, rayleigh_ritz)` implementing
+  the decoupled Crank–Nicolson JOREK viscous substep paired with a positive lumped
+  discrete-gradient heating update and an orthonormalized $2 \times 2$ Rayleigh–Ritz Galerkin
+  projection onto $\mathrm{span}\{\hat{\Phi}^n, \tilde{\Phi}_k\}$ (with clean fallback to 1D
+  projection or zero on degenerate subspaces), restoring machine-precision First Law
+  ($|\Delta H_h|/H_h < 10^{-13}$ in `Float64`), $\Delta K_h < 0$, $\Delta S_h > 0$, and
+  pointwise $T^{n+1} \ge T^n > 0$ even under truncated 4-iteration CG at $\Delta t = 10$.
+  Added `logmean_heat_step!` (with preallocatable `LogMeanHeatWorkspace`) solving the
+  logarithmic-mean discrete-gradient heat step in log-temperature variables $\xi = \ln T$ with
+  exact analytic Jacobian and backtracking, conserving internal energy, ensuring
+  $\Delta S_h \ge 0$, and enforcing the $\Delta t$-independent bounds
+  $T_{\min}^n \le \bar{T}_I \le T_{\max}^n$ and
+  $T_I^{n+1} \ge T_I^n \exp(-T_I^n / T_{\min}^n) > 0$. Added `dual_mass_heat_step!` (with
+  preallocatable `DualMassHeatWorkspace`) solving coupled $2 \times 2$ PSD Onsager mass–heat
+  diffusion (`:fickian` and `:diagonal`) in unconstrained dual entropy variables
+  $(\xi_m, \ln T)$ with logarithmic-mean face density mobility, guaranteeing $m > 0$ and
+  $T > 0$ at every Newton iterate with exact $M_h$ and $U_h$ conservation and $\Delta S_h \ge 0$.
+  Added `MetriplecticStrangSplitting <: AbstractTimeIntegrator` implementing
+  $\Phi_{\Delta t/2}^{\mathrm{diss}} \circ \Phi_{\Delta t}^{\mathrm{rev}} \circ \Phi_{\Delta t/2}^{\mathrm{diss}}$
+  with second-order temporal accuracy on converged substep solves, exact First Law and mass
+  conservation under `wall_bc = :isolated` (and `rayleigh_ritz = true` when `viscous_substep = true`),
+  $\Delta S_h \ge 0$, ideal time-reversibility, $\mathcal{T}$-equivariance of the dissipative
+  half-steps, optional `viscous_substep = true` mode for pure `JorekViscosity` models, and
+  zero-allocation warm stepping in `Float64` and `Float32`.
 - **Canonical thermal-displacement and augmented Lin-label metriplectic Clebsch models,
   dissipative lift, exact gauge re-initialization, and Clebsch preconditioning
   (`MetriplecticMHDClebsch`, `MetriplecticMHDAugmentedClebsch`, `reinitialize_labels!`, and

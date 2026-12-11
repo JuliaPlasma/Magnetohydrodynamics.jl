@@ -505,6 +505,70 @@ end
     end
 end
 
+@testset "JET report_opt on MetriplecticStrangSplitting, viscous_substep!, and positivity solvers" begin
+    for T in (Float64, Float32)
+        mR = UniformMesh(5, convert(T, 9.5) .. convert(T, 10.5))
+        mZ = UniformMesh(5, convert(T, -0.5) .. convert(T, 0.5))
+        dt = convert(T, 0.05)
+
+        mod_j = MetriplecticMHDPotential(
+            mR, mZ, 2; dissipation = JorekViscosity(convert(T, 0.05)))
+        u = zeros(T, state_length(mod_j))
+        u_next = zeros(T, state_length(mod_j))
+
+        r_visc = JET.report_opt(
+            viscous_substep!, (typeof(u_next), typeof(mod_j), typeof(u), T);
+            target_modules = (Magnetohydrodynamics,))
+        @test isempty(JET.get_reports(r_visc))
+
+        n = 6
+        T_vec = ones(T, n)
+        m_vec = ones(T, n)
+        T_out = similar(T_vec)
+        m_out = similar(m_vec)
+        L = zeros(T, n, n)
+        ws_lm = LogMeanHeatWorkspace(n, T)
+        ws_dm = DualMassHeatWorkspace(n, T)
+
+        r_lm = JET.report_opt(
+            (to, tp, mv, Lm, d, w) -> logmean_heat_step!(to, tp, mv, Lm, d; workspace = w),
+            (typeof(T_out), typeof(T_vec), typeof(m_vec), typeof(L), T, typeof(ws_lm));
+            target_modules = (Magnetohydrodynamics,))
+        @test isempty(JET.get_reports(r_lm))
+
+        r_dm = JET.report_opt(
+            (mo, to, mp, tp, Lm, d, w) -> dual_mass_heat_step!(
+                mo, to, mp, tp, Lm, d; workspace = w),
+            (typeof(m_out), typeof(T_out), typeof(m_vec), typeof(T_vec),
+                typeof(L), T, typeof(ws_dm));
+            target_modules = (Magnetohydrodynamics,))
+        @test isempty(JET.get_reports(r_dm))
+
+        pc_j = MetriplecticMHDPreconditioner(mod_j)
+        ls_j = GMRES(; maxiter = 50, restart = 25, flexible = true, preconditioner = pc_j)
+        for use_vs in (false, true)
+            cache = init_integrator(
+                mod_j,
+                MetriplecticStrangSplitting(; viscous_substep = use_vs, cg_maxiter = 4),
+                u, dt; linsolve = ls_j)
+            r_step = JET.report_opt(
+                step!, (typeof(u), typeof(cache));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_step))
+
+            r_int = JET.report_opt(
+                integrate!, (typeof(u), typeof(cache), Int);
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_int))
+
+            r_rst = JET.report_opt(
+                reset!, (typeof(cache), typeof(u));
+                target_modules = (Magnetohydrodynamics,))
+            @test isempty(JET.get_reports(r_rst))
+        end
+    end
+end
+
 @testset "JET report_opt on MetriplecticMHDPotential relaxation dissipation hot paths" begin
     _jet_wall_alpha(R, Z) = sin(pi * (R - 9.5))^2 * sin(pi * (Z + 0.5))^2
     _jet_eta(z) = oftype(z.phi, 1e-3) * (one(z.phi) + oftype(z.phi, 2.0) * z.phi)

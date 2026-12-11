@@ -29,7 +29,10 @@ export mass_apply!, residual!, jvp!, project_constraints!, leray_project!
 export time_reversal, time_reversal!, logmean, dg_internal_energy
 export invariants, verify_structure, reconstruct_potential, momentum_map,
        reinitialize_labels!
-export AbstractTimeIntegrator, ImplicitMidpoint, GaussLegendreRK, DiscreteGradient, stages
+export AbstractTimeIntegrator, ImplicitMidpoint, GaussLegendreRK, DiscreteGradient,
+       MetriplecticStrangSplitting, stages
+export viscous_substep!, logmean_heat_step!, LogMeanHeatWorkspace,
+       dual_mass_heat_step!, DualMassHeatWorkspace
 export AbstractPredictor, PreviousState, LinearExtrapolation, HermiteExtrapolation
 export IntegratorCache, init_integrator, step!, reset!, integrate!
 export ChaconPreconditioner, IdealMHDPreconditioner, InertialMHDPreconditioner,
@@ -68,6 +71,8 @@ include("models/metriplectic_relaxation.jl")
 include("models/metriplectic_clebsch_mhd.jl")
 include("solvers/metriplectic_preconditioner.jl")
 include("models/metriplectic_velocity_mhd.jl")
+include("integrators/positivity_solvers.jl")
+include("integrators/metriplectic_splitting.jl")
 include("io.jl")
 include("plots.jl")
 

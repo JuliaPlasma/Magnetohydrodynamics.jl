@@ -783,3 +783,182 @@
   writes on a mutable custom non-`SubArray` aliasing wrapper).
 - **kind:** found late
 - **found:** 2026-12-10 (PR #18)
+
+### K70 · High-order `JorekViscosity(1e-4; order = 2)` at `dt = 0.05` exceeds default `f_abstol` roundoff floor on `DiscreteGradient` and `MetriplecticStrangSplitting`
+
+- **location:** `src/models/metriplectic_dissipation.jl` `function _add_jorek_residual!(`
+- **evidence:** On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) with
+  `JorekViscosity(1e-4; order = 2)` and `blob_metriplectic_mhd(mod; phi0 = 0.05)` at `dt = 0.05`,
+  the fourth-order hyperviscosity residual has initial norm `fnorm ≈ 2.45e5` (`O(h^-4 * R^6)`).
+  Under the default absolute tolerance `f_abstol = 1e-13` (`Float64`) / `2f-6` (`Float32`),
+  `DiscreteGradient()` returns `NONFINITE` at iteration 1 with `MetriplecticMHDPreconditioner` +
+  `GMRES` in both precisions and hits `MAXITERS (50)` at `fnorm = 4.58e-10` with
+  `LUFactorization()` in `Float64` (`NONFINITE` in `Float32`), while converging in 3 iterations
+  (`fnorm = 2.38e-7`) in `Float64` with `LUFactorization()` and relative tolerance
+  `f_abstol = 0.0, f_reltol = 1e-12`. `MetriplecticStrangSplitting` inherits the same
+  hyperviscosity stiffness with `viscous_substep = false` (`NONFINITE` with `GMRES`, `MAXITERS`
+  at `4.23e-10` with `LUFactorization()` in `Float64`), whereas `viscous_substep = true`
+  succeeds in `Float64` (`dH = 2.46e-15`, `dS = 0.0177`) and stalls at `fnorm = 1.07e-4` in
+  `Float32`.
+- **kind:** found late
+- **found:** 2026-12-08 (`MetriplecticStrangSplitting` hyperviscosity clause)
+
+### K71 · `dual_mass_heat_step!` with strong `:fickian` Soret cross-coupling (`D = 1`) fails to converge on extreme temperature-contrast profiles without `D`-homotopy globalization
+
+- **location:** `src/integrators/positivity_solvers.jl` `function dual_mass_heat_step!(`
+- **evidence:** On the 4-cell chain Laplacian with `m_prev = ones(T, 4)`, `D = 1`, `kappa = 1`,
+  `dt = 1`, and `cross_coupling = :fickian`, `dual_mass_heat_step!` returns `MAXITERS (200)` on
+  `Float32[1.0f-35, 1.0f30, 1.0f30, 1.0f0]`, `Float64[1e-100, 1e200, 1e200, 1.0]`, and
+  `Float32[nextfloat(0.0f0), floatmax(Float32)/4, floatmax(Float32)/4, 1.0f0]`, and
+  `LINESEARCH_FAILED (21)` on `Float64[nextfloat(0.0), floatmax(Float64)/4, floatmax(Float64)/4, 1.0]`.
+  For `Float64[1e-100, 1e200, 1e200, 1.0]` and the two `Float32` profiles, `D = 0` and small `D`
+  (`1e-6` in `Float64`, `1.0f-5` in `Float32`) converge; for
+  `Float64[nextfloat(0.0), floatmax(Float64)/4, floatmax(Float64)/4, 1.0]`, `D = 0` (`SUCCESS (5)`)
+  and `D <= 1e-8` (`SUCCESS (6)` at `D = 1e-8`) converge whereas `D = 1e-6` returns
+  `LINESEARCH_FAILED (60)` (`LINESEARCH_FAILED (14)` at `D = 1e-7`). 512-bit `BigFloat`
+  continuation in `D` from `0` to `1` shows that finite positive roots exist (`Float32` wide:
+  `log10(m) = [0.05, -0.04, -0.04, 0.02]`, `log10(T) = [29.50, -23.14, -20.28, 30.19]`,
+  `dS = 3.36`; `Float64` wide: `log10(m) = [0.01, -0.01, -0.01, 0.01]`,
+  `log10(T) = [199.43, -58.53, -50.64, 200.23]`, `dS = 0.80`; `Float32` `T_sub_fmax`:
+  `log10(m) = [0.04, -0.04, -0.03, 0.02]`, `log10(T) = [37.34, -28.65, -25.13, 38.14]`,
+  `dS = 3.41`; `Float64` `T_sub_fmax`: `log10(m) = [0.01, -0.01, -0.01, 0.00]`,
+  `log10(T) = [306.57, -176.75, -156.21, 307.93]`, `dS = 5.34`), with the hot interior cells
+  cooling by 50–485 decades under Soret transport; damped Newton from the `D = 0`
+  backward-Euler heat predictor lacks `D`-homotopy globalization to reach that basin.
+- **kind:** found late
+- **found:** 2026-12-09 (`dual_mass_heat_step!` wide-range Soret cross-coupling clause)
+
+### K72 · `dual_mass_heat_step!` fails with `LINESEARCH_FAILED` in the ultra-stiff `:fickian` regime `alpha_D >> alpha_kappa >> 1`
+
+- **location:** `src/integrators/positivity_solvers.jl` `function dual_mass_heat_step!(`
+- **evidence:** On the 4-cell chain Laplacian with `m_prev = T[1, 2, 1.5, 0.8]`,
+  `T_prev = T[1, 4, 2, 1.5]`, `mu = R = fill(convert(T, 3.7e-8), 4)`, `D = 0.4`, `kappa = 0.2`,
+  and `dt = 0.3`, dimensionless transport scales satisfy `alpha_D ~ 1e22 >> alpha_kappa ~ 1e7 >> 1`.
+  `dual_mass_heat_step!` terminates with `LINESEARCH_FAILED` in both precisions (`Float64`:
+  `iterations = 196`, `residual_norm = 2.00e-10`; `Float32`: `iterations = 19`,
+  `residual_norm = 2.12e-4`), because the `rep_m`/`rep_u` conservation-row replacement does not
+  equilibrate the `1e15` stiffness gap between the mass-diffusion and heat-conduction blocks.
+- **kind:** found late
+- **found:** 2026-12-09 (`dual_mass_heat_step!` non-power-of-two `mu`/`R` scaling clause)
+
+### K73 · `logmean_heat_step!` returns `SINGULAR` in ultra-stiff regimes because it lacks conservation-row replacement
+
+- **location:** `src/integrators/positivity_solvers.jl` `function logmean_heat_step!(`
+- **evidence:** On the 4-cell chain Laplacian with `T_prev = T[1, 4, 2, 1.5]` and
+  `m = ones(T, 4)`, `logmean_heat_step!` returns `SINGULAR` at iteration 1 in both `Float64`
+  and `Float32` when `dt = 1e20` (`Float64`) / `1.0f8` (`Float32`), when `L` is scaled by
+  `floatmax(T) / 4`, or when `m = fill(nextfloat(zero(T)), 4)` at `dt = 1`. In these regimes
+  `c_hat_i < eps(T) * alpha_L`, so the diagonal storage term `c[j]` vanishes in floating-point
+  addition against the singular Laplacian `alpha_L * L_hat * dTbar_dT` and LU encounters a zero
+  pivot because `logmean_heat_step!` does not apply a conservation-row replacement.
+- **kind:** found late
+- **found:** 2026-12-09 (`logmean_heat_step!` ultra-stiff limit clause)
+
+### K74 · `dual_mass_heat_step!` returns `NONFINITE` at iteration 0 when `T_prev` spans the full `[nextfloat(zero(T)), floatmax(T)]` exponent range simultaneously
+
+- **location:** `src/integrators/positivity_solvers.jl` `function _pos_scale_exp(`
+- **evidence:** On the 4-cell chain Laplacian with `m_prev = ones(T, 4)`,
+  `T_prev = T[nextfloat(zero(T)), floatmax(T), floatmax(T), one(T)]`, `D = zero(T)`,
+  `kappa = one(T)`, and `dt = one(T)`, `_pos_scale_exp` is pinned at `k_T = 0` so
+  `nextfloat(zero(T))` does not underflow, leaving `Ti_h = floatmax(T)` unscaled; `dual_mass_heat_step!`
+  returns `NONFINITE` at iteration 0 in both `Float64` and `Float32` without mutating the
+  caller's state.
+- **kind:** found late
+- **found:** 2026-12-09 (`dual_mass_heat_step!` full-range temperature scaling clause)
+
+### K75 · `_viscous_solve_heating!` returns `NONFINITE` on negative B-spline `m_prev` with quadrature `m_q` spanning subnormals to `~1e304`
+
+- **location:** `src/integrators/metriplectic_splitting.jl` `function _viscous_solve_heating!(`
+- **evidence:** On a `6×6` `p = 2` `MetriplecticMHDPotential` with `JorekViscosity(0.08)`,
+  setting `m_prev .= 1e-322`, `m_prev[1, 1] = -1e-323`, and `m_prev[end, end] = 1e305` produces
+  strictly positive quadrature density `m_q` spanning `3.0e-323 .. 6.20e304` (`Float64`). Because
+  `k_m = _pos_scale_exp(exponent(m_min), exponent(m_max), Float64)` is clamped near `0` to avoid
+  overflowing `m_max`, `ms = ldexp(m_q[idx], -k_m)` remains subnormal and `gm1 / ms` overflows
+  to `Inf`, so `_viscous_solve_heating!` and `viscous_substep!` return `NONFINITE` at iteration 0
+  without mutating the caller's state.
+- **kind:** found late
+- **found:** 2026-12-09 (`viscous_substep!` negative B-spline control-coefficient clause)
+
+### K76 · `dual_mass_heat_step!` and `logmean_heat_step!` stall on anti-correlated `(m, T)` profiles with opposing multi-decade scales
+
+- **location:** `src/integrators/positivity_solvers.jl` `function dual_mass_heat_step!(`
+- **evidence:** On the 2-cell Laplacian `L = T[1 -1; -1 1]` with `dt = one(T)`, `D = zero(T)`,
+  `kappa = one(T)`, `gamma = convert(T, 2)`, and opposing mass and temperature contrasts
+  `m_prev = [1.0, 1e-20]`, `T_prev = [1e-20, 1.0]` (`Float64`) or
+  `m_prev = [1.0f0, 1.0f-10]`, `T_prev = [1.0f-10, 1.0f0]` (`Float32`), both cells carry equal
+  internal energy while `T` spans 20 (`Float64`) or 10 (`Float32`) decades. `dual_mass_heat_step!`
+  terminates with `LINESEARCH_FAILED` (`Float64`: `59` iterations, `residual_norm = 1.90e-3`;
+  `Float32`: `15` iterations, `residual_norm = 1.37e-2`) without mutating the caller's state, and
+  `logmean_heat_step!` fails with `SINGULAR` in `5` iterations (`Float64`, `residual_norm = 0.609`)
+  and `LINESEARCH_FAILED` in `3` iterations (`Float32`, `residual_norm = 0.565`).
+- **kind:** found late
+- **found:** 2026-12-10 (`dual_mass_heat_step!` and `logmean_heat_step!` anti-correlated `(m, T)` scaling clause)
+
+### K77 · `dual_mass_heat_step!` fails at `kappa = 0` under extreme mass-diffusion stiffness (`D = 1e20`/`1f10`) with non-uniform `mu`/`R` or 40-decade `T_prev`
+
+- **location:** `src/integrators/positivity_solvers.jl` `function dual_mass_heat_step!(`
+- **evidence:** On the 3-cell chain Laplacian `L = T[1 -1 0; -1 2 -1; 0 -1 1]` with
+  `m_prev = T[1.0, 3.0, 0.5]`, `dt = one(T)`, `kappa = zero(T)`, and `D = 1.0e20` (`Float64`) /
+  `1.0f10` (`Float32`): (1) with `cross_coupling = :fickian`, `T_prev = T[1.0, 4.0, 1.5]`,
+  `mu = T[0.9, 1.7, 0.6]`, and `R = T[0.7, 1.3, 2.1]`, `dual_mass_heat_step!` stalls with
+  `LINESEARCH_FAILED` (`Float64`: `72` iterations, `residual_norm = 1.39e-11`; `Float32`: `9`
+  iterations, `residual_norm = 5.32e-5`); (2) with `cross_coupling = :diagonal` and extreme
+  temperature contrast `T_prev = [1e-20, 1e20, 1.0]` (`Float64`, 40 decades) or
+  `[1f-10, 1f10, 1f0]` (`Float32`, 20 decades), `dual_mass_heat_step!` terminates with
+  `NONFINITE` (`Float64`: `92` iterations; `Float32`: `6` iterations).
+- **kind:** found late
+- **found:** 2026-12-10 (`dual_mass_heat_step!` extreme-`D` `kappa = 0` limit clause)
+
+### K78 · `logmean_heat_step!` `Float16` `roundoff_floor` accepts iteration-0 `SUCCESS` with zero transfer on moderately stiff or long-chain `Float16` graphs
+
+- **location:** `src/integrators/positivity_solvers.jl` `roundoff_floor = convert(T, 64) * eps(T) * sqrt(convert(T, nc)) * th_span *`
+- **evidence:** In `Float16`, `roundoff_floor = 64 * eps(Float16) * sqrt(nc) * th_span * T_hat_max`
+  evaluates to `0.125` at `nc = 4` and `0.625` at `nc = 100` for `T_hat_max = 1` (and up to
+  `0.25`–`1.25` as `T_hat_max` approaches `2`). On the 4-cell bridged chain with
+  `w_br = Float16(8)` (`max(k_L_row) - exponent(w_bridge) = 3 < 4`, so `has_weak_cut = false`),
+  `Tp = Float16[1, 1, 2, 2]`, `m = ones(Float16, 4)`, `dt = Float16(1)`, and `gamma = Float16(2)`,
+  `logmean_heat_step!` returns `SUCCESS` at `iterations = 0` (`residual_norm = Float16(0.0884) <= 0.125`)
+  with `T_next == T_prev`. On a uniform `100`-node `Float16` chain with linear ramp
+  `Tp = Float16.(range(1.0, 2.0; length = 100))`, `m = ones(Float16, 100)`, `dt = Float16(1000)`,
+  and `gamma = Float16(2)`, `logmean_heat_step!` likewise returns `SUCCESS` at `iterations = 0`
+  (`residual_norm = Float16(0.014046) <= 0.625`) with `T_next == T_prev`.
+- **kind:** found late
+- **found:** 2026-12-10 (`logmean_heat_step!` `Float16` precision limit clause)
+
+### K79 · `dual_mass_heat_step!` skips `_logmean_balance_ok` for tiny nonzero `0 < D << 1`, exiting at iteration 0 with zero transfer or false equilibrium on weak-cut bridged chains
+
+- **location:** `src/integrators/positivity_solvers.jl` `check_heat_balance = iszero(D_T) && !iszero(kappa_T)`
+- **evidence:** Because `dual_mass_heat_step!` enables `_logmean_balance_ok` only when
+  `iszero(D_T) && !iszero(kappa_T)`, passing tiny nonzero `D = nextfloat(zero(T))` bypasses
+  weak-cut heat-balance checks on 4-cell unit-bridge chains (`m_prev = ones(T, 4)`,
+  `kappa = one(T)`, `gamma = convert(T, 2)`): on `L16_32` (`w = Float16(32)`,
+  `Tp = Float16[1, 1, 2, 2]`), both `dt = Float16(1)` and `dt = Float16(1 / 32)` return
+  `SUCCESS` at `iterations = 0` (`residual_norm = Float16(0.0221)`) with `T_next == T_prev`
+  (zero heat transfer), whereas `D = Float16(0)` converges in `2` and `1` iterations
+  (`T_next[1] = Float16(1.32)` and `Float16(1.008)`); on `L32_18` (`w = ldexp(1.0f0, 18)`) and
+  `L64_46` (`w = ldexp(1.0, 46)`), matching-exponent steps (`dt = ldexp(one(T), -18)` /
+  `ldexp(one(T), -46)`, `Tp = T[1, 1, 1e4, 1e4]`) return `SUCCESS` at `iterations = 0`
+  (`residual_norm = 6.58475f-6` / `2.45302e-14`) with `T_next ≈ T_prev` (within `4 * eps(T)`) (whereas `D = zero(T)`
+  transfers heat to `T_next[1] = 1.00951f0` / `1.0 + 3.55e-11`), and `dt = one(T)` with
+  `Tp = T[1, 1, 2, 2]` accepts global equilibrium `T_next = T[1.5, 1.5, 1.5, 1.5]` at
+  `iterations = 0` (`residual_norm = 9.53765f-7` / `3.55305e-15`) instead of rejecting the
+  non-balanced `y_trial` (`LINESEARCH_FAILED` at `D = zero(T)`).
+- **kind:** found late
+- **found:** 2026-12-11 (`dual_mass_heat_step!` tiny-`D` weak-cut heat-balance clause)
+
+### K80 · `dual_mass_heat_step!` at `D = 0` with `rep_u > 0` hits `MAXITERS` after `y_trial` equilibrium rejection on extreme weak-cut graphs
+
+- **location:** `src/integrators/positivity_solvers.jl` `if eq_ok && check_heat_balance && has_weak_cut`
+- **evidence:** On 4-cell unit-bridge weak-cut chains (`m_prev = ones(T, 4)`, `dt = one(T)`,
+  `D = zero(T)`, `kappa = one(T)`, `gamma = convert(T, 2)`) where `rep_u > 0` triggers the
+  equilibrium trial and `_logmean_balance_ok` rejects it, damped Newton in
+  `dual_mass_heat_step!` stalls to `MAXITERS` (`200` iterations) without mutating the caller's
+  state whereas `logmean_heat_step!` converges: in `Float64` (`w = ldexp(1.0, 40)`,
+  `Tp = Float64[1, 1, ldexp(1.0, 54), ldexp(1.0, 54)]`), `dual_mass_heat_step!` returns
+  `MAXITERS` (`residual_norm = 4.30916e-5`) while `logmean_heat_step!` converges in `5`
+  iterations (`residual_norm = 6.23954e-17`, `T_next = [7.01401e15, 7.01401e15, 1.10004e16, 1.10004e16]`);
+  in `Float32` (`w = 4096.0f0`, `Tp = Float32[1, 1, 1.0f10, 1.0f10]`), `dual_mass_heat_step!`
+  returns `MAXITERS` (`residual_norm = 2.09666f-4`) while `logmean_heat_step!` converges in `4`
+  iterations (`residual_norm = 3.82134f-8`, `T_next = Float32[3.85591f9, 3.87768f9, 6.13241f9, 6.134f9]`).
+- **kind:** found late
+- **found:** 2026-12-11 (`dual_mass_heat_step!` extreme weak-cut `D = 0` clause)
