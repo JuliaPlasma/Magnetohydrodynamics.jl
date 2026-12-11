@@ -11,7 +11,18 @@ AbstractTimeIntegrator
 ImplicitMidpoint
 GaussLegendreRK
 DiscreteGradient
+MetriplecticStrangSplitting
 stages
+```
+
+## Metriplectic Substeps and Positivity Solvers
+
+```@docs
+viscous_substep!
+logmean_heat_step!
+LogMeanHeatWorkspace
+dual_mass_heat_step!
+DualMassHeatWorkspace
 ```
 
 ## Warm-Start Predictors

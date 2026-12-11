@@ -42,6 +42,7 @@ if "metriplectic" in GROUPS
     @safetestset "Metriplectic Relaxation Brackets" include("models/metriplectic_relaxation.jl")
     @safetestset "MetriplecticMHDVelocity" include("models/metriplectic_velocity_mhd.jl")
     @safetestset "Metriplectic Clebsch" include("models/metriplectic_clebsch_mhd.jl")
+    @safetestset "Metriplectic Splitting and Positivity Solvers" include("integrators/metriplectic_splitting.jl")
 end
 
 if "doctests" in GROUPS
