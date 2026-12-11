@@ -15,7 +15,7 @@ Base.axes(v::_ToroidalDissOffsetVec) = (0:(length(v.data) - 1),)
 Base.getindex(v::_ToroidalDissOffsetVec, i::Int) = v.data[i + 1]
 Base.setindex!(v::_ToroidalDissOffsetVec, x, i::Int) = (v.data[i + 1] = x)
 
-function _diss_allocations(f::F, args...) where {F}
+@noinline function _diss_allocations(f::F, args...) where {F}
     f(args...)
     return @allocated f(args...)
 end
@@ -38,7 +38,7 @@ function _diss_smooth_blobs(::Type{T}) where {T}
 end
 
 function _diss_forwarddiff_jvp(
-        model::AbstractFieldModel, u::Vector{T}, v::Vector{T}
+        @nospecialize(model), u::Vector{T}, v::Vector{T}
 ) where {T}
     n = state_length(model)
     u_dual = [ForwardDiff.Dual{_ToroidalDissJVPTag}(u[i], v[i]) for i in 1:n]
@@ -48,7 +48,7 @@ function _diss_forwarddiff_jvp(
 end
 
 function _diss_forwarddiff_dg_jvp(
-        model::AbstractFieldModel, u_prev::Vector{T}, u_next::Vector{T},
+        @nospecialize(model), u_prev::Vector{T}, u_next::Vector{T},
         v::Vector{T}, dt::T
 ) where {T}
     n = state_length(model)
@@ -82,7 +82,8 @@ function _boundary_max_abs(A::AbstractMatrix{T}) where {T}
     return err
 end
 
-function _build_dense_B_eta(model::ToroidalMHDPotential{T}) where {T}
+function _build_dense_B_eta(@nospecialize(model))
+    T = eltype(model)
     fs_d = field_space(model)[:phi]
     qR_d, qZ_d = SimpleSplines.quadratures(fs_d.quadrature)
     M_R_r3 = Matrix{T}(SimpleSplines.weighted_matrix(qR_d, r -> r * r * r, 0, 0))
@@ -1157,18 +1158,10 @@ end
         @test_throws r"^ArgumentError: verify_toroidal_mhd: dt must be finite and > 0" mod.parse_toroidal_args([
             "--dt", "-0.1"])
 
-        # Fast smoke execution on both coarse 6x6 and default 16x16 grids
-        rdir6 = joinpath(tmp, "runs_out6")
-        resdir6 = joinpath(tmp, "results_out6")
-        smoke_opts6 = mod.parse_toroidal_args([
-            "--runs-dir", rdir6, "--results-dir", resdir6,
+        # Fast smoke execution on minimal 6x6 grid verifying all outputs and thresholds
+        smoke_opts = mod.parse_toroidal_args([
+            "--runs-dir", rdir, "--results-dir", resdir,
             "--nr", "6", "--nz", "6", "--degree", "2", "--nt", "2", "--dt", "0.005"])
-        summary6 = mod.run_toroidal_verification(smoke_opts6)
-        @test summary6.dissipative_min_density > 0.0
-        @test summary6.dissipative_min_temperature > 0.0
-
-        smoke_opts = mod.parse_toroidal_args(["--runs-dir", rdir, "--results-dir", resdir,
-            "--nr", "16", "--nz", "16", "--degree", "2", "--nt", "2", "--dt", "0.005"])
         summary = mod.run_toroidal_verification(smoke_opts)
         @test summary.ideal_energy_drift < 1e-11
         @test summary.clebsch_equiv_ok

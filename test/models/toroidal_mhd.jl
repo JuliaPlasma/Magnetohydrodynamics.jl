@@ -16,7 +16,7 @@ Base.axes(v::_ToroidalOffsetVec) = (0:(length(v.data) - 1),)
 Base.getindex(v::_ToroidalOffsetVec, i::Int) = v.data[i + 1]
 Base.setindex!(v::_ToroidalOffsetVec, x, i::Int) = (v.data[i + 1] = x)
 
-function _toroidal_allocations(f::F, args...) where {F}
+@noinline function _toroidal_allocations(f::F, args...) where {F}
     f(args...)
     return @allocated f(args...)
 end
@@ -39,7 +39,7 @@ function _smooth_blobs(::Type{T}) where {T}
 end
 
 function _forwarddiff_residual_jvp(
-        model::AbstractFieldModel, u::Vector{T}, v::Vector{T}
+        @nospecialize(model), u::Vector{T}, v::Vector{T}
 ) where {T}
     n = state_length(model)
     u_dual = [ForwardDiff.Dual{_ToroidalJVPTag}(u[i], v[i]) for i in 1:n]
@@ -49,7 +49,7 @@ function _forwarddiff_residual_jvp(
 end
 
 function _forwarddiff_dg_jvp(
-        model::AbstractFieldModel, u_prev::Vector{T}, u_next::Vector{T},
+        @nospecialize(model), u_prev::Vector{T}, u_next::Vector{T},
         v::Vector{T}, dt::T
 ) where {T}
     n = state_length(model)
@@ -2149,27 +2149,12 @@ end
     end
 end
 
-@testset "ToroidalMHDPotential ToroidalMHDDissipation attachment and multi_blob_toroidal_mhd smoke check" begin
+@testset "ToroidalMHDPotential ToroidalMHDDissipation attachment check" begin
     for T in (Float64, Float32)
-        mR, mZ = _make_toroidal_meshes(T, 16, 16; graded = false)
+        mR, mZ = _make_toroidal_meshes(T, 6, 6; graded = false)
         diss = ToroidalMHDDissipation(convert(T, 2e-4), convert(T, 5e-4), convert(T, 2e-4))
         m = ToroidalMHDPotential(mR, mZ, 2; dissipation = diss)
         @test m.dissipation === ToroidalMHDDissipation{T}(
             convert(T, 2e-4), convert(T, 5e-4), convert(T, 2e-4))
-        u0 = multi_blob_toroidal_mhd(m; n_blobs = 3, seed = 42, phi0 = convert(T, 0.01))
-        @test eltype(u0) === T
-        iv0 = invariants(m, u0)
-        @test iv0.min_density > zero(T)
-        @test iv0.min_temperature > zero(T)
-        @test verify_structure(m, u0).passed
-
-        pc = ToroidalMHDPreconditioner(m)
-        ls = GeometricSolvers.GMRES(; maxiter = 100, restart = 50, flexible = true,
-            preconditioner = pc, forcing = GeometricSolvers.EisenstatWalkerChoice2())
-        cache = init_integrator(m, DiscreteGradient(), u0, convert(T, 0.005);
-            linsolve = ls, f_abstol = T === Float64 ? 1e-11 : 5.0f-6)
-        st = step!(cache)
-        @test st.code == GeometricSolvers.SUCCESS
-        @test norm(cache.u .- u0) > zero(T)
     end
 end

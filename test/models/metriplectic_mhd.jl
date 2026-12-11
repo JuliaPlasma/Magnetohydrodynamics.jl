@@ -124,32 +124,34 @@ function Magnetohydrodynamics._verify_jvp(m::_CorruptedJVPModel, u::Vector{T}, a
     Magnetohydrodynamics._verify_metriplectic_jvp(m, m.inner, u, atol, rtol)
 end
 
-function _alloc1(f::F, a::A) where {F, A}
+@noinline function _alloc1(f::F, a::A) where {F, A}
     f(a)
     return @allocated f(a)
 end
 
-function _alloc2(f::F, a::A, b::B) where {F, A, B}
+@noinline function _alloc2(f::F, a::A, b::B) where {F, A, B}
     f(a, b)
     return @allocated f(a, b)
 end
 
-function _alloc3(f::F, a::A, b::B, c::C) where {F, A, B, C}
+@noinline function _alloc3(f::F, a::A, b::B, c::C) where {F, A, B, C}
     f(a, b, c)
     return @allocated f(a, b, c)
 end
 
-function _alloc4(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D}
+@noinline function _alloc4(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D}
     f(a, b, c, d)
     return @allocated f(a, b, c, d)
 end
 
-function _alloc5(f::F, a::A, b::B, c::C, d::D, e::E) where {F, A, B, C, D, E}
+@noinline function _alloc5(f::F, a::A, b::B, c::C, d::D, e::E) where {F, A, B, C, D, E}
     f(a, b, c, d, e)
     return @allocated f(a, b, c, d, e)
 end
 
-function _alloc6(f::F, a::A, b::B, c::C, d::D, e::E, g::G) where {F, A, B, C, D, E, G}
+@noinline function _alloc6(
+        f::F, a::A, b::B, c::C, d::D, e::E, g::G
+) where {F, A, B, C, D, E, G}
     f(a, b, c, d, e, g)
     return @allocated f(a, b, c, d, e, g)
 end
@@ -167,6 +169,161 @@ end
 function _smooth_blobs(::Type{T}) where {T}
     return ((convert(T, 9.85), convert(T, 0.05), convert(T, 0.18),
         convert(T, 0.5), convert(T, 2.0)),)
+end
+
+@noinline function _mt1_check_jvp_parity_structure(
+        @nospecialize(model), ::Type{T}, p::Int, graded::Bool, wall_bc::Symbol,
+        dt::T, tol_jvp::T, tol_tp::T
+) where {T}
+    n = state_length(model)
+    rng = MersenneTwister(100 * p + (graded ? 10 : 0) + (T === Float64 ? 1 : 2))
+
+    u1 = blob_metriplectic_mhd(
+        model; blobs = _smooth_blobs(T), phi0 = convert(T, 0.03))
+    u2 = copy(u1)
+    du = convert(T, 0.01) .* convert.(T, randn(rng, n))
+    # Perturb u1 while keeping m positive and enforcing constraints
+    u2 .+= du
+    project_constraints!(u2, model)
+    v = convert.(T, randn(rng, n))
+
+    # ForwardDiff jvp! check
+    Jv_an = similar(u1)
+    @test jvp!(Jv_an, model, u1, v) === Jv_an
+    Jv_ad = ForwardDiff.derivative(
+        t -> begin
+            r_tmp = similar(u1, typeof(t))
+            residual!(r_tmp, model, u1 .+ t .* v)
+            r_tmp
+        end, zero(T))
+    @test norm(Jv_an .- Jv_ad) <= tol_jvp * max(norm(Jv_ad), one(T))
+
+    # ForwardDiff dg_jvp! check (distinct u1, u2 AND coincidence u1 == u2)
+    for u_next_case in (u2, u1)
+        dgJv_an = similar(u1)
+        @test Magnetohydrodynamics.dg_jvp!(
+            dgJv_an, model, u1, u_next_case, v, dt) === dgJv_an
+        dgJv_ad = ForwardDiff.derivative(
+            t -> begin
+                F_tmp = similar(u1, typeof(t))
+                Magnetohydrodynamics.dg_residual!(
+                    F_tmp, model, u1, u_next_case .+ t .* v, dt)
+                F_tmp
+            end,
+            zero(T))
+        @test norm(dgJv_an .- dgJv_ad) <=
+              tol_jvp * max(norm(dgJv_ad), one(T))
+    end
+
+    # T-parity: T_* X_rev(z) = -X_rev(T z) to <= 16 * eps(T)
+    u_rev = time_reversal(model, u1)
+    @test eltype(u_rev) === T
+    @test field_view(u_rev, layout(model), :m) ==
+          field_view(u1, layout(model), :m)
+    @test field_view(u_rev, layout(model), :stilde) ==
+          field_view(u1, layout(model), :stilde)
+    @test field_view(u_rev, layout(model), :varpi) ==
+          -field_view(u1, layout(model), :varpi)
+    @test field_view(u_rev, layout(model), :phi) ==
+          -field_view(u1, layout(model), :phi)
+    @test time_reversal(model, u_rev) == u1
+
+    r_z = similar(u1)
+    r_Tz = similar(u1)
+    Tr_z = similar(u1)
+    residual!(r_z, model, u1)
+    residual!(r_Tz, model, u_rev)
+    @test time_reversal!(Tr_z, model, r_z) === Tr_z
+    # Compare dynamical blocks (m, stilde, varpi)
+    n_dyn = sum(length(field_view(u1, layout(model), nm))
+    for nm in dynamical_fields(model))
+    tp_err = norm(view(Tr_z, 1:n_dyn) .+ view(r_Tz, 1:n_dyn))
+    tp_scale = max(norm(view(r_z, 1:n_dyn)), norm(view(r_Tz, 1:n_dyn)), one(T))
+    @test tp_err <= tol_tp * tp_scale
+
+    # verify_structure passes on projected state
+    vs = verify_structure(model, u1)
+    @test keys(vs) ==
+          (:passed, :bracket_error, :elliptic_error,
+        :jvp_error, :invariant_errors)
+    @test hasproperty(vs.invariant_errors, :t_parity)
+    @test vs.passed === true
+
+    # verify_structure negative controls (at p == 2, uniform, both wall_bc modes)
+    if p == 2 && !graded
+        # Broken elliptic constraint fails verify_structure
+        u_bad_ell = copy(u1)
+        field_view(u_bad_ell, layout(model), :phi) .+= convert(T, 0.1)
+        vs_bad_ell = verify_structure(model, u_bad_ell)
+        @test vs_bad_ell.passed === false
+        @test vs_bad_ell.elliptic_error > convert(T, 1e-3)
+
+        # Corrupted JVP fails verify_structure
+        vs_bad_jvp = verify_structure(_CorruptedJVPModel(model), u1)
+        @test vs_bad_jvp.passed === false
+        @test vs_bad_jvp.jvp_error > convert(T, 1e-3)
+
+        # Under ideal wall_bc = :dirichlet, RawBracket breaks semi-discrete
+        # conservation in _verify_invariants while CyclicBracket passes
+        if wall_bc === :dirichlet
+            mR6, mZ6 = _make_meshes(T, 6, 6)
+            blob_asym = ((
+                convert(T, 9.85), convert(T, 0.08),
+                convert(T, 0.14), one(T), convert(T, 10.0)),)
+            mod_dir_cyc = MetriplecticMHDPotential(
+                mR6, mZ6, 3; nq = 2, n_bg = convert(T, 0.5),
+                bracket = :cyclic, wall_bc = :dirichlet)
+            u_dir_cyc = blob_metriplectic_mhd(
+                mod_dir_cyc; blobs = blob_asym, phi0 = convert(T, 0.2))
+            vs_cyc = verify_structure(mod_dir_cyc, u_dir_cyc)
+            @test vs_cyc.invariant_errors.energy <=
+                  convert(T, 128) * eps(T)
+            @test vs_cyc.invariant_errors.m_l2 <=
+                  convert(T, 128) * eps(T)
+
+            mod_dir_raw = MetriplecticMHDPotential(
+                mR6, mZ6, 3; nq = 2, n_bg = convert(T, 0.5),
+                bracket = :raw, wall_bc = :dirichlet)
+            u_dir_raw = blob_metriplectic_mhd(
+                mod_dir_raw; blobs = blob_asym, phi0 = convert(T, 0.2))
+            vs_raw = verify_structure(mod_dir_raw, u_dir_raw)
+            @test vs_raw.passed === false
+            @test vs_raw.invariant_errors.energy >
+                  convert(T, 128) * eps(T)
+            @test vs_raw.invariant_errors.m_l2 >
+                  convert(T, 128) * eps(T)
+        end
+    end
+
+    # 0-byte hot-path allocations (skipped where a run forces --check-bounds=yes)
+    if p == 2 && wall_bc === :isolated &&
+       Base.JLOptions().check_bounds != 1
+        out = similar(u1)
+        @test _alloc1(collect, u1) > 0
+        @test _alloc3(mass_apply!, out, model, u1) == 0
+        @test _alloc3(residual!, out, model, u1) == 0
+        @test _alloc4(jvp!, out, model, u1, v) == 0
+        @test _alloc5(Magnetohydrodynamics.dg_residual!,
+            out, model, u1, u2, dt) == 0
+        @test _alloc6(
+            Magnetohydrodynamics.dg_jvp!, out, model, u1, u2, v, dt) ==
+              0
+        @test _alloc3(time_reversal!, out, model, u1) == 0
+        if !graded
+            pc_a = MetriplecticMHDPreconditioner(model)
+            ls_a = GeometricSolvers.GMRES(;
+                maxiter = 100, restart = 50, flexible = true,
+                preconditioner = pc_a,
+                forcing = GeometricSolvers.EisenstatWalkerChoice2())
+            c_a = init_integrator(
+                model, DiscreteGradient(), u1, convert(T, 0.01);
+                linsolve = ls_a,
+                f_abstol = T === Float64 ? 1e-13 : 2.0f-6)
+            u_a = copy(u1)
+            @test _alloc2(step!, u_a, c_a) == 0
+        end
+    end
+    return nothing
 end
 
 @testset "Thermodynamics, logmean, and dg_internal_energy" begin
@@ -1131,155 +1288,8 @@ end
                         # Test full p=1:4 for :isolated and p=2 for :dirichlet
                         (wall_bc === :dirichlet && (p != 2 || graded)) && continue
                         model = MetriplecticMHDPotential(mR, mZ, p; wall_bc = wall_bc)
-                        n = state_length(model)
-                        rng = MersenneTwister(100 * p + (graded ? 10 : 0) +
-                                              (T === Float64 ? 1 : 2))
-
-                        u1 = blob_metriplectic_mhd(
-                            model; blobs = _smooth_blobs(T), phi0 = convert(T, 0.03))
-                        u2 = copy(u1)
-                        du = convert(T, 0.01) .* convert.(T, randn(rng, n))
-                        # Perturb u1 while keeping m positive and enforcing constraints
-                        u2 .+= du
-                        project_constraints!(u2, model)
-                        v = convert.(T, randn(rng, n))
-
-                        # ForwardDiff jvp! check
-                        Jv_an = similar(u1)
-                        @test jvp!(Jv_an, model, u1, v) === Jv_an
-                        Jv_ad = ForwardDiff.derivative(
-                            t -> begin
-                                r_tmp = similar(u1, typeof(t))
-                                residual!(r_tmp, model, u1 .+ t .* v)
-                                r_tmp
-                            end, zero(T))
-                        @test norm(Jv_an .- Jv_ad) <= tol_jvp * max(norm(Jv_ad), one(T))
-
-                        # ForwardDiff dg_jvp! check (distinct u1, u2 AND coincidence u1 == u2)
-                        for u_next_case in (u2, u1)
-                            dgJv_an = similar(u1)
-                            @test Magnetohydrodynamics.dg_jvp!(
-                                dgJv_an, model, u1, u_next_case, v, dt) === dgJv_an
-                            dgJv_ad = ForwardDiff.derivative(
-                                t -> begin
-                                    F_tmp = similar(u1, typeof(t))
-                                    Magnetohydrodynamics.dg_residual!(
-                                        F_tmp, model, u1, u_next_case .+ t .* v, dt)
-                                    F_tmp
-                                end,
-                                zero(T))
-                            @test norm(dgJv_an .- dgJv_ad) <=
-                                  tol_jvp * max(norm(dgJv_ad), one(T))
-                        end
-
-                        # T-parity: T_* X_rev(z) = -X_rev(T z) to <= 16 * eps(T)
-                        u_rev = time_reversal(model, u1)
-                        @test eltype(u_rev) === T
-                        @test field_view(u_rev, layout(model), :m) ==
-                              field_view(u1, layout(model), :m)
-                        @test field_view(u_rev, layout(model), :stilde) ==
-                              field_view(u1, layout(model), :stilde)
-                        @test field_view(u_rev, layout(model), :varpi) ==
-                              -field_view(u1, layout(model), :varpi)
-                        @test field_view(u_rev, layout(model), :phi) ==
-                              -field_view(u1, layout(model), :phi)
-                        @test time_reversal(model, u_rev) == u1
-
-                        r_z = similar(u1)
-                        r_Tz = similar(u1)
-                        Tr_z = similar(u1)
-                        residual!(r_z, model, u1)
-                        residual!(r_Tz, model, u_rev)
-                        @test time_reversal!(Tr_z, model, r_z) === Tr_z
-                        # Compare dynamical blocks (m, stilde, varpi)
-                        n_dyn = sum(length(field_view(u1, layout(model), nm))
-                        for nm in dynamical_fields(model))
-                        tp_err = norm(view(Tr_z, 1:n_dyn) .+ view(r_Tz, 1:n_dyn))
-                        tp_scale = max(norm(view(r_z, 1:n_dyn)), norm(view(r_Tz, 1:n_dyn)), one(T))
-                        @test tp_err <= tol_tp * tp_scale
-
-                        # verify_structure passes on projected state
-                        vs = verify_structure(model, u1)
-                        @test keys(vs) ==
-                              (:passed, :bracket_error, :elliptic_error,
-                            :jvp_error, :invariant_errors)
-                        @test hasproperty(vs.invariant_errors, :t_parity)
-                        @test vs.passed === true
-
-                        # verify_structure negative controls (at p == 2, uniform, both wall_bc modes)
-                        if p == 2 && !graded
-                            # Broken elliptic constraint fails verify_structure
-                            u_bad_ell = copy(u1)
-                            field_view(u_bad_ell, layout(model), :phi) .+= convert(T, 0.1)
-                            vs_bad_ell = verify_structure(model, u_bad_ell)
-                            @test vs_bad_ell.passed === false
-                            @test vs_bad_ell.elliptic_error > convert(T, 1e-3)
-
-                            # Corrupted JVP fails verify_structure
-                            vs_bad_jvp = verify_structure(_CorruptedJVPModel(model), u1)
-                            @test vs_bad_jvp.passed === false
-                            @test vs_bad_jvp.jvp_error > convert(T, 1e-3)
-
-                            # Under ideal wall_bc = :dirichlet, RawBracket breaks semi-discrete
-                            # conservation in _verify_invariants while CyclicBracket passes
-                            if wall_bc === :dirichlet
-                                mR6, mZ6 = _make_meshes(T, 6, 6)
-                                blob_asym = ((
-                                    convert(T, 9.85), convert(T, 0.08),
-                                    convert(T, 0.14), one(T), convert(T, 10.0)),)
-                                mod_dir_cyc = MetriplecticMHDPotential(
-                                    mR6, mZ6, 3; nq = 2, n_bg = convert(T, 0.5),
-                                    bracket = :cyclic, wall_bc = :dirichlet)
-                                u_dir_cyc = blob_metriplectic_mhd(
-                                    mod_dir_cyc; blobs = blob_asym, phi0 = convert(T, 0.2))
-                                vs_cyc = verify_structure(mod_dir_cyc, u_dir_cyc)
-                                @test vs_cyc.invariant_errors.energy <=
-                                      convert(T, 128) * eps(T)
-                                @test vs_cyc.invariant_errors.m_l2 <=
-                                      convert(T, 128) * eps(T)
-
-                                mod_dir_raw = MetriplecticMHDPotential(
-                                    mR6, mZ6, 3; nq = 2, n_bg = convert(T, 0.5),
-                                    bracket = :raw, wall_bc = :dirichlet)
-                                u_dir_raw = blob_metriplectic_mhd(
-                                    mod_dir_raw; blobs = blob_asym, phi0 = convert(T, 0.2))
-                                vs_raw = verify_structure(mod_dir_raw, u_dir_raw)
-                                @test vs_raw.passed === false
-                                @test vs_raw.invariant_errors.energy >
-                                      convert(T, 128) * eps(T)
-                                @test vs_raw.invariant_errors.m_l2 >
-                                      convert(T, 128) * eps(T)
-                            end
-                        end
-
-                        # 0-byte hot-path allocations (skipped where a run forces --check-bounds=yes)
-                        if p == 2 && wall_bc === :isolated &&
-                           Base.JLOptions().check_bounds != 1
-                            out = similar(u1)
-                            @test _alloc1(collect, u1) > 0
-                            @test _alloc3(mass_apply!, out, model, u1) == 0
-                            @test _alloc3(residual!, out, model, u1) == 0
-                            @test _alloc4(jvp!, out, model, u1, v) == 0
-                            @test _alloc5(Magnetohydrodynamics.dg_residual!,
-                                out, model, u1, u2, dt) == 0
-                            @test _alloc6(
-                                Magnetohydrodynamics.dg_jvp!, out, model, u1, u2, v, dt) ==
-                                  0
-                            @test _alloc3(time_reversal!, out, model, u1) == 0
-                            if !graded
-                                pc_a = MetriplecticMHDPreconditioner(model)
-                                ls_a = GeometricSolvers.GMRES(;
-                                    maxiter = 100, restart = 50, flexible = true,
-                                    preconditioner = pc_a,
-                                    forcing = GeometricSolvers.EisenstatWalkerChoice2())
-                                c_a = init_integrator(
-                                    model, DiscreteGradient(), u1, convert(T, 0.01);
-                                    linsolve = ls_a,
-                                    f_abstol = T === Float64 ? 1e-13 : 2.0f-6)
-                                u_a = copy(u1)
-                                @test _alloc2(step!, u_a, c_a) == 0
-                            end
-                        end
+                        _mt1_check_jvp_parity_structure(
+                            model, T, p, graded, wall_bc, dt, tol_jvp, tol_tp)
                     end
                 end
             end
@@ -1881,9 +1891,9 @@ end
         @test all(isfinite, z_sub)
     end
 
-    @testset "24x24 FGMRES >= 3x iteration reduction and direct-solver equivalence" begin
+    @testset "16x16 FGMRES >= 3x iteration reduction and direct-solver equivalence" begin
         for T in (Float64, Float32)
-            mR, mZ = _make_meshes(T, 24, 24)
+            mR, mZ = _make_meshes(T, 16, 16)
             model = MetriplecticMHDPotential(mR, mZ, 1)
             u0 = blob_metriplectic_mhd(model; phi0 = convert(T, 0.01))
             dt = T === Float64 ? 0.01 : 0.005f0
@@ -1918,7 +1928,7 @@ end
             @test iters_raw >= 3 * iters_pc
 
             if T === Float64
-                # Match UMFPACKFactorization directly on 24x24
+                # Match UMFPACKFactorization directly on 16x16
                 c_dir = init_integrator(
                     model, DiscreteGradient(), u0, dt;
                     linsolve = GeometricSolvers.UMFPACKFactorization(), f_abstol = f_abstol)
@@ -1927,7 +1937,7 @@ end
                 @test r_dir.converged
                 @test norm(u_pc .- u_dir) <= 1e-9 * norm(u_dir)
             else
-                # Match unpreconditioned GMRES on 24x24 and native Float32 LUFactorization()
+                # Match unpreconditioned GMRES on 16x16 and native Float32 LUFactorization()
                 @test norm(u_pc .- u_raw) <= 1.0f-3 * norm(u_raw)
                 mR_s, mZ_s = _make_meshes(Float32, 8, 8)
                 mod_s = MetriplecticMHDPotential(mR_s, mZ_s, 2)

@@ -321,44 +321,44 @@ end
 # Preallocated workspaces for 0-byte hot paths and generic Dual/wider scratch
 # ---------------------------------------------------------------------------
 
-struct _MetriplecticMHDWorkspace{T, WF, WD}
-    tmp_f::Matrix{T}
-    tmp_f2::Matrix{T}
-    tmp_d::Matrix{T}
-    tmp_d2::Matrix{T}
-    tmp_qR_f::Matrix{T}
-    tmp_qR_d::Matrix{T}
-    m_q::Matrix{T}
-    m2_q::Matrix{T}
-    dm_q::Matrix{T}
-    st_q::Matrix{T}
-    st2_q::Matrix{T}
-    dst_q::Matrix{T}
-    phi_R::Matrix{T}
-    phi_Z::Matrix{T}
-    phi2_R::Matrix{T}
-    phi2_Z::Matrix{T}
-    coeff_q::Matrix{T}
-    q_buf1::Matrix{T}
-    q_buf2::Matrix{T}
-    q_buf3::Matrix{T}
-    q_buf4::Matrix{T}
-    load_hm::Matrix{T}
-    load_T::Matrix{T}
-    load_dhm::Matrix{T}
-    load_dT::Matrix{T}
-    H_m_hat::Matrix{T}
-    T_hat::Matrix{T}
-    dH_m_hat::Matrix{T}
-    dT_hat::Matrix{T}
-    phi_pad::Matrix{T}
-    dphi_pad::Matrix{T}
-    varpi_pad::Matrix{T}
-    dvarpi_pad::Matrix{T}
-    m_mid::Matrix{T}
-    st_mid::Matrix{T}
-    br_out::Matrix{T}
-    br_acc::Matrix{T}
+struct _MetriplecticMHDWorkspace{R, WF, WD}
+    tmp_f::Matrix{R}
+    tmp_f2::Matrix{R}
+    tmp_d::Matrix{R}
+    tmp_d2::Matrix{R}
+    tmp_qR_f::Matrix{R}
+    tmp_qR_d::Matrix{R}
+    m_q::Matrix{R}
+    m2_q::Matrix{R}
+    dm_q::Matrix{R}
+    st_q::Matrix{R}
+    st2_q::Matrix{R}
+    dst_q::Matrix{R}
+    phi_R::Matrix{R}
+    phi_Z::Matrix{R}
+    phi2_R::Matrix{R}
+    phi2_Z::Matrix{R}
+    coeff_q::Matrix{R}
+    q_buf1::Matrix{R}
+    q_buf2::Matrix{R}
+    q_buf3::Matrix{R}
+    q_buf4::Matrix{R}
+    load_hm::Matrix{R}
+    load_T::Matrix{R}
+    load_dhm::Matrix{R}
+    load_dT::Matrix{R}
+    H_m_hat::Matrix{R}
+    T_hat::Matrix{R}
+    dH_m_hat::Matrix{R}
+    dT_hat::Matrix{R}
+    phi_pad::Matrix{R}
+    dphi_pad::Matrix{R}
+    varpi_pad::Matrix{R}
+    dvarpi_pad::Matrix{R}
+    m_mid::Matrix{R}
+    st_mid::Matrix{R}
+    br_out::Matrix{R}
+    br_acc::Matrix{R}
     work_free::WF
     work_dir::WD
 end
@@ -416,8 +416,8 @@ function _MetriplecticMHDWorkspace(
     )
 end
 
-struct _MetriplecticPCGWorkspace{T, PS}
-    poisson_solver::PS
+struct _MetriplecticPCGWorkspace{T}
+    poisson_solver::_DirichletPoisson2D{T}
     E_R::SparseArrays.SparseMatrixCSC{T, Int}
     E_Z_T::SparseArrays.SparseMatrixCSC{T, Int}
     inv_R2_nodes::Vector{T}
@@ -471,8 +471,8 @@ function _build_metriplectic_pcg_workspace(
     E_Z_T = SparseArrays.SparseMatrixCSC{T, Int}(transpose(E_Z))
     inv_R2_nodes = T[inv(r * r) for r in R_nodes_d]
 
-    ps = PoissonSolvers.PoissonSolverSpline(b_dir)
-    return _MetriplecticPCGWorkspace{T, typeof(ps)}(
+    ps = _build_dirichlet_poisson_2d(b_dir)
+    return _MetriplecticPCGWorkspace{T}(
         ps,
         E_R,
         E_Z_T,
@@ -488,6 +488,39 @@ function _build_metriplectic_pcg_workspace(
         Matrix{T}(undef, nR_d, nZ_d),
         Matrix{T}(undef, nR_d, nZ_d)
     )
+end
+
+# Concrete, mesh-free, bracket-free, dissipation-free geometry bundle shared across
+# UniformMesh/GradedMesh, :cyclic/:raw brackets, and all dissipation types.
+struct _MetriplecticPotentialGeom{
+    T,
+    MF <: SimpleSplines.KroneckerMass{T, 2},
+    MD <: SimpleSplines.KroneckerMass{T, 2}
+}
+    fs_m::_ScalarOps{T}
+    fs_stilde::_ScalarOps{T}
+    fs_dir::_ScalarOps{T}
+    m_lift::Matrix{T}
+    st_lift::Matrix{T}
+    br_ops::_BracketOps{T}
+    M_R_free_mu::SparseArrays.SparseMatrixCSC{T, Int}
+    M_Z_free_T::SparseArrays.SparseMatrixCSC{T, Int}
+    M_R_dir_mu::SparseArrays.SparseMatrixCSC{T, Int}
+    M_Z_dir_T::SparseArrays.SparseMatrixCSC{T, Int}
+    M_free_mu::MF
+    M_dir_mu::MD
+    iota_free_mu::Matrix{T}
+    R_q::Vector{T}
+    Z_q::Vector{T}
+    inv_R2_q::Vector{T}
+    V_q::Vector{T}
+    RW_u::Matrix{T}
+    half_R2_W_w::Matrix{T}
+    R2_W_w::Matrix{T}
+    gamma::T
+    n_bg::T
+    T_bg::T
+    R0::T
 end
 
 # ---------------------------------------------------------------------------
@@ -543,17 +576,15 @@ One model instance belongs to one task.
 struct MetriplecticMHDPotential{
     T,
     MFS <: MultiFieldSpace{T},
-    LAY <: FieldLayout,
     BR <: AbstractBracket{T},
     MF <: SimpleSplines.KroneckerMass{T, 2},
     MD <: SimpleSplines.KroneckerMass{T, 2},
     WK <: _MetriplecticMHDWorkspace{T},
-    PCW <: _MetriplecticPCGWorkspace{T},
     DISS <: Union{Nothing, AbstractMetriplecticDissipation},
     DW
 } <: AbstractFieldModel
     space::MFS
-    layout::LAY
+    layout::FieldLayout{4, 3, 1}
     bracket::BR
     wall_bc::Symbol
     gamma::T
@@ -578,8 +609,9 @@ struct MetriplecticMHDPotential{
     RW_u::Matrix{T}
     half_R2_W_w::Matrix{T}
     R2_W_w::Matrix{T}
+    geom::_MetriplecticPotentialGeom{T, MF, MD}
     work::WK
-    pcg_work::PCW
+    pcg_work::_MetriplecticPCGWorkspace{T}
     dissipation::DISS
     diss_work::DW
 end
@@ -825,6 +857,15 @@ function MetriplecticMHDPotential(
         (; m = fs_m, stilde = fs_stilde, varpi = fs_dir), (; phi = fs_dir))
     lay = FieldLayout(mfs)
 
+    geom = _MetriplecticPotentialGeom{T, typeof(M_free_mu), typeof(M_dir_mu)}(
+        _ScalarOps(fs_m), _ScalarOps(fs_stilde), _ScalarOps(fs_dir),
+        fs_m.lift::Matrix{T}, fs_stilde.lift::Matrix{T}, br.ops,
+        M_R_free_mu, M_Z_free_T, M_R_dir_mu, M_Z_dir_T,
+        M_free_mu, M_dir_mu, iota_free_mu,
+        R_q, Z_q, inv_R2_q, V_q, RW_u, half_R2_W_w, R2_W_w,
+        gamma_T, n_bg_T, T_bg_T, R0
+    )
+
     work = _MetriplecticMHDWorkspace(
         T, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, M_free_mu, M_dir_mu)
     pcg_work = _build_metriplectic_pcg_workspace(b_free, b_dir)
@@ -838,8 +879,9 @@ function MetriplecticMHDPotential(
     diss_work = _build_metriplectic_workspace(diss, model_data)
 
     return MetriplecticMHDPotential{
-        T, typeof(mfs), typeof(lay), typeof(br),
-        typeof(M_free_mu), typeof(M_dir_mu), typeof(work), typeof(pcg_work),
+        T, typeof(mfs), typeof(br),
+        typeof(M_free_mu), typeof(M_dir_mu),
+        typeof(work),
         typeof(diss), typeof(diss_work)
     }(
         mfs, lay, br, wall_bc, gamma_T, n_bg_T, T_bg_T,
@@ -847,7 +889,7 @@ function MetriplecticMHDPotential(
         M_R_free_mu, M_Z_free_T, M_R_dir_mu, M_Z_dir_T,
         M_free_mu, M_dir_mu, iota_free_mu,
         R_q, Z_q, inv_R2_q, V_q, RW_u, half_R2_W_w, R2_W_w,
-        work, pcg_work, diss, diss_work
+        geom, work, pcg_work, diss, diss_work
     )
 end
 
@@ -976,11 +1018,12 @@ end
     if R === T
         return model.work
     else
-        nR_f, nZ_f = size(model.space.dynamical.m)
-        nR_d, nZ_d = size(model.space.algebraic.phi)
-        Q_R, Q_Z = size(model.RW_u)
+        g = model.geom
+        nR_f, nZ_f = g.fs_m.sz
+        nR_d, nZ_d = g.fs_dir.sz
+        Q_R, Q_Z = size(g.RW_u)
         return _MetriplecticMHDWorkspace(
-            R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, model.M_free_mu, model.M_dir_mu)
+            R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, g.M_free_mu, g.M_dir_mu)
     end
 end
 
@@ -1114,35 +1157,13 @@ end
 end
 
 # Apply S_m * phi on shared quadrature: (S_m phi)_I = \int m R (\nabla psi_I . \nabla phi) dR dZ.
-function _mt_apply_S_m!(
+@inline function _mt_apply_S_m_precomputed_ops!(
         out::AbstractMatrix,
-        model::MetriplecticMHDPotential{T},
-        m_mat::AbstractMatrix,
+        fs_d::_ScalarOps{T},
         phi_mat::AbstractMatrix,
         w::_MetriplecticMHDWorkspace{R};
         add::Bool = false
 ) where {T, R}
-    fs_f = model.space.dynamical.m
-    LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m_mat)
-    LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
-
-    RW_u = model.RW_u
-    m_q = w.m_q
-    coeff_q = w.coeff_q
-    @inbounds for idx in eachindex(coeff_q, m_q, RW_u)
-        coeff_q[idx] = m_q[idx] * RW_u[idx]
-    end
-    return _mt_apply_S_m_precomputed!(out, model, phi_mat, w; add = add)
-end
-
-function _mt_apply_S_m_precomputed!(
-        out::AbstractMatrix,
-        model::MetriplecticMHDPotential{T},
-        phi_mat::AbstractMatrix,
-        w::_MetriplecticMHDWorkspace{R};
-        add::Bool = false
-) where {T, R}
-    fs_d = model.space.algebraic.phi
     LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X1T, phi_mat)
     LinearAlgebra.mul!(w.phi_R, w.tmp_qR_d, fs_d.Y0)
     LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X0T, phi_mat)
@@ -1169,6 +1190,58 @@ function _mt_apply_S_m_precomputed!(
     return out
 end
 
+@inline function _mt_apply_S_m_precomputed!(
+        out::AbstractMatrix,
+        g::_MetriplecticPotentialGeom{T},
+        phi_mat::AbstractMatrix,
+        w::_MetriplecticMHDWorkspace{R};
+        add::Bool = false
+) where {T, R}
+    return _mt_apply_S_m_precomputed_ops!(out, g.fs_dir, phi_mat, w; add = add)
+end
+
+@inline function _mt_apply_S_m_precomputed!(
+        out::AbstractMatrix,
+        model::MetriplecticMHDPotential{T},
+        phi_mat::AbstractMatrix,
+        w::_MetriplecticMHDWorkspace{R};
+        add::Bool = false
+) where {T, R}
+    return _mt_apply_S_m_precomputed_ops!(out, model.geom.fs_dir, phi_mat, w; add = add)
+end
+
+function _mt_apply_S_m!(
+        out::AbstractMatrix,
+        g::_MetriplecticPotentialGeom{T},
+        m_mat::AbstractMatrix,
+        phi_mat::AbstractMatrix,
+        w::_MetriplecticMHDWorkspace{R};
+        add::Bool = false
+) where {T, R}
+    fs_f = g.fs_m
+    LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m_mat)
+    LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
+
+    RW_u = g.RW_u
+    m_q = w.m_q
+    coeff_q = w.coeff_q
+    @inbounds for idx in eachindex(coeff_q, m_q, RW_u)
+        coeff_q[idx] = m_q[idx] * RW_u[idx]
+    end
+    return _mt_apply_S_m_precomputed_ops!(out, g.fs_dir, phi_mat, w; add = add)
+end
+
+@inline function _mt_apply_S_m!(
+        out::AbstractMatrix,
+        model::MetriplecticMHDPotential{T},
+        m_mat::AbstractMatrix,
+        phi_mat::AbstractMatrix,
+        w::_MetriplecticMHDWorkspace{R};
+        add::Bool = false
+) where {T, R}
+    return _mt_apply_S_m!(out, model.geom, m_mat, phi_mat, w; add = add)
+end
+
 @inline function _mt_mul_div(a::R, b::R, c::R) where {R <: Real}
     # Divide the smaller-magnitude factor first to compute (a * b) / c without
     # spurious intermediate overflow.
@@ -1177,7 +1250,7 @@ end
 
 @inline function _mt_project_load_free!(
         dst::Matrix{R}, load_buf::Matrix{R}, q_buf::Matrix{R},
-        fs_f::FieldSpace, M_free_mu::SimpleSplines.KroneckerMass,
+        fs_f::Union{FieldSpace, _ScalarOps}, M_free_mu::SimpleSplines.KroneckerMass,
         w::_MetriplecticMHDWorkspace{R}
 ) where {R}
     LinearAlgebra.mul!(w.tmp_qR_f, q_buf, fs_f.Y0T)
@@ -1189,15 +1262,15 @@ end
 # Compute L2(Omega, mu)-projected H_m_hat = M_free_mu \ (load_mu(mu_ch) - load_mu(k))
 # and T_hat = M_free_mu \ load_mu(T) in place. Returns NaN entries (never DomainError)
 # if m_q <= 0 anywhere.
-function _mt_compute_functional_derivs!(
-        model::MetriplecticMHDPotential{T},
+@noinline function _mt_compute_functional_derivs!(
+        g::_MetriplecticPotentialGeom{T},
         m_mat::AbstractMatrix,
         st_mat::AbstractMatrix,
         phi_mat::AbstractMatrix,
         w::_MetriplecticMHDWorkspace{R}
 ) where {T, R}
-    fs_f = model.space.dynamical.m
-    fs_d = model.space.algebraic.phi
+    fs_f = g.fs_m
+    fs_d = g.fs_dir
 
     LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m_mat)
     LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
@@ -1213,13 +1286,13 @@ function _mt_compute_functional_derivs!(
     st_q = w.st_q
     phi_R = w.phi_R
     phi_Z = w.phi_Z
-    V_q = model.V_q
+    V_q = g.V_q
     W_w = fs_f.W_weighted
-    half_R2_W_w = model.half_R2_W_w
+    half_R2_W_w = g.half_R2_W_w
     q_hm = w.q_buf1
     q_T = w.q_buf2
 
-    gamma = convert(R, model.gamma)
+    gamma = convert(R, g.gamma)
     gm1 = gamma - one(R)
     g_over_gm1 = gamma / gm1
     nanR = convert(R, NaN)
@@ -1244,14 +1317,24 @@ function _mt_compute_functional_derivs!(
         end
     end
 
-    _mt_project_load_free!(w.H_m_hat, w.load_hm, q_hm, fs_f, model.M_free_mu, w)
-    _mt_project_load_free!(w.T_hat, w.load_T, q_T, fs_f, model.M_free_mu, w)
+    _mt_project_load_free!(w.H_m_hat, w.load_hm, q_hm, fs_f, g.M_free_mu, w)
+    _mt_project_load_free!(w.T_hat, w.load_T, q_T, fs_f, g.M_free_mu, w)
     return nothing
 end
 
-# Compute (H_m_hat, T_hat) and their directional variations (dH_m_hat, dT_hat) in place.
-function _mt_compute_functional_derivs_and_jvp!(
+@inline function _mt_compute_functional_derivs!(
         model::MetriplecticMHDPotential{T},
+        m_mat::AbstractMatrix,
+        st_mat::AbstractMatrix,
+        phi_mat::AbstractMatrix,
+        w::_MetriplecticMHDWorkspace{R}
+) where {T, R}
+    return _mt_compute_functional_derivs!(model.geom, m_mat, st_mat, phi_mat, w)
+end
+
+# Compute (H_m_hat, T_hat) and their directional variations (dH_m_hat, dT_hat) in place.
+@noinline function _mt_compute_functional_derivs_and_jvp!(
+        g::_MetriplecticPotentialGeom{T},
         m_mat::AbstractMatrix,
         st_mat::AbstractMatrix,
         phi_mat::AbstractMatrix,
@@ -1260,8 +1343,8 @@ function _mt_compute_functional_derivs_and_jvp!(
         dphi_mat::AbstractMatrix,
         w::_MetriplecticMHDWorkspace{R}
 ) where {T, R}
-    fs_f = model.space.dynamical.m
-    fs_d = model.space.algebraic.phi
+    fs_f = g.fs_m
+    fs_d = g.fs_dir
 
     LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m_mat)
     LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
@@ -1289,16 +1372,16 @@ function _mt_compute_functional_derivs_and_jvp!(
     phi_Z = w.phi_Z
     dphi_R = w.phi2_R
     dphi_Z = w.phi2_Z
-    V_q = model.V_q
+    V_q = g.V_q
     W_w = fs_f.W_weighted
-    half_R2_W_w = model.half_R2_W_w
-    R2_W_w = model.R2_W_w
+    half_R2_W_w = g.half_R2_W_w
+    R2_W_w = g.R2_W_w
     q_hm = w.q_buf1
     q_T = w.q_buf2
     q_dhm = w.q_buf3
     q_dT = w.q_buf4
 
-    gamma = convert(R, model.gamma)
+    gamma = convert(R, g.gamma)
     gm1 = gamma - one(R)
     g_over_gm1 = gamma / gm1
     nanR = convert(R, NaN)
@@ -1342,22 +1425,36 @@ function _mt_compute_functional_derivs_and_jvp!(
         end
     end
 
-    _mt_project_load_free!(w.H_m_hat, w.load_hm, q_hm, fs_f, model.M_free_mu, w)
-    _mt_project_load_free!(w.T_hat, w.load_T, q_T, fs_f, model.M_free_mu, w)
-    _mt_project_load_free!(w.dH_m_hat, w.load_dhm, q_dhm, fs_f, model.M_free_mu, w)
-    _mt_project_load_free!(w.dT_hat, w.load_dT, q_dT, fs_f, model.M_free_mu, w)
+    _mt_project_load_free!(w.H_m_hat, w.load_hm, q_hm, fs_f, g.M_free_mu, w)
+    _mt_project_load_free!(w.T_hat, w.load_T, q_T, fs_f, g.M_free_mu, w)
+    _mt_project_load_free!(w.dH_m_hat, w.load_dhm, q_dhm, fs_f, g.M_free_mu, w)
+    _mt_project_load_free!(w.dT_hat, w.load_dT, q_dT, fs_f, g.M_free_mu, w)
     return nothing
 end
 
-# Compute discrete-gradient projected (H_m_bar_hat, T_bar_hat) with polarized k_DG.
-function _mt_compute_dg_functional_derivs!(
+@inline function _mt_compute_functional_derivs_and_jvp!(
         model::MetriplecticMHDPotential{T},
+        m_mat::AbstractMatrix,
+        st_mat::AbstractMatrix,
+        phi_mat::AbstractMatrix,
+        dm_mat::AbstractMatrix,
+        dst_mat::AbstractMatrix,
+        dphi_mat::AbstractMatrix,
+        w::_MetriplecticMHDWorkspace{R}
+) where {T, R}
+    return _mt_compute_functional_derivs_and_jvp!(
+        model.geom, m_mat, st_mat, phi_mat, dm_mat, dst_mat, dphi_mat, w)
+end
+
+# Compute discrete-gradient projected (H_m_bar_hat, T_bar_hat) with polarized k_DG.
+@noinline function _mt_compute_dg_functional_derivs!(
+        g::_MetriplecticPotentialGeom{T},
         m_prev::AbstractMatrix, st_prev::AbstractMatrix, phi_prev::AbstractMatrix,
         m_next::AbstractMatrix, st_next::AbstractMatrix, phi_next::AbstractMatrix,
         w::_MetriplecticMHDWorkspace{R}
 ) where {T, R}
-    fs_f = model.space.dynamical.m
-    fs_d = model.space.algebraic.phi
+    fs_f = g.fs_m
+    fs_d = g.fs_dir
 
     LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m_prev)
     LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
@@ -1385,13 +1482,13 @@ function _mt_compute_dg_functional_derivs!(
     p1_Z = w.phi_Z
     p2_R = w.phi2_R
     p2_Z = w.phi2_Z
-    V_q = model.V_q
+    V_q = g.V_q
     W_w = fs_f.W_weighted
-    half_R2_W_w = model.half_R2_W_w
+    half_R2_W_w = g.half_R2_W_w
     q_hm = w.q_buf1
     q_T = w.q_buf2
 
-    gamma = convert(R, model.gamma)
+    gamma = convert(R, g.gamma)
     Q_R, Q_Z = size(m1_q)
     @inbounds for j in 1:Q_Z, i in 1:Q_R
 
@@ -1404,22 +1501,32 @@ function _mt_compute_dg_functional_derivs!(
         q_T[i, j] = w_ij * T_b
     end
 
-    _mt_project_load_free!(w.H_m_hat, w.load_hm, q_hm, fs_f, model.M_free_mu, w)
-    _mt_project_load_free!(w.T_hat, w.load_T, q_T, fs_f, model.M_free_mu, w)
+    _mt_project_load_free!(w.H_m_hat, w.load_hm, q_hm, fs_f, g.M_free_mu, w)
+    _mt_project_load_free!(w.T_hat, w.load_T, q_T, fs_f, g.M_free_mu, w)
     return nothing
+end
+
+@inline function _mt_compute_dg_functional_derivs!(
+        model::MetriplecticMHDPotential{T},
+        m_prev::AbstractMatrix, st_prev::AbstractMatrix, phi_prev::AbstractMatrix,
+        m_next::AbstractMatrix, st_next::AbstractMatrix, phi_next::AbstractMatrix,
+        w::_MetriplecticMHDWorkspace{R}
+) where {T, R}
+    return _mt_compute_dg_functional_derivs!(
+        model.geom, m_prev, st_prev, phi_prev, m_next, st_next, phi_next, w)
 end
 
 # Compute discrete-gradient projected (H_m_bar_hat, T_bar_hat) and their directional
 # variations wrt (m_next, st_next, phi_next) along (dm, dst, dphi).
-function _mt_compute_dg_functional_derivs_and_jvp!(
-        model::MetriplecticMHDPotential{T},
+@noinline function _mt_compute_dg_functional_derivs_and_jvp!(
+        g::_MetriplecticPotentialGeom{T},
         m_prev::AbstractMatrix, st_prev::AbstractMatrix, phi_prev::AbstractMatrix,
         m_next::AbstractMatrix, st_next::AbstractMatrix, phi_next::AbstractMatrix,
         dm_mat::AbstractMatrix, dst_mat::AbstractMatrix, dphi_mat::AbstractMatrix,
         w::_MetriplecticMHDWorkspace{R}
 ) where {T, R}
-    fs_f = model.space.dynamical.m
-    fs_d = model.space.algebraic.phi
+    fs_f = g.fs_m
+    fs_d = g.fs_dir
 
     LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m_prev)
     LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
@@ -1454,15 +1561,15 @@ function _mt_compute_dg_functional_derivs_and_jvp!(
     p1_Z = w.phi_Z
     p2_R = w.phi2_R
     p2_Z = w.phi2_Z
-    V_q = model.V_q
+    V_q = g.V_q
     W_w = fs_f.W_weighted
-    half_R2_W_w = model.half_R2_W_w
+    half_R2_W_w = g.half_R2_W_w
     q_hm = w.q_buf1
     q_T = w.q_buf2
     q_dhm = w.q_buf3
     q_dT = w.q_buf4
 
-    gamma = convert(R, model.gamma)
+    gamma = convert(R, g.gamma)
     Q_R, Q_Z = size(m1_q)
     @inbounds for j in 1:Q_Z, i in 1:Q_R
 
@@ -1489,11 +1596,23 @@ function _mt_compute_dg_functional_derivs_and_jvp!(
                        (p1_R[i, j] * p2_R[i, j] + p1_Z[i, j] * p2_Z[i, j])
     end
 
-    _mt_project_load_free!(w.H_m_hat, w.load_hm, q_hm, fs_f, model.M_free_mu, w)
-    _mt_project_load_free!(w.T_hat, w.load_T, q_T, fs_f, model.M_free_mu, w)
-    _mt_project_load_free!(w.dH_m_hat, w.load_dhm, q_dhm, fs_f, model.M_free_mu, w)
-    _mt_project_load_free!(w.dT_hat, w.load_dT, q_dT, fs_f, model.M_free_mu, w)
+    _mt_project_load_free!(w.H_m_hat, w.load_hm, q_hm, fs_f, g.M_free_mu, w)
+    _mt_project_load_free!(w.T_hat, w.load_T, q_T, fs_f, g.M_free_mu, w)
+    _mt_project_load_free!(w.dH_m_hat, w.load_dhm, q_dhm, fs_f, g.M_free_mu, w)
+    _mt_project_load_free!(w.dT_hat, w.load_dT, q_dT, fs_f, g.M_free_mu, w)
     return nothing
+end
+
+@inline function _mt_compute_dg_functional_derivs_and_jvp!(
+        model::MetriplecticMHDPotential{T},
+        m_prev::AbstractMatrix, st_prev::AbstractMatrix, phi_prev::AbstractMatrix,
+        m_next::AbstractMatrix, st_next::AbstractMatrix, phi_next::AbstractMatrix,
+        dm_mat::AbstractMatrix, dst_mat::AbstractMatrix, dphi_mat::AbstractMatrix,
+        w::_MetriplecticMHDWorkspace{R}
+) where {T, R}
+    return _mt_compute_dg_functional_derivs_and_jvp!(
+        model.geom, m_prev, st_prev, phi_prev, m_next, st_next, phi_next,
+        dm_mat, dst_mat, dphi_mat, w)
 end
 
 # ---------------------------------------------------------------------------
@@ -1501,7 +1620,34 @@ end
 # time_reversal!, project_constraints!, invariants
 # ---------------------------------------------------------------------------
 
-function mass_apply!(
+@noinline function _mt_pot_mass_apply!(
+        out::AbstractVector,
+        g::_MetriplecticPotentialGeom{T},
+        lay::FieldLayout{4, 3, 1},
+        u_w::AbstractVector,
+        w::_MetriplecticMHDWorkspace{R},
+        pin_m::Bool,
+        pin_st::Bool
+) where {T, R}
+    m_in = field_view(u_w, lay, :m)
+    st_in = field_view(u_w, lay, :stilde)
+    vp_in = field_view(u_w, lay, :varpi)
+
+    m_out = field_view(out, lay, :m)
+    st_out = field_view(out, lay, :stilde)
+    vp_out = field_view(out, lay, :varpi)
+    p_out = field_view(out, lay, :phi)
+
+    _apply_mass!(m_out, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, m_in)
+    _apply_mass!(st_out, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, st_in)
+    pin_m && _mt_zero_boundary!(m_out)
+    pin_st && _mt_zero_boundary!(st_out)
+    _apply_mass!(vp_out, w.tmp_d, g.M_R_dir_mu, g.M_Z_dir_T, vp_in)
+    fill!(p_out, zero(eltype(out)))
+    return out
+end
+
+@noinline function mass_apply!(
         out::AbstractVector, model::MetriplecticMHDPotential{T}, u::AbstractVector
 ) where {T}
     n = state_length(model)
@@ -1512,39 +1658,19 @@ function mass_apply!(
     R = _mt_work_eltype(T, eltype(out))
     w = _get_mt_scratch(model, R)
     u_w = _promote_mt_vec(u, R)
-    lay = model.layout
-
-    m_in = field_view(u_w, lay, :m)
-    st_in = field_view(u_w, lay, :stilde)
-    vp_in = field_view(u_w, lay, :varpi)
-
-    m_out = field_view(out, lay, :m)
-    st_out = field_view(out, lay, :stilde)
-    vp_out = field_view(out, lay, :varpi)
-    p_out = field_view(out, lay, :phi)
-
-    _apply_mass!(m_out, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, m_in)
-    _apply_mass!(st_out, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, st_in)
-    _metriplectic_pin_wall_m(model) && _mt_zero_boundary!(m_out)
-    _metriplectic_pin_wall_stilde(model) && _mt_zero_boundary!(st_out)
-    _apply_mass!(vp_out, w.tmp_d, model.M_R_dir_mu, model.M_Z_dir_T, vp_in)
-    fill!(p_out, zero(eltype(out)))
-    return out
+    return _mt_pot_mass_apply!(
+        out, model.geom, model.layout, u_w, w,
+        _metriplectic_pin_wall_m(model), _metriplectic_pin_wall_stilde(model))
 end
 
-function residual!(
-        r::AbstractVector, model::MetriplecticMHDPotential{T}, u::AbstractVector
-) where {T}
-    n = state_length(model)
-    _check_mt_vec("residual!", "u", u, n)
-    _check_mt_out("residual!", "r", r, n, T, eltype(u))
-    _arrays_alias(r, u) && _throw_mt_alias("residual!", "u")
-
-    R = _mt_work_eltype(T, eltype(r))
-    w = _get_mt_scratch(model, R)
-    u_w = _promote_mt_vec(u, R)
-    lay = model.layout
-    br = model.bracket
+@noinline function _mt_pot_rev_residual!(
+        r::AbstractVector,
+        g::_MetriplecticPotentialGeom{T},
+        lay::FieldLayout{4, 3, 1},
+        u_w::AbstractVector,
+        w::_MetriplecticMHDWorkspace{R}
+) where {T, R}
+    bo = g.br_ops
 
     m = field_view(u_w, lay, :m)
     stilde = field_view(u_w, lay, :stilde)
@@ -1558,27 +1684,27 @@ function residual!(
 
     _mt_pad_dirichlet!(w.phi_pad, phi)
     _mt_pad_dirichlet!(w.varpi_pad, varpi)
-    _mt_compute_functional_derivs!(model, m, stilde, phi, w)
+    _mt_compute_functional_derivs!(g, m, stilde, phi, w)
 
     # r_m = -T_bar(m, phi_pad)
-    bracket!(w.br_out, br, m, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, m, w.phi_pad)
     @inbounds for idx in eachindex(r_m, w.br_out)
         r_m[idx] = -w.br_out[idx]
     end
 
     # r_stilde = -T_bar(stilde, phi_pad)
-    bracket!(w.br_out, br, stilde, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, stilde, w.phi_pad)
     @inbounds for idx in eachindex(r_stilde, w.br_out)
         r_stilde[idx] = -w.br_out[idx]
     end
 
     # r_varpi = -R_dir' * (T_bar(varpi_pad, phi_pad) + T_bar(m, H_m_hat) + T_bar(stilde, T_hat))
-    bracket!(w.br_acc, br, w.varpi_pad, w.phi_pad)
-    bracket!(w.br_out, br, m, w.H_m_hat)
+    _bracket_ops!(w.br_acc, bo, w.varpi_pad, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, m, w.H_m_hat)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
-    bracket!(w.br_out, br, stilde, w.T_hat)
+    _bracket_ops!(w.br_out, bo, stilde, w.T_hat)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
@@ -1589,45 +1715,64 @@ function residual!(
     end
 
     # r_phi = S_m * phi - M_dir_mu * varpi
-    _mt_apply_S_m!(r_phi, model, m, phi, w; add = false)
-    _apply_mass!(w.tmp_d, w.tmp_d2, model.M_R_dir_mu, model.M_Z_dir_T, varpi)
+    _mt_apply_S_m!(r_phi, g, m, phi, w; add = false)
+    _apply_mass!(w.tmp_d, w.tmp_d2, g.M_R_dir_mu, g.M_Z_dir_T, varpi)
     @inbounds for idx in eachindex(r_phi, w.tmp_d)
         r_phi[idx] -= w.tmp_d[idx]
     end
+    return nothing
+end
 
-    _add_metriplectic_residual!(
-        r_m, r_stilde, r_varpi, model, model.dissipation, model.diss_work,
-        m, stilde, varpi, phi, w.H_m_hat, w.T_hat, w, R)
+@noinline function residual!(
+        r::AbstractVector, model::MetriplecticMHDPotential{T}, u::AbstractVector
+) where {T}
+    n = state_length(model)
+    _check_mt_vec("residual!", "u", u, n)
+    _check_mt_out("residual!", "r", r, n, T, eltype(u))
+    _arrays_alias(r, u) && _throw_mt_alias("residual!", "u")
+
+    R = _mt_work_eltype(T, eltype(r))
+    w = _get_mt_scratch(model, R)
+    u_w = _promote_mt_vec(u, R)
+    lay = model.layout
+    g = model.geom
+
+    _mt_pot_rev_residual!(r, g, lay, u_w, w)
+
+    if model.dissipation !== nothing
+        m = field_view(u_w, lay, :m)
+        stilde = field_view(u_w, lay, :stilde)
+        varpi = field_view(u_w, lay, :varpi)
+        phi = field_view(u_w, lay, :phi)
+        r_m = field_view(r, lay, :m)
+        r_stilde = field_view(r, lay, :stilde)
+        r_varpi = field_view(r, lay, :varpi)
+        _add_metriplectic_residual!(
+            r_m, r_stilde, r_varpi, model, model.dissipation, model.diss_work,
+            m, stilde, varpi, phi, w.H_m_hat, w.T_hat, w, R)
+    end
 
     if _metriplectic_pin_wall_m(model)
-        _mt_set_boundary_residual!(r_m, m, model.space.dynamical.m.lift)
+        _mt_set_boundary_residual!(
+            field_view(r, lay, :m), field_view(u_w, lay, :m), g.m_lift)
     end
     if _metriplectic_pin_wall_stilde(model)
-        _mt_set_boundary_residual!(r_stilde, stilde, model.space.dynamical.stilde.lift)
+        _mt_set_boundary_residual!(
+            field_view(r, lay, :stilde), field_view(u_w, lay, :stilde), g.st_lift)
     end
 
     return r
 end
 
-function jvp!(
+@noinline function _mt_pot_rev_jvp!(
         Jv::AbstractVector,
-        model::MetriplecticMHDPotential{T},
-        u::AbstractVector,
-        v::AbstractVector
-) where {T}
-    n = state_length(model)
-    _check_mt_vec("jvp!", "u", u, n)
-    _check_mt_vec("jvp!", "v", v, n)
-    _check_mt_out("jvp!", "Jv", Jv, n, T, eltype(u), eltype(v))
-    _arrays_alias(Jv, u) && _throw_mt_alias("jvp!", "u")
-    _arrays_alias(Jv, v) && _throw_mt_alias("jvp!", "v")
-
-    R = _mt_work_eltype(T, eltype(Jv))
-    w = _get_mt_scratch(model, R)
-    u_w = _promote_mt_vec(u, R)
-    v_w = _promote_mt_vec(v, R)
-    lay = model.layout
-    br = model.bracket
+        g::_MetriplecticPotentialGeom{T},
+        lay::FieldLayout{4, 3, 1},
+        u_w::AbstractVector,
+        v_w::AbstractVector,
+        w::_MetriplecticMHDWorkspace{R}
+) where {T, R}
+    bo = g.br_ops
 
     m = field_view(u_w, lay, :m)
     stilde = field_view(u_w, lay, :stilde)
@@ -1648,27 +1793,27 @@ function jvp!(
     _mt_pad_dirichlet!(w.dphi_pad, dphi)
     _mt_pad_dirichlet!(w.varpi_pad, varpi)
     _mt_pad_dirichlet!(w.dvarpi_pad, dvarpi)
-    _mt_compute_functional_derivs_and_jvp!(model, m, stilde, phi, dm, dstilde, dphi, w)
+    _mt_compute_functional_derivs_and_jvp!(g, m, stilde, phi, dm, dstilde, dphi, w)
 
     # Jv_m = -bracket_jvp(m, phi_pad, dm, dphi_pad)
-    bracket_jvp!(w.br_out, br, m, w.phi_pad, dm, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, m, w.phi_pad, dm, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_m, w.br_out)
         Jv_m[idx] = -w.br_out[idx]
     end
 
     # Jv_stilde = -bracket_jvp(stilde, phi_pad, dstilde, dphi_pad)
-    bracket_jvp!(w.br_out, br, stilde, w.phi_pad, dstilde, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, stilde, w.phi_pad, dstilde, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_stilde, w.br_out)
         Jv_stilde[idx] = -w.br_out[idx]
     end
 
     # Jv_varpi = -R_dir' * (bracket_jvp(vp, phi) + bracket_jvp(m, H_m_hat) + bracket_jvp(stilde, T_hat))
-    bracket_jvp!(w.br_acc, br, w.varpi_pad, w.phi_pad, w.dvarpi_pad, w.dphi_pad)
-    bracket_jvp!(w.br_out, br, m, w.H_m_hat, dm, w.dH_m_hat)
+    _bracket_jvp_ops!(w.br_acc, bo, w.varpi_pad, w.phi_pad, w.dvarpi_pad, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, m, w.H_m_hat, dm, w.dH_m_hat)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
-    bracket_jvp!(w.br_out, br, stilde, w.T_hat, dstilde, w.dT_hat)
+    _bracket_jvp_ops!(w.br_out, bo, stilde, w.T_hat, dstilde, w.dT_hat)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
@@ -1679,47 +1824,76 @@ function jvp!(
     end
 
     # Jv_phi = S_dm * phi + S_m * dphi - M_dir_mu * dvarpi
-    _mt_apply_S_m!(Jv_phi, model, dm, phi, w; add = false)
-    _mt_apply_S_m!(Jv_phi, model, m, dphi, w; add = true)
-    _apply_mass!(w.tmp_d, w.tmp_d2, model.M_R_dir_mu, model.M_Z_dir_T, dvarpi)
+    _mt_apply_S_m!(Jv_phi, g, dm, phi, w; add = false)
+    _mt_apply_S_m!(Jv_phi, g, m, dphi, w; add = true)
+    _apply_mass!(w.tmp_d, w.tmp_d2, g.M_R_dir_mu, g.M_Z_dir_T, dvarpi)
     @inbounds for idx in eachindex(Jv_phi, w.tmp_d)
         Jv_phi[idx] -= w.tmp_d[idx]
     end
+    return nothing
+end
 
-    _add_metriplectic_jvp!(
-        Jv_m, Jv_stilde, Jv_varpi, model, model.dissipation, model.diss_work,
-        m, stilde, varpi, phi, w.H_m_hat, w.T_hat,
-        dm, dstilde, dvarpi, dphi, w.dH_m_hat, w.dT_hat, w, R)
+@noinline function jvp!(
+        Jv::AbstractVector,
+        model::MetriplecticMHDPotential{T},
+        u::AbstractVector,
+        v::AbstractVector
+) where {T}
+    n = state_length(model)
+    _check_mt_vec("jvp!", "u", u, n)
+    _check_mt_vec("jvp!", "v", v, n)
+    _check_mt_out("jvp!", "Jv", Jv, n, T, eltype(u), eltype(v))
+    _arrays_alias(Jv, u) && _throw_mt_alias("jvp!", "u")
+    _arrays_alias(Jv, v) && _throw_mt_alias("jvp!", "v")
 
-    _metriplectic_pin_wall_m(model) && _mt_set_boundary_jvp!(Jv_m, dm)
-    _metriplectic_pin_wall_stilde(model) && _mt_set_boundary_jvp!(Jv_stilde, dstilde)
+    R = _mt_work_eltype(T, eltype(Jv))
+    w = _get_mt_scratch(model, R)
+    u_w = _promote_mt_vec(u, R)
+    v_w = _promote_mt_vec(v, R)
+    lay = model.layout
+    g = model.geom
+
+    _mt_pot_rev_jvp!(Jv, g, lay, u_w, v_w, w)
+
+    if model.dissipation !== nothing
+        m = field_view(u_w, lay, :m)
+        stilde = field_view(u_w, lay, :stilde)
+        varpi = field_view(u_w, lay, :varpi)
+        phi = field_view(u_w, lay, :phi)
+        dm = field_view(v_w, lay, :m)
+        dstilde = field_view(v_w, lay, :stilde)
+        dvarpi = field_view(v_w, lay, :varpi)
+        dphi = field_view(v_w, lay, :phi)
+        Jv_m = field_view(Jv, lay, :m)
+        Jv_stilde = field_view(Jv, lay, :stilde)
+        Jv_varpi = field_view(Jv, lay, :varpi)
+        _add_metriplectic_jvp!(
+            Jv_m, Jv_stilde, Jv_varpi, model, model.dissipation, model.diss_work,
+            m, stilde, varpi, phi, w.H_m_hat, w.T_hat,
+            dm, dstilde, dvarpi, dphi, w.dH_m_hat, w.dT_hat, w, R)
+    end
+
+    if _metriplectic_pin_wall_m(model)
+        _mt_set_boundary_jvp!(field_view(Jv, lay, :m), field_view(v_w, lay, :m))
+    end
+    if _metriplectic_pin_wall_stilde(model)
+        _mt_set_boundary_jvp!(field_view(Jv, lay, :stilde), field_view(v_w, lay, :stilde))
+    end
 
     return Jv
 end
 
-function dg_residual!(
+@noinline function _mt_pot_rev_dg_residual!(
         F::AbstractVector,
-        model::MetriplecticMHDPotential{T},
-        u_prev::AbstractVector,
-        u_next::AbstractVector,
-        dt::Real
-) where {T}
-    n = state_length(model)
-    _check_mt_vec("dg_residual!", "u_prev", u_prev, n)
-    _check_mt_vec("dg_residual!", "u_next", u_next, n)
-    _check_dg_dt("dg_residual!", dt)
-    _check_mt_out("dg_residual!", "F", F, n, T, eltype(u_prev), eltype(u_next), typeof(dt))
-    _arrays_alias(F, u_prev) && _throw_mt_alias("dg_residual!", "u_prev")
-    _arrays_alias(F, u_next) && _throw_mt_alias("dg_residual!", "u_next")
-
-    R = _mt_work_eltype(T, eltype(F))
-    w = _get_mt_scratch(model, R)
-    up_w = _promote_mt_vec(u_prev, R)
-    un_w = _promote_mt_vec(u_next, R)
-    lay = model.layout
-    br = model.bracket
+        g::_MetriplecticPotentialGeom{T},
+        lay::FieldLayout{4, 3, 1},
+        up_w::AbstractVector,
+        un_w::AbstractVector,
+        w::_MetriplecticMHDWorkspace{R},
+        dt_R::R
+) where {T, R}
+    bo = g.br_ops
     half = inv(convert(R, 2))
-    dt_R = convert(R, dt)
     c = half * dt_R
 
     m_prev = field_view(up_w, lay, :m)
@@ -1745,8 +1919,8 @@ function dg_residual!(
     _mt_pad_dirichlet_mid!(w.varpi_pad, vp_prev, vp_next)
 
     # F_m = M_free_mu * (m_next - m_prev) + dt * T_bar(m_mid, phi_mid_pad)
-    _apply_mass!(F_m, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
-    bracket!(w.br_out, br, w.m_mid, w.phi_pad)
+    _apply_mass!(F_m, w.tmp_f2, g.M_R_free_mu, g.M_Z_free_T, w.tmp_f)
+    _bracket_ops!(w.br_out, bo, w.m_mid, w.phi_pad)
     @inbounds for idx in eachindex(F_m, w.br_out)
         F_m[idx] += dt_R * w.br_out[idx]
     end
@@ -1756,8 +1930,8 @@ function dg_residual!(
         w.st_mid[idx] = half * st_prev[idx] + half * st_next[idx]
         w.tmp_f[idx] = st_next[idx] - st_prev[idx]
     end
-    _apply_mass!(F_st, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
-    bracket!(w.br_out, br, w.st_mid, w.phi_pad)
+    _apply_mass!(F_st, w.tmp_f2, g.M_R_free_mu, g.M_Z_free_T, w.tmp_f)
+    _bracket_ops!(w.br_out, bo, w.st_mid, w.phi_pad)
     @inbounds for idx in eachindex(F_st, w.br_out)
         F_st[idx] += dt_R * w.br_out[idx]
     end
@@ -1765,13 +1939,13 @@ function dg_residual!(
     # F_varpi = M_dir_mu * (vp_next - vp_prev)
     #           + dt * R_dir' * (T_bar(vp_mid_pad, phi_mid_pad) + T_bar(m_mid, H_m_bar_hat) + T_bar(st_mid, T_bar_hat))
     _mt_compute_dg_functional_derivs!(
-        model, m_prev, st_prev, p_prev, m_next, st_next, p_next, w)
-    bracket!(w.br_acc, br, w.varpi_pad, w.phi_pad)
-    bracket!(w.br_out, br, w.m_mid, w.H_m_hat)
+        g, m_prev, st_prev, p_prev, m_next, st_next, p_next, w)
+    _bracket_ops!(w.br_acc, bo, w.varpi_pad, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, w.m_mid, w.H_m_hat)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
-    bracket!(w.br_out, br, w.st_mid, w.T_hat)
+    _bracket_ops!(w.br_out, bo, w.st_mid, w.T_hat)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
@@ -1779,7 +1953,7 @@ function dg_residual!(
     @inbounds for idx in eachindex(w.tmp_d, vp_prev, vp_next)
         w.tmp_d[idx] = vp_next[idx] - vp_prev[idx]
     end
-    _apply_mass!(F_vp, w.tmp_d2, model.M_R_dir_mu, model.M_Z_dir_T, w.tmp_d)
+    _apply_mass!(F_vp, w.tmp_d2, g.M_R_dir_mu, g.M_Z_dir_T, w.tmp_d)
     nR_d, nZ_d = size(F_vp)
     @inbounds for j in 1:nZ_d, i in 1:nR_d
 
@@ -1787,56 +1961,83 @@ function dg_residual!(
     end
 
     # F_phi = -(dt / 2) * (S_{m_next} * phi_next - M_dir_mu * varpi_next)
-    _mt_apply_S_m!(F_p, model, m_next, p_next, w; add = false)
-    _apply_mass!(w.tmp_d, w.tmp_d2, model.M_R_dir_mu, model.M_Z_dir_T, vp_next)
+    _mt_apply_S_m!(F_p, g, m_next, p_next, w; add = false)
+    _apply_mass!(w.tmp_d, w.tmp_d2, g.M_R_dir_mu, g.M_Z_dir_T, vp_next)
     @inbounds for idx in eachindex(F_p, w.tmp_d)
         F_p[idx] = -c * (F_p[idx] - w.tmp_d[idx])
     end
+    return nothing
+end
 
-    _add_metriplectic_dg_residual!(
-        F_m, F_st, F_vp, model, model.dissipation, model.diss_work,
-        m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
-        w.phi_pad, w.H_m_hat, w.T_hat, dt_R, w, R)
+@noinline function dg_residual!(
+        F::AbstractVector,
+        model::MetriplecticMHDPotential{T},
+        u_prev::AbstractVector,
+        u_next::AbstractVector,
+        dt::Real
+) where {T}
+    n = state_length(model)
+    _check_mt_vec("dg_residual!", "u_prev", u_prev, n)
+    _check_mt_vec("dg_residual!", "u_next", u_next, n)
+    _check_dg_dt("dg_residual!", dt)
+    _check_mt_out("dg_residual!", "F", F, n, T, eltype(u_prev), eltype(u_next), typeof(dt))
+    _arrays_alias(F, u_prev) && _throw_mt_alias("dg_residual!", "u_prev")
+    _arrays_alias(F, u_next) && _throw_mt_alias("dg_residual!", "u_next")
+
+    R = _mt_work_eltype(T, eltype(F))
+    w = _get_mt_scratch(model, R)
+    up_w = _promote_mt_vec(u_prev, R)
+    un_w = _promote_mt_vec(u_next, R)
+    lay = model.layout
+    g = model.geom
+    dt_R = convert(R, dt)
+    c = inv(convert(R, 2)) * dt_R
+
+    _mt_pot_rev_dg_residual!(F, g, lay, up_w, un_w, w, dt_R)
+
+    if model.dissipation !== nothing
+        m_prev = field_view(up_w, lay, :m)
+        st_prev = field_view(up_w, lay, :stilde)
+        vp_prev = field_view(up_w, lay, :varpi)
+        p_prev = field_view(up_w, lay, :phi)
+        m_next = field_view(un_w, lay, :m)
+        st_next = field_view(un_w, lay, :stilde)
+        vp_next = field_view(un_w, lay, :varpi)
+        p_next = field_view(un_w, lay, :phi)
+        F_m = field_view(F, lay, :m)
+        F_st = field_view(F, lay, :stilde)
+        F_vp = field_view(F, lay, :varpi)
+        _add_metriplectic_dg_residual!(
+            F_m, F_st, F_vp, model, model.dissipation, model.diss_work,
+            m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
+            w.phi_pad, w.H_m_hat, w.T_hat, dt_R, w, R)
+    end
 
     if _metriplectic_pin_wall_m(model)
-        _mt_set_boundary_dg_residual!(F_m, m_next, model.space.dynamical.m.lift, c)
+        _mt_set_boundary_dg_residual!(
+            field_view(F, lay, :m), field_view(un_w, lay, :m), g.m_lift, c)
     end
     if _metriplectic_pin_wall_stilde(model)
-        _mt_set_boundary_dg_residual!(F_st, st_next, model.space.dynamical.stilde.lift, c)
+        _mt_set_boundary_dg_residual!(
+            field_view(F, lay, :stilde), field_view(un_w, lay, :stilde), g.st_lift, c)
     end
 
     return F
 end
 
-function dg_jvp!(
+@noinline function _mt_pot_rev_dg_jvp!(
         Jv::AbstractVector,
-        model::MetriplecticMHDPotential{T},
-        u_prev::AbstractVector,
-        u_next::AbstractVector,
-        v::AbstractVector,
-        dt::Real
-) where {T}
-    n = state_length(model)
-    _check_mt_vec("dg_jvp!", "u_prev", u_prev, n)
-    _check_mt_vec("dg_jvp!", "u_next", u_next, n)
-    _check_mt_vec("dg_jvp!", "v", v, n)
-    _check_dg_dt("dg_jvp!", dt)
-    _check_mt_out(
-        "dg_jvp!", "Jv", Jv, n, T, eltype(u_prev), eltype(u_next), eltype(v), typeof(dt))
-    _arrays_alias(Jv, u_prev) && _throw_mt_alias("dg_jvp!", "u_prev")
-    _arrays_alias(Jv, u_next) && _throw_mt_alias("dg_jvp!", "u_next")
-    _arrays_alias(Jv, v) && _throw_mt_alias("dg_jvp!", "v")
-
-    R = _mt_work_eltype(T, eltype(Jv))
-    w = _get_mt_scratch(model, R)
-    up_w = _promote_mt_vec(u_prev, R)
-    un_w = _promote_mt_vec(u_next, R)
-    v_w = _promote_mt_vec(v, R)
-    lay = model.layout
-    br = model.bracket
+        g::_MetriplecticPotentialGeom{T},
+        lay::FieldLayout{4, 3, 1},
+        up_w::AbstractVector,
+        un_w::AbstractVector,
+        v_w::AbstractVector,
+        w::_MetriplecticMHDWorkspace{R},
+        dt_R::R
+) where {T, R}
+    bo = g.br_ops
     half = inv(convert(R, 2))
     two = convert(R, 2)
-    dt_R = convert(R, dt)
     c = half * dt_R
 
     m_prev = field_view(up_w, lay, :m)
@@ -1871,15 +2072,15 @@ function dg_jvp!(
     _mt_pad_dirichlet!(w.dvarpi_pad, dvp)
 
     # Jv_m = M_free_mu * dm + (dt / 2) * bracket_jvp(m_mid, phi_mid_pad, dm, dphi_pad)
-    _apply_mass!(Jv_m, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, dm)
-    bracket_jvp!(w.br_out, br, w.m_mid, w.phi_pad, dm, w.dphi_pad)
+    _apply_mass!(Jv_m, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, dm)
+    _bracket_jvp_ops!(w.br_out, bo, w.m_mid, w.phi_pad, dm, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_m, w.br_out)
         Jv_m[idx] += c * w.br_out[idx]
     end
 
     # Jv_stilde = M_free_mu * dst + (dt / 2) * bracket_jvp(st_mid, phi_mid_pad, dst, dphi_pad)
-    _apply_mass!(Jv_st, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, dst)
-    bracket_jvp!(w.br_out, br, w.st_mid, w.phi_pad, dst, w.dphi_pad)
+    _apply_mass!(Jv_st, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, dst)
+    _bracket_jvp_ops!(w.br_out, bo, w.st_mid, w.phi_pad, dst, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_st, w.br_out)
         Jv_st[idx] += c * w.br_out[idx]
     end
@@ -1888,7 +2089,7 @@ function dg_jvp!(
     #            + c * T_bar(dm, H_m_bar) + dt * T_bar(m_mid, dH_m_bar)
     #            + c * T_bar(dst, T_bar) + dt * T_bar(st_mid, dT_bar))
     _mt_compute_dg_functional_derivs_and_jvp!(
-        model, m_prev, st_prev, p_prev, m_next, st_next, p_next, dm, dst, dp, w)
+        g, m_prev, st_prev, p_prev, m_next, st_next, p_next, dm, dst, dp, w)
     # Scale dH_m_hat and dT_hat by 2 temporarily into load_dhm / load_dT so bracket_jvp! adds dt * T_bar(..., d...)
     @inbounds for idx in eachindex(w.load_dhm, w.dH_m_hat)
         w.load_dhm[idx] = two * w.dH_m_hat[idx]
@@ -1896,17 +2097,17 @@ function dg_jvp!(
     @inbounds for idx in eachindex(w.load_dT, w.dT_hat)
         w.load_dT[idx] = two * w.dT_hat[idx]
     end
-    bracket_jvp!(w.br_acc, br, w.varpi_pad, w.phi_pad, w.dvarpi_pad, w.dphi_pad)
-    bracket_jvp!(w.br_out, br, w.m_mid, w.H_m_hat, dm, w.load_dhm)
+    _bracket_jvp_ops!(w.br_acc, bo, w.varpi_pad, w.phi_pad, w.dvarpi_pad, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, w.m_mid, w.H_m_hat, dm, w.load_dhm)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
-    bracket_jvp!(w.br_out, br, w.st_mid, w.T_hat, dst, w.load_dT)
+    _bracket_jvp_ops!(w.br_out, bo, w.st_mid, w.T_hat, dst, w.load_dT)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
 
-    _apply_mass!(Jv_vp, w.tmp_d, model.M_R_dir_mu, model.M_Z_dir_T, dvp)
+    _apply_mass!(Jv_vp, w.tmp_d, g.M_R_dir_mu, g.M_Z_dir_T, dvp)
     nR_d, nZ_d = size(Jv_vp)
     @inbounds for j in 1:nZ_d, i in 1:nR_d
 
@@ -1914,21 +2115,76 @@ function dg_jvp!(
     end
 
     # Jv_phi = -c * (S_dm * phi_next + S_{m_next} * dphi - M_dir_mu * dvp)
-    _mt_apply_S_m!(Jv_p, model, dm, p_next, w; add = false)
-    _mt_apply_S_m!(Jv_p, model, m_next, dp, w; add = true)
-    _apply_mass!(w.tmp_d, w.tmp_d2, model.M_R_dir_mu, model.M_Z_dir_T, dvp)
+    _mt_apply_S_m!(Jv_p, g, dm, p_next, w; add = false)
+    _mt_apply_S_m!(Jv_p, g, m_next, dp, w; add = true)
+    _apply_mass!(w.tmp_d, w.tmp_d2, g.M_R_dir_mu, g.M_Z_dir_T, dvp)
     @inbounds for idx in eachindex(Jv_p, w.tmp_d)
         Jv_p[idx] = -c * (Jv_p[idx] - w.tmp_d[idx])
     end
+    return nothing
+end
 
-    _add_metriplectic_dg_jvp!(
-        Jv_m, Jv_st, Jv_vp, model, model.dissipation, model.diss_work,
-        m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
-        w.phi_pad, w.H_m_hat, w.T_hat,
-        dm, dst, dvp, dp, w.dH_m_hat, w.dT_hat, dt_R, w, R)
+@noinline function dg_jvp!(
+        Jv::AbstractVector,
+        model::MetriplecticMHDPotential{T},
+        u_prev::AbstractVector,
+        u_next::AbstractVector,
+        v::AbstractVector,
+        dt::Real
+) where {T}
+    n = state_length(model)
+    _check_mt_vec("dg_jvp!", "u_prev", u_prev, n)
+    _check_mt_vec("dg_jvp!", "u_next", u_next, n)
+    _check_mt_vec("dg_jvp!", "v", v, n)
+    _check_dg_dt("dg_jvp!", dt)
+    _check_mt_out(
+        "dg_jvp!", "Jv", Jv, n, T, eltype(u_prev), eltype(u_next), eltype(v), typeof(dt))
+    _arrays_alias(Jv, u_prev) && _throw_mt_alias("dg_jvp!", "u_prev")
+    _arrays_alias(Jv, u_next) && _throw_mt_alias("dg_jvp!", "u_next")
+    _arrays_alias(Jv, v) && _throw_mt_alias("dg_jvp!", "v")
 
-    _metriplectic_pin_wall_m(model) && _mt_set_boundary_dg_jvp!(Jv_m, dm, c)
-    _metriplectic_pin_wall_stilde(model) && _mt_set_boundary_dg_jvp!(Jv_st, dst, c)
+    R = _mt_work_eltype(T, eltype(Jv))
+    w = _get_mt_scratch(model, R)
+    up_w = _promote_mt_vec(u_prev, R)
+    un_w = _promote_mt_vec(u_next, R)
+    v_w = _promote_mt_vec(v, R)
+    lay = model.layout
+    g = model.geom
+    dt_R = convert(R, dt)
+    c = inv(convert(R, 2)) * dt_R
+
+    _mt_pot_rev_dg_jvp!(Jv, g, lay, up_w, un_w, v_w, w, dt_R)
+
+    if model.dissipation !== nothing
+        m_prev = field_view(up_w, lay, :m)
+        st_prev = field_view(up_w, lay, :stilde)
+        vp_prev = field_view(up_w, lay, :varpi)
+        p_prev = field_view(up_w, lay, :phi)
+        m_next = field_view(un_w, lay, :m)
+        st_next = field_view(un_w, lay, :stilde)
+        vp_next = field_view(un_w, lay, :varpi)
+        p_next = field_view(un_w, lay, :phi)
+        dm = field_view(v_w, lay, :m)
+        dst = field_view(v_w, lay, :stilde)
+        dvp = field_view(v_w, lay, :varpi)
+        dp = field_view(v_w, lay, :phi)
+        Jv_m = field_view(Jv, lay, :m)
+        Jv_st = field_view(Jv, lay, :stilde)
+        Jv_vp = field_view(Jv, lay, :varpi)
+        _add_metriplectic_dg_jvp!(
+            Jv_m, Jv_st, Jv_vp, model, model.dissipation, model.diss_work,
+            m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
+            w.phi_pad, w.H_m_hat, w.T_hat,
+            dm, dst, dvp, dp, w.dH_m_hat, w.dT_hat, dt_R, w, R)
+    end
+
+    if _metriplectic_pin_wall_m(model)
+        _mt_set_boundary_dg_jvp!(field_view(Jv, lay, :m), field_view(v_w, lay, :m), c)
+    end
+    if _metriplectic_pin_wall_stilde(model)
+        _mt_set_boundary_dg_jvp!(
+            field_view(Jv, lay, :stilde), field_view(v_w, lay, :stilde), c)
+    end
 
     return Jv
 end
@@ -1968,7 +2224,9 @@ function time_reversal!(
     return out
 end
 
-function project_constraints!(u::AbstractVector, model::MetriplecticMHDPotential{T}) where {T}
+@noinline function project_constraints!(
+        u::AbstractVector, model::MetriplecticMHDPotential{T}
+) where {T}
     n = state_length(model)
     Base.has_offset_axes(u) && _throw_mt_offset("project_constraints!", "u")
     length(u) == n || _throw_mt_length("project_constraints!", "u", length(u), n)

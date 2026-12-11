@@ -54,6 +54,26 @@ function _RawScratch(::Type{T}, ny::Int, qx::Int, qy::Int) where {T}
     )
 end
 
+struct _BracketOps{T}
+    ops::_ScalarOps{T}
+    W::Matrix{T}
+    cyclic::Bool
+    cyclic_scratch::_CyclicScratch{T}
+    raw_scratch::_RawScratch{T}
+end
+
+function _BracketOps(space::FieldSpace{T}, W::Matrix{T}, cyclic::Bool,
+        sc::_CyclicScratch{T}) where {T}
+    empty_raw = _RawScratch(T, 0, 0, 0)
+    return _BracketOps{T}(_ScalarOps(space), W, cyclic, sc, empty_raw)
+end
+
+function _BracketOps(space::FieldSpace{T}, W::Matrix{T}, cyclic::Bool,
+        sc::_RawScratch{T}) where {T}
+    empty_cyc = _CyclicScratch(T, 0, 0, 0)
+    return _BracketOps{T}(_ScalarOps(space), W, cyclic, empty_cyc, sc)
+end
+
 @doc raw"""
     CyclicBracket(space::FieldSpace; weighted::Bool = false)
 
@@ -75,6 +95,7 @@ struct CyclicBracket{T, FS <: FieldSpace{T}} <: AbstractBracket{T}
     weighted::Bool
     W::Matrix{T}
     scratch::_CyclicScratch{T}
+    ops::_BracketOps{T}
 end
 
 function CyclicBracket(space::FieldSpace{T}; weighted::Bool = false) where {T}
@@ -82,7 +103,8 @@ function CyclicBracket(space::FieldSpace{T}; weighted::Bool = false) where {T}
     _, ny = size(space)
     qx, qy = size(W)
     scratch = _CyclicScratch(T, ny, qx, qy)
-    return CyclicBracket{T, typeof(space)}(space, weighted, W, scratch)
+    ops = _BracketOps(space, W, true, scratch)
+    return CyclicBracket{T, typeof(space)}(space, weighted, W, scratch, ops)
 end
 
 @doc raw"""
@@ -104,6 +126,7 @@ struct RawBracket{T, FS <: FieldSpace{T}} <: AbstractBracket{T}
     weighted::Bool
     W::Matrix{T}
     scratch::_RawScratch{T}
+    ops::_BracketOps{T}
 end
 
 function RawBracket(space::FieldSpace{T}; weighted::Bool = false) where {T}
@@ -111,7 +134,8 @@ function RawBracket(space::FieldSpace{T}; weighted::Bool = false) where {T}
     _, ny = size(space)
     qx, qy = size(W)
     scratch = _RawScratch(T, ny, qx, qy)
-    return RawBracket{T, typeof(space)}(space, weighted, W, scratch)
+    ops = _BracketOps(space, W, false, scratch)
+    return RawBracket{T, typeof(space)}(space, weighted, W, scratch, ops)
 end
 
 # ---------------------------------------------------------------------------
@@ -210,19 +234,18 @@ end
 end
 
 # ---------------------------------------------------------------------------
-# Core factored sparse contraction kernels
+# Core factored sparse contraction kernels (1-parameter _ScalarOps{T} / _BracketOps{T})
 # ---------------------------------------------------------------------------
 
-function _accum_bracket!(
+function _accum_cyclic_ops!(
         out::AbstractMatrix,
-        br::CyclicBracket{T},
+        fs::_ScalarOps{T},
+        W::Matrix{T},
         a::AbstractMatrix,
         b::AbstractMatrix,
         sc::_CyclicScratch{R},
         add::Bool
 ) where {T, R}
-    fs = br.space
-    W = br.W
     tmp = sc.tmp
     A0, Ax, Ay = sc.A0, sc.Ax, sc.Ay
     B0, Bx, By = sc.B0, sc.Bx, sc.By
@@ -256,16 +279,15 @@ function _accum_bracket!(
     return out
 end
 
-function _accum_bracket!(
+function _accum_raw_ops!(
         out::AbstractMatrix,
-        br::RawBracket{T},
+        fs::_ScalarOps{T},
+        W::Matrix{T},
         a::AbstractMatrix,
         b::AbstractMatrix,
         sc::_RawScratch{R},
         add::Bool
 ) where {T, R}
-    fs = br.space
-    W = br.W
     tmp = sc.tmp
     Ax, Ay = sc.Ax, sc.Ay
     Bx, By = sc.Bx, sc.By
@@ -292,58 +314,30 @@ function _accum_bracket!(
     return out
 end
 
-@inline _finalize_bracket!(out::AbstractMatrix, ::CyclicBracket{T}) where {T} = (
-    out ./= convert(eltype(out), 3); out)
-@inline _finalize_bracket!(out::AbstractMatrix, ::RawBracket) = out
-
-function _make_scratch(::CyclicBracket, ::Type{R}, ny::Int, qx::Int, qy::Int) where {R}
-    _CyclicScratch(
-        R, ny, qx, qy)
-end
-function _make_scratch(::RawBracket, ::Type{R}, ny::Int, qx::Int, qy::Int) where {R}
-    _RawScratch(
-        R, ny, qx, qy)
-end
-
-@inline function _get_scratch(
-        br::AbstractBracket{T}, ::Type{R}, reuse::Bool
+@noinline function _eval_bracket_ops!(
+        out::AbstractMatrix,
+        bo::_BracketOps{T},
+        a::AbstractMatrix,
+        b::AbstractMatrix,
+        ::Type{R},
+        reuse::Bool
 ) where {T, R}
-    if reuse && R === T
-        return br.scratch
+    if bo.cyclic
+        sc = (reuse && R === T) ? bo.cyclic_scratch :
+             _CyclicScratch(R, bo.ops.sz[2], size(bo.W, 1), size(bo.W, 2))
+        _accum_cyclic_ops!(out, bo.ops, bo.W, a, b, sc, false)
+        out ./= convert(eltype(out), 3)
     else
-        _, ny = size(br.space)
-        qx, qy = size(br.W)
-        return _make_scratch(br, R, ny, qx, qy)
+        sc = (reuse && R === T) ? bo.raw_scratch :
+             _RawScratch(R, bo.ops.sz[2], size(bo.W, 1), size(bo.W, 2))
+        _accum_raw_ops!(out, bo.ops, bo.W, a, b, sc, false)
     end
+    return out
 end
 
-function _eval_bracket!(
+@noinline function _eval_jvp_ops!(
         out::AbstractMatrix,
-        br::CyclicBracket{T},
-        a::AbstractMatrix,
-        b::AbstractMatrix,
-        ::Type{R},
-        reuse::Bool
-) where {T, R}
-    sc = _get_scratch(br, R, reuse)
-    return _accum_bracket!(out, br, a, b, sc, false)
-end
-
-function _eval_bracket!(
-        out::AbstractMatrix,
-        br::RawBracket{T},
-        a::AbstractMatrix,
-        b::AbstractMatrix,
-        ::Type{R},
-        reuse::Bool
-) where {T, R}
-    sc = _get_scratch(br, R, reuse)
-    return _accum_bracket!(out, br, a, b, sc, false)
-end
-
-function _eval_jvp!(
-        out::AbstractMatrix,
-        br::CyclicBracket{T},
+        bo::_BracketOps{T},
         a::AbstractMatrix,
         b::AbstractMatrix,
         δa::AbstractMatrix,
@@ -351,24 +345,38 @@ function _eval_jvp!(
         ::Type{R},
         reuse::Bool
 ) where {T, R}
-    sc = _get_scratch(br, R, reuse)
-    _accum_bracket!(out, br, δa, b, sc, false)
-    return _accum_bracket!(out, br, a, δb, sc, true)
+    if bo.cyclic
+        sc = (reuse && R === T) ? bo.cyclic_scratch :
+             _CyclicScratch(R, bo.ops.sz[2], size(bo.W, 1), size(bo.W, 2))
+        _accum_cyclic_ops!(out, bo.ops, bo.W, δa, b, sc, false)
+        _accum_cyclic_ops!(out, bo.ops, bo.W, a, δb, sc, true)
+        out ./= convert(eltype(out), 3)
+    else
+        sc = (reuse && R === T) ? bo.raw_scratch :
+             _RawScratch(R, bo.ops.sz[2], size(bo.W, 1), size(bo.W, 2))
+        _accum_raw_ops!(out, bo.ops, bo.W, δa, b, sc, false)
+        _accum_raw_ops!(out, bo.ops, bo.W, a, δb, sc, true)
+    end
+    return out
 end
 
-function _eval_jvp!(
+@inline function _bracket_ops!(
+        out::AbstractMatrix, bo::_BracketOps{T}, a::AbstractMatrix, b::AbstractMatrix
+) where {T}
+    R = promote_type(T, eltype(a), eltype(b))
+    return _eval_bracket_ops!(out, bo, a, b, R, true)
+end
+
+@inline function _bracket_jvp_ops!(
         out::AbstractMatrix,
-        br::RawBracket{T},
+        bo::_BracketOps{T},
         a::AbstractMatrix,
         b::AbstractMatrix,
         δa::AbstractMatrix,
-        δb::AbstractMatrix,
-        ::Type{R},
-        reuse::Bool
-) where {T, R}
-    sc = _get_scratch(br, R, reuse)
-    _accum_bracket!(out, br, δa, b, sc, false)
-    return _accum_bracket!(out, br, a, δb, sc, true)
+        δb::AbstractMatrix
+) where {T}
+    R = promote_type(T, eltype(a), eltype(b), eltype(δa), eltype(δb))
+    return _eval_jvp_ops!(out, bo, a, b, δa, δb, R, true)
 end
 
 # ---------------------------------------------------------------------------
@@ -390,7 +398,8 @@ Throws `ArgumentError` if `out` aliases `a` or `b`, if any array is not 1-based 
 function bracket!(
         out::AbstractMatrix, br::AbstractBracket{T}, a::AbstractMatrix, b::AbstractMatrix
 ) where {T}
-    sz = size(br.space)
+    bo = br.ops
+    sz = bo.ops.sz
     _check_matrix("bracket!", "out", out, sz)
     _check_matrix("bracket!", "a", a, sz)
     _check_matrix("bracket!", "b", b, sz)
@@ -401,8 +410,7 @@ function bracket!(
     promote_type(eltype(out), R) === eltype(out) ||
         _throw_narrow_arg("bracket!", eltype(out), R)
 
-    _eval_bracket!(out, br, a, b, R, true)
-    return _finalize_bracket!(out, br)
+    return _eval_bracket_ops!(out, bo, a, b, R, true)
 end
 
 """
@@ -412,14 +420,14 @@ Out-of-place Galerkin Poisson bracket returning a newly allocated `Matrix` of th
 element type of `br`, `a`, and `b` (including dual numbers).
 """
 function bracket(br::AbstractBracket{T}, a::AbstractMatrix, b::AbstractMatrix) where {T}
-    sz = size(br.space)
+    bo = br.ops
+    sz = bo.ops.sz
     _check_matrix("bracket", "a", a, sz)
     _check_matrix("bracket", "b", b, sz)
 
     R = promote_type(T, eltype(a), eltype(b))
     out = Matrix{R}(undef, sz)
-    _eval_bracket!(out, br, a, b, R, false)
-    return _finalize_bracket!(out, br)
+    return _eval_bracket_ops!(out, bo, a, b, R, false)
 end
 
 """
@@ -443,7 +451,8 @@ function bracket_jvp!(
         δa::AbstractMatrix,
         δb::AbstractMatrix
 ) where {T}
-    sz = size(br.space)
+    bo = br.ops
+    sz = bo.ops.sz
     _check_matrix("bracket_jvp!", "out", out, sz)
     _check_matrix("bracket_jvp!", "a", a, sz)
     _check_matrix("bracket_jvp!", "b", b, sz)
@@ -458,8 +467,7 @@ function bracket_jvp!(
     promote_type(eltype(out), R) === eltype(out) ||
         _throw_narrow_arg("bracket_jvp!", eltype(out), R)
 
-    _eval_jvp!(out, br, a, b, δa, δb, R, true)
-    return _finalize_bracket!(out, br)
+    return _eval_jvp_ops!(out, bo, a, b, δa, δb, R, true)
 end
 
 """
@@ -477,7 +485,8 @@ function bracket_jvp(
         δa::AbstractMatrix,
         δb::AbstractMatrix
 ) where {T}
-    sz = size(br.space)
+    bo = br.ops
+    sz = bo.ops.sz
     _check_matrix("bracket_jvp", "a", a, sz)
     _check_matrix("bracket_jvp", "b", b, sz)
     _check_matrix("bracket_jvp", "δa", δa, sz)
@@ -485,8 +494,7 @@ function bracket_jvp(
 
     R = promote_type(T, eltype(a), eltype(b), eltype(δa), eltype(δb))
     out = Matrix{R}(undef, sz)
-    _eval_jvp!(out, br, a, b, δa, δb, R, false)
-    return _finalize_bracket!(out, br)
+    return _eval_jvp_ops!(out, bo, a, b, δa, δb, R, false)
 end
 
 """

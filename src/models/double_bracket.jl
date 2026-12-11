@@ -115,10 +115,29 @@ function _validate_rmhd_dissipation(dissipation, ::Type{T}) where {T}
     return DoubleBracketDissipation{T}(nu_T)
 end
 
+@noinline function _add_db_residual!(
+        nu::T,
+        dbw::_DoubleBracketWorkspace{T},
+        br_ops::_BracketOps{T},
+        r_ω::AbstractMatrix,
+        r_ψ̄::AbstractMatrix,
+        ω::AbstractMatrix,
+        ψ̄::AbstractMatrix
+) where {T}
+    # Δr_ω = +ν (R(ω, Z1) + R(ψ̄, Z2)), Δr_ψ̄ = +ν R(ψ̄, Z1)
+    _bracket_ops!(dbw.db_tmp1, br_ops, ω, dbw.Z1)
+    _bracket_ops!(dbw.db_tmp2, br_ops, ψ̄, dbw.Z2)
+    @. r_ω = r_ω + nu * (dbw.db_tmp1 + dbw.db_tmp2)
+
+    _bracket_ops!(dbw.db_tmp1, br_ops, ψ̄, dbw.Z1)
+    @. r_ψ̄ = r_ψ̄ + nu * dbw.db_tmp1
+    return nothing
+end
+
 @inline function _add_double_bracket_residual!(
         ::Nothing,
         ::Nothing,
-        ::AbstractBracket,
+        ::_BracketOps,
         ::Any,
         ::AbstractMatrix,
         ::AbstractMatrix,
@@ -131,7 +150,7 @@ end
 @noinline function _add_double_bracket_residual!(
         diss::DoubleBracketDissipation{T},
         dbw::Union{Nothing, _DoubleBracketWorkspace{T}},
-        br::AbstractBracket{T},
+        br_ops::_BracketOps{T},
         mass_solver,
         r_ω::AbstractMatrix,
         r_ψ̄::AbstractMatrix,
@@ -147,20 +166,34 @@ end
     copyto!(dbw.db_tmp1, r_ψ̄)
     PoissonSolvers.solve!(dbw.Z2, mass_solver, dbw.db_tmp1)
 
-    # Δr_ω = +ν (R(ω, Z1) + R(ψ̄, Z2)), Δr_ψ̄ = +ν R(ψ̄, Z1)
-    bracket!(dbw.db_tmp1, br, ω, dbw.Z1)
-    bracket!(dbw.db_tmp2, br, ψ̄, dbw.Z2)
-    @. r_ω = r_ω + nu * (dbw.db_tmp1 + dbw.db_tmp2)
+    return _add_db_residual!(nu, dbw, br_ops, r_ω, r_ψ̄, ω, ψ̄)
+end
 
-    bracket!(dbw.db_tmp1, br, ψ̄, dbw.Z1)
-    @. r_ψ̄ = r_ψ̄ + nu * dbw.db_tmp1
+@noinline function _add_db_jvp!(
+        nu::T,
+        dbw::_DoubleBracketWorkspace{T},
+        br_ops::_BracketOps{T},
+        Jv_ω::AbstractMatrix,
+        Jv_ψ̄::AbstractMatrix,
+        ω::AbstractMatrix,
+        ψ̄::AbstractMatrix,
+        δω::AbstractMatrix,
+        δψ̄::AbstractMatrix
+) where {T}
+    # ΔJv_ω = +ν (jvp_R(ω, Z1, δω, δZ1) + jvp_R(ψ̄, Z2, δψ̄, δZ2)), ΔJv_ψ̄ = +ν jvp_R(ψ̄, Z1, δψ̄, δZ1)
+    _bracket_jvp_ops!(dbw.db_tmp1, br_ops, ω, dbw.Z1, δω, dbw.dZ1)
+    _bracket_jvp_ops!(dbw.db_tmp2, br_ops, ψ̄, dbw.Z2, δψ̄, dbw.dZ2)
+    @. Jv_ω = Jv_ω + nu * (dbw.db_tmp1 + dbw.db_tmp2)
+
+    _bracket_jvp_ops!(dbw.db_tmp1, br_ops, ψ̄, dbw.Z1, δψ̄, dbw.dZ1)
+    @. Jv_ψ̄ = Jv_ψ̄ + nu * dbw.db_tmp1
     return nothing
 end
 
 @inline function _add_double_bracket_jvp!(
         ::Nothing,
         ::Nothing,
-        ::AbstractBracket,
+        ::_BracketOps,
         ::Any,
         ::AbstractMatrix,
         ::AbstractMatrix,
@@ -178,7 +211,7 @@ end
 @noinline function _add_double_bracket_jvp!(
         diss::DoubleBracketDissipation{T},
         dbw::Union{Nothing, _DoubleBracketWorkspace{T}},
-        br::AbstractBracket{T},
+        br_ops::_BracketOps{T},
         mass_solver,
         Jv_ω::AbstractMatrix,
         Jv_ψ̄::AbstractMatrix,
@@ -200,20 +233,13 @@ end
     PoissonSolvers.solve!(dbw.dZ2, mass_solver, dbw.db_tmp1)
 
     # Compute base Z1 = M^{-1} (R(ω, φ) + R(ψ, j)) and Z2 = M^{-1} R(ψ̄, φ).
-    bracket!(dbw.db_tmp1, br, ω, φ)
-    bracket!(dbw.db_tmp2, br, ψ, j)
+    _bracket_ops!(dbw.db_tmp1, br_ops, ω, φ)
+    _bracket_ops!(dbw.db_tmp2, br_ops, ψ, j)
     dbw.db_tmp1 .+= dbw.db_tmp2
     PoissonSolvers.solve!(dbw.Z1, mass_solver, dbw.db_tmp1)
 
-    bracket!(dbw.db_tmp1, br, ψ̄, φ)
+    _bracket_ops!(dbw.db_tmp1, br_ops, ψ̄, φ)
     PoissonSolvers.solve!(dbw.Z2, mass_solver, dbw.db_tmp1)
 
-    # ΔJv_ω = +ν (jvp_R(ω, Z1, δω, δZ1) + jvp_R(ψ̄, Z2, δψ̄, δZ2)), ΔJv_ψ̄ = +ν jvp_R(ψ̄, Z1, δψ̄, δZ1)
-    bracket_jvp!(dbw.db_tmp1, br, ω, dbw.Z1, δω, dbw.dZ1)
-    bracket_jvp!(dbw.db_tmp2, br, ψ̄, dbw.Z2, δψ̄, dbw.dZ2)
-    @. Jv_ω = Jv_ω + nu * (dbw.db_tmp1 + dbw.db_tmp2)
-
-    bracket_jvp!(dbw.db_tmp1, br, ψ̄, dbw.Z1, δψ̄, dbw.dZ1)
-    @. Jv_ψ̄ = Jv_ψ̄ + nu * dbw.db_tmp1
-    return nothing
+    return _add_db_jvp!(nu, dbw, br_ops, Jv_ω, Jv_ψ̄, ω, ψ̄, δω, δψ̄)
 end

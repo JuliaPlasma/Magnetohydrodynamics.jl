@@ -62,106 +62,17 @@ function _build_clebsch_kr_data(fs_f::FieldSpace{T}, fs_d::FieldSpace{T}) where 
     return _ClebschKRData{T}(lamR, lamZ, VR, VRT, VZ, VZT)
 end
 
-struct _ClebschOps{T}
-    X0::SparseArrays.SparseMatrixCSC{T, Int}
-    X1::SparseArrays.SparseMatrixCSC{T, Int}
-    Y0::SparseArrays.SparseMatrixCSC{T, Int}
-    Y1::SparseArrays.SparseMatrixCSC{T, Int}
-    X0T::SparseArrays.SparseMatrixCSC{T, Int}
-    X1T::SparseArrays.SparseMatrixCSC{T, Int}
-    Y0T::SparseArrays.SparseMatrixCSC{T, Int}
-    Y1T::SparseArrays.SparseMatrixCSC{T, Int}
-    W_weighted::Matrix{T}
-end
-
-function _ClebschOps(fs::FieldSpace{T}) where {T}
-    return _ClebschOps{T}(
-        fs.X0, fs.X1, fs.Y0, fs.Y1, fs.X0T, fs.X1T, fs.Y0T, fs.Y1T, fs.W_weighted)
-end
-
-@inline function _add_free_load_mu!(
-        out::AbstractMatrix,
-        q_mat::Matrix{R},
-        tmp_qR_f::Matrix{R},
-        r_buf::Matrix{R},
-        fs_f::_ClebschOps{T}
-) where {T, R}
-    LinearAlgebra.mul!(tmp_qR_f, q_mat, fs_f.Y0T)
-    LinearAlgebra.mul!(r_buf, fs_f.X0, tmp_qR_f)
-    @inbounds for idx in eachindex(out, r_buf)
-        out[idx] += r_buf[idx]
-    end
-    return out
-end
-
-@inline function _eval_dir_derivs2!(
-        pR::Matrix{R}, pZ::Matrix{R}, pRR::Matrix{R}, pRZ::Matrix{R}, pZZ::Matrix{R},
-        tmp_qR::Matrix{R}, fs_d::_ClebschOps{T}, dw::_NewtonianViscosityWorkspace{T},
-        phi_mat::AbstractMatrix
-) where {T, R}
-    LinearAlgebra.mul!(tmp_qR, fs_d.X0T, phi_mat)
-    LinearAlgebra.mul!(pZ, tmp_qR, fs_d.Y1)
-    LinearAlgebra.mul!(pZZ, tmp_qR, dw.Y2)
-    LinearAlgebra.mul!(tmp_qR, fs_d.X1T, phi_mat)
-    LinearAlgebra.mul!(pR, tmp_qR, fs_d.Y0)
-    LinearAlgebra.mul!(pRZ, tmp_qR, fs_d.Y1)
-    LinearAlgebra.mul!(tmp_qR, dw.X2T, phi_mat)
-    LinearAlgebra.mul!(pRR, tmp_qR, fs_d.Y0)
-    return nothing
-end
-
-@inline function _assemble_newtonian_vp!(
-        r_vp_buf::Matrix{R},
-        q_R::Matrix{R}, q_Z::Matrix{R}, q_RR::Matrix{R}, q_RZ::Matrix{R}, q_ZZ::Matrix{R},
-        tmp_qR_d::Matrix{R}, fs_d::_ClebschOps{T}, dw::_NewtonianViscosityWorkspace{T}
-) where {T, R}
-    LinearAlgebra.mul!(tmp_qR_d, q_R, fs_d.Y0T)
-    LinearAlgebra.mul!(tmp_qR_d, q_RZ, fs_d.Y1T, one(R), one(R))
-    LinearAlgebra.mul!(r_vp_buf, fs_d.X1, tmp_qR_d)
-
-    LinearAlgebra.mul!(tmp_qR_d, q_Z, fs_d.Y1T)
-    LinearAlgebra.mul!(tmp_qR_d, q_ZZ, dw.Y2T, one(R), one(R))
-    LinearAlgebra.mul!(r_vp_buf, fs_d.X0, tmp_qR_d, one(R), one(R))
-
-    LinearAlgebra.mul!(tmp_qR_d, q_RR, fs_d.Y0T)
-    LinearAlgebra.mul!(r_vp_buf, dw.X2, tmp_qR_d, one(R), one(R))
-    return r_vp_buf
-end
-
-@inline function _onsager_assemble_free!(
-        out::Matrix{R},
-        qR::Matrix{R}, qZ::Matrix{R}, q0::Matrix{R},
-        tmp_qR_f::Matrix{R}, fs_f::_ClebschOps{T}
-) where {T, R}
-    LinearAlgebra.mul!(tmp_qR_f, qR, fs_f.Y0T)
-    LinearAlgebra.mul!(out, fs_f.X1, tmp_qR_f)
-    LinearAlgebra.mul!(tmp_qR_f, qZ, fs_f.Y1T)
-    LinearAlgebra.mul!(out, fs_f.X0, tmp_qR_f, one(R), one(R))
-    LinearAlgebra.mul!(tmp_qR_f, q0, fs_f.Y0T)
-    LinearAlgebra.mul!(out, fs_f.X0, tmp_qR_f, one(R), one(R))
-    return out
-end
-
-@inline function _eval_free_val_grad!(
-        val_q::Matrix{R},
-        dR_q::Matrix{R},
-        dZ_q::Matrix{R},
-        tmp_qR::Matrix{R},
-        fs_f::_ClebschOps{T},
-        mat::AbstractMatrix
-) where {T, R}
-    LinearAlgebra.mul!(tmp_qR, fs_f.X0T, mat)
-    LinearAlgebra.mul!(val_q, tmp_qR, fs_f.Y0)
-    LinearAlgebra.mul!(dZ_q, tmp_qR, fs_f.Y1)
-    LinearAlgebra.mul!(tmp_qR, fs_f.X1T, mat)
-    LinearAlgebra.mul!(dR_q, tmp_qR, fs_f.Y0)
-    return nothing
-end
+const _ClebschOps = _ScalarOps
 
 struct _ClebschGeom{T, MF <: SimpleSplines.KroneckerMass{T, 2}}
-    fs_m::_ClebschOps{T}
-    fs_stilde::_ClebschOps{T}
-    fs_dir::_ClebschOps{T}
+    fs_m::_ScalarOps{T}
+    fs_stilde::_ScalarOps{T}
+    fs_dir::_ScalarOps{T}
+    m_lift::Matrix{T}
+    st_lift::Matrix{T}
+    br_ops::_BracketOps{T}
+    M_R_free_mu::SparseArrays.SparseMatrixCSC{T, Int}
+    M_Z_free_T::SparseArrays.SparseMatrixCSC{T, Int}
     M_free_mu::MF
     M_R_dir_mu::SparseArrays.SparseMatrixCSC{T, Int}
     M_Z_dir_T::SparseArrays.SparseMatrixCSC{T, Int}
@@ -505,15 +416,13 @@ conserved identically alongside total mass ``M_h`` and total energy ``H_h`` unde
 struct MetriplecticMHDClebsch{
     T,
     MFS <: MultiFieldSpace{T},
-    LAY <: FieldLayout,
     BR <: AbstractBracket{T},
     MF <: SimpleSplines.KroneckerMass{T, 2},
     MD <: SimpleSplines.KroneckerMass{T, 2},
-    WK <: _MetriplecticMHDWorkspace{T},
-    PCW <: _MetriplecticPCGWorkspace{T}
+    WK <: _MetriplecticMHDWorkspace{T}
 } <: AbstractFieldModel
     space::MFS
-    layout::LAY
+    layout::FieldLayout{5, 4, 1}
     bracket::BR
     gamma::T
     n_bg::T
@@ -539,7 +448,7 @@ struct MetriplecticMHDClebsch{
     R2_W_w::Matrix{T}
     geom::_ClebschGeom{T, MF}
     work::WK
-    pcg_work::PCW
+    pcg_work::_MetriplecticPCGWorkspace{T}
 end
 
 @doc raw"""
@@ -590,18 +499,16 @@ one task.
 struct MetriplecticMHDAugmentedClebsch{
     T,
     MFS <: MultiFieldSpace{T},
-    LAY <: FieldLayout,
     BR <: AbstractBracket{T},
     MF <: SimpleSplines.KroneckerMass{T, 2},
     MD <: SimpleSplines.KroneckerMass{T, 2},
     WF,
     WD,
-    PCW <: _MetriplecticPCGWorkspace{T},
     DISS <: Union{Nothing, AbstractMetriplecticDissipation},
     DW
 } <: AbstractFieldModel
     space::MFS
-    layout::LAY
+    layout::FieldLayout{9, 8, 1}
     bracket::BR
     wall_bc::Symbol
     gamma::T
@@ -634,7 +541,7 @@ struct MetriplecticMHDAugmentedClebsch{
     geom::_ClebschGeom{T, MF}
     work::_MetriplecticMHDWorkspace{T, WF, WD}
     cwork::_MetriplecticClebschWorkspace{T, WF, WD}
-    pcg_work::PCW
+    pcg_work::_MetriplecticPCGWorkspace{T}
     dissipation::DISS
     diss_work::DW
 end
@@ -826,8 +733,9 @@ function _build_mt_clebsch_common(
     R0 = half * (R_min + R_max)
     pcg_work = _build_metriplectic_pcg_workspace(b_free, b_dir)
     geom = _ClebschGeom(
-        _ClebschOps(fs_m), _ClebschOps(fs_stilde), _ClebschOps(fs_dir),
-        M_free_mu, M_R_dir_mu, M_Z_dir_T,
+        _ScalarOps(fs_m), _ScalarOps(fs_stilde), _ScalarOps(fs_dir),
+        fs_m.lift, fs_stilde.lift, br.ops,
+        M_R_free_mu, M_Z_free_T, M_free_mu, M_R_dir_mu, M_Z_dir_T,
         R_q, inv_R2_q, V_q, RW_u, half_R2_W_w, R2_W_w, gamma_T)
 
     return (;
@@ -859,8 +767,8 @@ function MetriplecticMHDClebsch(
     work = _MetriplecticMHDWorkspace(
         T, c.nR_f, c.nZ_f, c.nR_d, c.nZ_d, c.Q_R, c.Q_Z, c.M_free_mu, c.M_dir_mu)
     return MetriplecticMHDClebsch{
-        T, typeof(mfs), typeof(lay), typeof(c.br),
-        typeof(c.M_free_mu), typeof(c.M_dir_mu), typeof(work), typeof(c.pcg_work)
+        T, typeof(mfs), typeof(c.br),
+        typeof(c.M_free_mu), typeof(c.M_dir_mu), typeof(work)
     }(
         mfs, lay, c.br, c.gamma_T, c.n_bg_T, c.T_bg_T,
         c.R_min, c.R_max, c.Z_min, c.Z_max, c.R0,
@@ -949,9 +857,10 @@ function MetriplecticMHDAugmentedClebsch(
     diss_work = _build_metriplectic_workspace(diss, model_data)
 
     return MetriplecticMHDAugmentedClebsch{
-        T, typeof(mfs), typeof(lay), typeof(c.br),
-        typeof(c.M_free_mu), typeof(c.M_dir_mu), typeof(work.work_free), typeof(work.work_dir),
-        typeof(c.pcg_work), typeof(diss), typeof(diss_work)
+        T, typeof(mfs), typeof(c.br),
+        typeof(c.M_free_mu), typeof(c.M_dir_mu),
+        typeof(work.work_free), typeof(work.work_dir),
+        typeof(diss), typeof(diss_work)
     }(
         mfs, lay, c.br, wall_bc, c.gamma_T, c.n_bg_T, c.T_bg_T,
         c.R_min, c.R_max, c.Z_min, c.Z_max, c.R0,
@@ -1009,9 +918,10 @@ end
     if R === T
         return model.work
     else
-        nR_f, nZ_f = size(model.space.dynamical.m)
-        nR_d, nZ_d = size(model.space.algebraic.phi)
-        Q_R, Q_Z = size(model.RW_u)
+        g = model.geom
+        nR_f, nZ_f = g.fs_m.sz
+        nR_d, nZ_d = g.fs_dir.sz
+        Q_R, Q_Z = size(g.RW_u)
         return _MetriplecticMHDWorkspace(
             R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, model.M_free_mu, model.M_dir_mu)
     end
@@ -1023,9 +933,10 @@ end
     if R === T
         return model.cwork
     else
-        nR_f, nZ_f = size(model.space.dynamical.m)
-        nR_d, nZ_d = size(model.space.algebraic.phi)
-        Q_R, Q_Z = size(model.RW_u)
+        g = model.geom
+        nR_f, nZ_f = g.fs_m.sz
+        nR_d, nZ_d = g.fs_dir.sz
+        Q_R, Q_Z = size(g.RW_u)
         return _MetriplecticClebschWorkspace(
             R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, model.M_free_mu, model.M_dir_mu)
     end
@@ -1035,38 +946,14 @@ end
 # Shared S_m and thermodynamic load evaluators for Clebsch models
 # ---------------------------------------------------------------------------
 
-function _mt_clebsch_apply_S_m_precomputed!(
+@inline function _mt_clebsch_apply_S_m_precomputed!(
         out::AbstractMatrix,
         g::_ClebschGeom{T},
         phi_mat::AbstractMatrix,
         w::_MetriplecticMHDWorkspace{R};
         add::Bool = false
 ) where {T, R}
-    fs_d = g.fs_dir
-    LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X1T, phi_mat)
-    LinearAlgebra.mul!(w.phi_R, w.tmp_qR_d, fs_d.Y0)
-    LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X0T, phi_mat)
-    LinearAlgebra.mul!(w.phi_Z, w.tmp_qR_d, fs_d.Y1)
-
-    coeff_q = w.coeff_q
-    q_buf = w.q_buf1
-    phi_R = w.phi_R
-    phi_Z = w.phi_Z
-    @inbounds for idx in eachindex(q_buf, coeff_q, phi_R)
-        q_buf[idx] = coeff_q[idx] * phi_R[idx]
-    end
-    LinearAlgebra.mul!(w.tmp_qR_d, q_buf, fs_d.Y0T)
-    if add
-        LinearAlgebra.mul!(out, fs_d.X1, w.tmp_qR_d, one(R), one(R))
-    else
-        LinearAlgebra.mul!(out, fs_d.X1, w.tmp_qR_d)
-    end
-    @inbounds for idx in eachindex(q_buf, coeff_q, phi_Z)
-        q_buf[idx] = coeff_q[idx] * phi_Z[idx]
-    end
-    LinearAlgebra.mul!(w.tmp_qR_d, q_buf, fs_d.Y1T)
-    LinearAlgebra.mul!(out, fs_d.X0, w.tmp_qR_d, one(R), one(R))
-    return out
+    return _mt_apply_S_m_precomputed_ops!(out, g.fs_dir, phi_mat, w; add = add)
 end
 
 @inline function _mt_clebsch_apply_S_m_precomputed!(
@@ -2480,7 +2367,13 @@ function _add_aug_clebsch_dissipation_res!(
         r_st::AbstractMatrix,
         r_pia::AbstractMatrix,
         r_pib::AbstractMatrix,
-        model::MetriplecticMHDAugmentedClebsch{T},
+        g::_ClebschGeom{T},
+        M_dir_mu::SimpleSplines.KroneckerMass{T, 2},
+        kr_data::_ClebschKRData{T},
+        diss,
+        diss_work,
+        pin_m::Bool,
+        pin_st::Bool,
         m_eval::AbstractMatrix,
         phi_eval::AbstractMatrix,
         a_eval::AbstractMatrix,
@@ -2493,17 +2386,17 @@ function _add_aug_clebsch_dissipation_res!(
         scale::R,
         ::Type{R}
 ) where {T, R}
-    model.dissipation === nothing && return nothing
+    diss === nothing && return nothing
     fill!(cw.rm_diss, zero(R))
     fill!(cw.rst_diss, zero(R))
     fill!(cw.rvp_diss, zero(R))
     _clebsch_eval_diss_res!(
-        cw.rm_diss, cw.rst_diss, cw.rvp_diss, model.geom, model.dissipation, model.diss_work,
+        cw.rm_diss, cw.rst_diss, cw.rvp_diss, g, diss, diss_work,
         m_eval, phi_eval, Hm_hat, T_hat, R)
     return _lift_aug_clebsch_dissipation_res!(
-        r_m, r_st, r_pia, r_pib, model.geom, model.M_dir_mu, model.kr_data,
+        r_m, r_st, r_pia, r_pib, g, M_dir_mu, kr_data,
         a_eval, b_eval, al_eval, la_eval, cw, scale,
-        _metriplectic_pin_wall_m(model), _metriplectic_pin_wall_stilde(model), R)
+        pin_m, pin_st, R)
 end
 
 @noinline function _lift_aug_clebsch_dissipation_jvp!(
@@ -2651,7 +2544,13 @@ function _add_aug_clebsch_dissipation_jvp!(
         Jv_st::AbstractMatrix,
         Jv_pia::AbstractMatrix,
         Jv_pib::AbstractMatrix,
-        model::MetriplecticMHDAugmentedClebsch{T},
+        g::_ClebschGeom{T},
+        M_dir_mu::SimpleSplines.KroneckerMass{T, 2},
+        kr_data::_ClebschKRData{T},
+        diss,
+        diss_work,
+        pin_m::Bool,
+        pin_st::Bool,
         m_eval::AbstractMatrix,
         phi_eval::AbstractMatrix,
         a_eval::AbstractMatrix,
@@ -2673,27 +2572,26 @@ function _add_aug_clebsch_dissipation_jvp!(
         mid_scale::R,
         ::Type{R}
 ) where {T, R}
-    model.dissipation === nothing && return nothing
+    diss === nothing && return nothing
     fill!(cw.rm_diss, zero(R))
     fill!(cw.rst_diss, zero(R))
     fill!(cw.rvp_diss, zero(R))
     _clebsch_eval_diss_res!(
-        cw.rm_diss, cw.rst_diss, cw.rvp_diss, model.geom, model.dissipation, model.diss_work,
+        cw.rm_diss, cw.rst_diss, cw.rvp_diss, g, diss, diss_work,
         m_eval, phi_eval, Hm_hat, T_hat, R)
 
     fill!(cw.drm_diss, zero(R))
     fill!(cw.drst_diss, zero(R))
     fill!(cw.drvp_diss, zero(R))
     _clebsch_eval_diss_jvp!(
-        cw.drm_diss, cw.drst_diss, cw.drvp_diss, model.geom, model.dissipation, model.diss_work,
+        cw.drm_diss, cw.drst_diss, cw.drvp_diss, g, diss, diss_work,
         m_eval, phi_eval, Hm_hat, T_hat,
         dm_in, dphi_in, dHm_hat, dT_hat, mid_scale, mid_scale, R)
 
     return _lift_aug_clebsch_dissipation_jvp!(
-        Jv_m, Jv_st, Jv_pia, Jv_pib, model.geom, model.M_dir_mu, model.kr_data,
+        Jv_m, Jv_st, Jv_pia, Jv_pib, g, M_dir_mu, kr_data,
         a_eval, b_eval, al_eval, la_eval, da_in, db_in, dal_in, dla_in,
-        cw, scale, mid_scale,
-        _metriplectic_pin_wall_m(model), _metriplectic_pin_wall_stilde(model), R)
+        cw, scale, mid_scale, pin_m, pin_st, R)
 end
 
 # ---------------------------------------------------------------------------
@@ -3121,7 +3019,26 @@ end
 # dg_jvp!, time_reversal!, momentum_map, project_constraints!
 # ---------------------------------------------------------------------------
 
-function mass_apply!(
+@noinline function _clebsch_mass_apply!(
+        out::AbstractVector,
+        g::_ClebschGeom{T},
+        lay::FieldLayout{5, 4, 1},
+        u_w::AbstractVector,
+        w::_MetriplecticMHDWorkspace{R}
+) where {T, R}
+    _apply_mass!(field_view(out, lay, :m), w.tmp_f,
+        g.M_R_free_mu, g.M_Z_free_T, field_view(u_w, lay, :m))
+    _apply_mass!(field_view(out, lay, :stilde), w.tmp_f,
+        g.M_R_free_mu, g.M_Z_free_T, field_view(u_w, lay, :stilde))
+    _apply_mass!(field_view(out, lay, :alpha), w.tmp_f,
+        g.M_R_free_mu, g.M_Z_free_T, field_view(u_w, lay, :alpha))
+    _apply_mass!(field_view(out, lay, :lambda), w.tmp_f,
+        g.M_R_free_mu, g.M_Z_free_T, field_view(u_w, lay, :lambda))
+    fill!(field_view(out, lay, :phi), zero(eltype(out)))
+    return out
+end
+
+@noinline function mass_apply!(
         out::AbstractVector, model::MetriplecticMHDClebsch{T}, u::AbstractVector
 ) where {T}
     n = state_length(model)
@@ -3132,33 +3049,17 @@ function mass_apply!(
     R = _mt_work_eltype(T, eltype(out))
     w = _get_mt_scratch(model, R)
     u_w = _promote_mt_vec(u, R)
-    lay = model.layout
-
-    _apply_mass!(field_view(out, lay, :m), w.tmp_f,
-        model.M_R_free_mu, model.M_Z_free_T, field_view(u_w, lay, :m))
-    _apply_mass!(field_view(out, lay, :stilde), w.tmp_f,
-        model.M_R_free_mu, model.M_Z_free_T, field_view(u_w, lay, :stilde))
-    _apply_mass!(field_view(out, lay, :alpha), w.tmp_f,
-        model.M_R_free_mu, model.M_Z_free_T, field_view(u_w, lay, :alpha))
-    _apply_mass!(field_view(out, lay, :lambda), w.tmp_f,
-        model.M_R_free_mu, model.M_Z_free_T, field_view(u_w, lay, :lambda))
-    fill!(field_view(out, lay, :phi), zero(eltype(out)))
-    return out
+    return _clebsch_mass_apply!(out, model.geom, model.layout, u_w, w)
 end
 
-function residual!(
-        r::AbstractVector, model::MetriplecticMHDClebsch{T}, u::AbstractVector
-) where {T}
-    n = state_length(model)
-    _check_mt_vec("residual!", "u", u, n)
-    _check_mt_out("residual!", "r", r, n, T, eltype(u))
-    _arrays_alias(r, u) && _throw_mt_alias("residual!", "u")
-
-    R = _mt_work_eltype(T, eltype(r))
-    w = _get_mt_scratch(model, R)
-    u_w = _promote_mt_vec(u, R)
-    lay = model.layout
-    br = model.bracket
+@noinline function _clebsch_rev_residual!(
+        r::AbstractVector,
+        g::_ClebschGeom{T},
+        lay::FieldLayout{5, 4, 1},
+        u_w::AbstractVector,
+        w::_MetriplecticMHDWorkspace{R}
+) where {T, R}
+    bo = g.br_ops
 
     m = field_view(u_w, lay, :m)
     stilde = field_view(u_w, lay, :stilde)
@@ -3173,34 +3074,34 @@ function residual!(
     r_p = field_view(r, lay, :phi)
 
     _mt_pad_dirichlet!(w.phi_pad, phi)
-    _mt_clebsch_compute_loads!(model, m, stilde, phi, w; project = false)
+    _mt_clebsch_compute_loads!(g, m, stilde, phi, w; project = false)
 
-    bracket!(w.br_out, br, m, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, m, w.phi_pad)
     @inbounds for idx in eachindex(r_m, w.br_out)
         r_m[idx] = -w.br_out[idx]
     end
 
-    bracket!(w.br_out, br, stilde, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, stilde, w.phi_pad)
     @inbounds for idx in eachindex(r_st, w.br_out)
         r_st[idx] = -w.br_out[idx]
     end
 
     # D_t alpha = k - mu_ch => r_alpha = -T_bar(alpha, phi_pad) - load_mu(mu_ch - k)
-    bracket!(w.br_out, br, alpha, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, alpha, w.phi_pad)
     @inbounds for idx in eachindex(r_al, w.br_out, w.load_hm)
         r_al[idx] = -w.br_out[idx] - w.load_hm[idx]
     end
 
     # D_t lambda = -T => r_lambda = -T_bar(lambda, phi_pad) - load_mu(T)
-    bracket!(w.br_out, br, lambda, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, lambda, w.phi_pad)
     @inbounds for idx in eachindex(r_la, w.br_out, w.load_T)
         r_la[idx] = -w.br_out[idx] - w.load_T[idx]
     end
 
     # r_phi = S_m * phi - R_dir' * (T_bar(m, alpha) + T_bar(stilde, lambda))
-    _mt_clebsch_apply_S_m!(r_p, model, m, phi, w; add = false)
-    bracket!(w.br_acc, br, m, alpha)
-    bracket!(w.br_out, br, stilde, lambda)
+    _mt_clebsch_apply_S_m!(r_p, g, m, phi, w; add = false)
+    _bracket_ops!(w.br_acc, bo, m, alpha)
+    _bracket_ops!(w.br_out, bo, stilde, lambda)
     nR_d, nZ_d = size(r_p)
     @inbounds for j in 1:nZ_d, i in 1:nR_d
 
@@ -3210,25 +3111,29 @@ function residual!(
     return r
 end
 
-function jvp!(
-        Jv::AbstractVector,
-        model::MetriplecticMHDClebsch{T},
-        u::AbstractVector,
-        v::AbstractVector
+@noinline function residual!(
+        r::AbstractVector, model::MetriplecticMHDClebsch{T}, u::AbstractVector
 ) where {T}
     n = state_length(model)
-    _check_mt_vec("jvp!", "u", u, n)
-    _check_mt_vec("jvp!", "v", v, n)
-    _check_mt_out("jvp!", "Jv", Jv, n, T, eltype(u), eltype(v))
-    _arrays_alias(Jv, u) && _throw_mt_alias("jvp!", "u")
-    _arrays_alias(Jv, v) && _throw_mt_alias("jvp!", "v")
+    _check_mt_vec("residual!", "u", u, n)
+    _check_mt_out("residual!", "r", r, n, T, eltype(u))
+    _arrays_alias(r, u) && _throw_mt_alias("residual!", "u")
 
-    R = _mt_work_eltype(T, eltype(Jv))
+    R = _mt_work_eltype(T, eltype(r))
     w = _get_mt_scratch(model, R)
     u_w = _promote_mt_vec(u, R)
-    v_w = _promote_mt_vec(v, R)
-    lay = model.layout
-    br = model.bracket
+    return _clebsch_rev_residual!(r, model.geom, model.layout, u_w, w)
+end
+
+@noinline function _clebsch_rev_jvp!(
+        Jv::AbstractVector,
+        g::_ClebschGeom{T},
+        lay::FieldLayout{5, 4, 1},
+        u_w::AbstractVector,
+        v_w::AbstractVector,
+        w::_MetriplecticMHDWorkspace{R}
+) where {T, R}
+    bo = g.br_ops
 
     m = field_view(u_w, lay, :m)
     stilde = field_view(u_w, lay, :stilde)
@@ -3251,32 +3156,32 @@ function jvp!(
     _mt_pad_dirichlet!(w.phi_pad, phi)
     _mt_pad_dirichlet!(w.dphi_pad, dp)
     _mt_clebsch_compute_loads_and_jvp!(
-        model, m, stilde, phi, dm, dst, dp, w; project = false)
+        g, m, stilde, phi, dm, dst, dp, w; project = false)
 
-    bracket_jvp!(w.br_out, br, m, w.phi_pad, dm, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, m, w.phi_pad, dm, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_m, w.br_out)
         Jv_m[idx] = -w.br_out[idx]
     end
 
-    bracket_jvp!(w.br_out, br, stilde, w.phi_pad, dst, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, stilde, w.phi_pad, dst, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_st, w.br_out)
         Jv_st[idx] = -w.br_out[idx]
     end
 
-    bracket_jvp!(w.br_out, br, alpha, w.phi_pad, dal, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, alpha, w.phi_pad, dal, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_al, w.br_out, w.load_dhm)
         Jv_al[idx] = -w.br_out[idx] - w.load_dhm[idx]
     end
 
-    bracket_jvp!(w.br_out, br, lambda, w.phi_pad, dla, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, lambda, w.phi_pad, dla, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_la, w.br_out, w.load_dT)
         Jv_la[idx] = -w.br_out[idx] - w.load_dT[idx]
     end
 
-    _mt_clebsch_apply_S_m!(Jv_p, model, dm, phi, w; add = false)
-    _mt_clebsch_apply_S_m!(Jv_p, model, m, dp, w; add = true)
-    bracket_jvp!(w.br_acc, br, m, alpha, dm, dal)
-    bracket_jvp!(w.br_out, br, stilde, lambda, dst, dla)
+    _mt_clebsch_apply_S_m!(Jv_p, g, dm, phi, w; add = false)
+    _mt_clebsch_apply_S_m!(Jv_p, g, m, dp, w; add = true)
+    _bracket_jvp_ops!(w.br_acc, bo, m, alpha, dm, dal)
+    _bracket_jvp_ops!(w.br_out, bo, stilde, lambda, dst, dla)
     nR_d, nZ_d = size(Jv_p)
     @inbounds for j in 1:nZ_d, i in 1:nR_d
 
@@ -3286,29 +3191,37 @@ function jvp!(
     return Jv
 end
 
-function dg_residual!(
-        F::AbstractVector,
+@noinline function jvp!(
+        Jv::AbstractVector,
         model::MetriplecticMHDClebsch{T},
-        u_prev::AbstractVector,
-        u_next::AbstractVector,
-        dt::Real
+        u::AbstractVector,
+        v::AbstractVector
 ) where {T}
     n = state_length(model)
-    _check_mt_vec("dg_residual!", "u_prev", u_prev, n)
-    _check_mt_vec("dg_residual!", "u_next", u_next, n)
-    _check_dg_dt("dg_residual!", dt)
-    _check_mt_out("dg_residual!", "F", F, n, T, eltype(u_prev), eltype(u_next), typeof(dt))
-    _arrays_alias(F, u_prev) && _throw_mt_alias("dg_residual!", "u_prev")
-    _arrays_alias(F, u_next) && _throw_mt_alias("dg_residual!", "u_next")
+    _check_mt_vec("jvp!", "u", u, n)
+    _check_mt_vec("jvp!", "v", v, n)
+    _check_mt_out("jvp!", "Jv", Jv, n, T, eltype(u), eltype(v))
+    _arrays_alias(Jv, u) && _throw_mt_alias("jvp!", "u")
+    _arrays_alias(Jv, v) && _throw_mt_alias("jvp!", "v")
 
-    R = _mt_work_eltype(T, eltype(F))
+    R = _mt_work_eltype(T, eltype(Jv))
     w = _get_mt_scratch(model, R)
-    up_w = _promote_mt_vec(u_prev, R)
-    un_w = _promote_mt_vec(u_next, R)
-    lay = model.layout
-    br = model.bracket
+    u_w = _promote_mt_vec(u, R)
+    v_w = _promote_mt_vec(v, R)
+    return _clebsch_rev_jvp!(Jv, model.geom, model.layout, u_w, v_w, w)
+end
+
+@noinline function _clebsch_rev_dg_residual!(
+        F::AbstractVector,
+        g::_ClebschGeom{T},
+        lay::FieldLayout{5, 4, 1},
+        up_w::AbstractVector,
+        un_w::AbstractVector,
+        w::_MetriplecticMHDWorkspace{R},
+        dt_R::R
+) where {T, R}
+    bo = g.br_ops
     half = inv(convert(R, 2))
-    dt_R = convert(R, dt)
     c = half * dt_R
 
     m_prev = field_view(up_w, lay, :m)
@@ -3331,15 +3244,15 @@ function dg_residual!(
 
     _mt_pad_dirichlet_mid!(w.phi_pad, p_prev, p_next)
     _mt_clebsch_compute_dg_loads!(
-        model, m_prev, st_prev, p_prev, m_next, st_next, p_next, w; project = false)
+        g, m_prev, st_prev, p_prev, m_next, st_next, p_next, w; project = false)
 
     # F_m = M*(m_next - m_prev) + dt * T_bar(m_mid, phi_mid_pad)
     @inbounds for idx in eachindex(w.m_mid, m_prev, m_next)
         w.m_mid[idx] = half * m_prev[idx] + half * m_next[idx]
         w.tmp_f[idx] = m_next[idx] - m_prev[idx]
     end
-    _apply_mass!(F_m, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
-    bracket!(w.br_out, br, w.m_mid, w.phi_pad)
+    _apply_mass!(F_m, w.tmp_f2, g.M_R_free_mu, g.M_Z_free_T, w.tmp_f)
+    _bracket_ops!(w.br_out, bo, w.m_mid, w.phi_pad)
     @inbounds for idx in eachindex(F_m, w.br_out)
         F_m[idx] += dt_R * w.br_out[idx]
     end
@@ -3349,8 +3262,8 @@ function dg_residual!(
         w.st_mid[idx] = half * st_prev[idx] + half * st_next[idx]
         w.tmp_f[idx] = st_next[idx] - st_prev[idx]
     end
-    _apply_mass!(F_st, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
-    bracket!(w.br_out, br, w.st_mid, w.phi_pad)
+    _apply_mass!(F_st, w.tmp_f2, g.M_R_free_mu, g.M_Z_free_T, w.tmp_f)
+    _bracket_ops!(w.br_out, bo, w.st_mid, w.phi_pad)
     @inbounds for idx in eachindex(F_st, w.br_out)
         F_st[idx] += dt_R * w.br_out[idx]
     end
@@ -3360,8 +3273,8 @@ function dg_residual!(
         w.m_mid[idx] = half * al_prev[idx] + half * al_next[idx]
         w.tmp_f[idx] = al_next[idx] - al_prev[idx]
     end
-    _apply_mass!(F_al, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
-    bracket!(w.br_out, br, w.m_mid, w.phi_pad)
+    _apply_mass!(F_al, w.tmp_f2, g.M_R_free_mu, g.M_Z_free_T, w.tmp_f)
+    _bracket_ops!(w.br_out, bo, w.m_mid, w.phi_pad)
     @inbounds for idx in eachindex(F_al, w.br_out, w.load_hm)
         F_al[idx] += dt_R * (w.br_out[idx] + w.load_hm[idx])
     end
@@ -3371,16 +3284,16 @@ function dg_residual!(
         w.st_mid[idx] = half * la_prev[idx] + half * la_next[idx]
         w.tmp_f[idx] = la_next[idx] - la_prev[idx]
     end
-    _apply_mass!(F_la, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
-    bracket!(w.br_out, br, w.st_mid, w.phi_pad)
+    _apply_mass!(F_la, w.tmp_f2, g.M_R_free_mu, g.M_Z_free_T, w.tmp_f)
+    _bracket_ops!(w.br_out, bo, w.st_mid, w.phi_pad)
     @inbounds for idx in eachindex(F_la, w.br_out, w.load_T)
         F_la[idx] += dt_R * (w.br_out[idx] + w.load_T[idx])
     end
 
     # F_phi = -c * (S_{m_next} * phi_next - R_dir' * (T_bar(m_next, al_next) + T_bar(st_next, la_next)))
-    _mt_clebsch_apply_S_m!(F_p, model, m_next, p_next, w; add = false)
-    bracket!(w.br_acc, br, m_next, al_next)
-    bracket!(w.br_out, br, st_next, la_next)
+    _mt_clebsch_apply_S_m!(F_p, g, m_next, p_next, w; add = false)
+    _bracket_ops!(w.br_acc, bo, m_next, al_next)
+    _bracket_ops!(w.br_out, bo, st_next, la_next)
     nR_d, nZ_d = size(F_p)
     @inbounds for j in 1:nZ_d, i in 1:nR_d
 
@@ -3390,34 +3303,41 @@ function dg_residual!(
     return F
 end
 
-function dg_jvp!(
-        Jv::AbstractVector,
+@noinline function dg_residual!(
+        F::AbstractVector,
         model::MetriplecticMHDClebsch{T},
         u_prev::AbstractVector,
         u_next::AbstractVector,
-        v::AbstractVector,
         dt::Real
 ) where {T}
     n = state_length(model)
-    _check_mt_vec("dg_jvp!", "u_prev", u_prev, n)
-    _check_mt_vec("dg_jvp!", "u_next", u_next, n)
-    _check_mt_vec("dg_jvp!", "v", v, n)
-    _check_dg_dt("dg_jvp!", dt)
-    _check_mt_out(
-        "dg_jvp!", "Jv", Jv, n, T, eltype(u_prev), eltype(u_next), eltype(v), typeof(dt))
-    _arrays_alias(Jv, u_prev) && _throw_mt_alias("dg_jvp!", "u_prev")
-    _arrays_alias(Jv, u_next) && _throw_mt_alias("dg_jvp!", "u_next")
-    _arrays_alias(Jv, v) && _throw_mt_alias("dg_jvp!", "v")
+    _check_mt_vec("dg_residual!", "u_prev", u_prev, n)
+    _check_mt_vec("dg_residual!", "u_next", u_next, n)
+    _check_dg_dt("dg_residual!", dt)
+    _check_mt_out("dg_residual!", "F", F, n, T, eltype(u_prev), eltype(u_next), typeof(dt))
+    _arrays_alias(F, u_prev) && _throw_mt_alias("dg_residual!", "u_prev")
+    _arrays_alias(F, u_next) && _throw_mt_alias("dg_residual!", "u_next")
 
-    R = _mt_work_eltype(T, eltype(Jv))
+    R = _mt_work_eltype(T, eltype(F))
     w = _get_mt_scratch(model, R)
     up_w = _promote_mt_vec(u_prev, R)
     un_w = _promote_mt_vec(u_next, R)
-    v_w = _promote_mt_vec(v, R)
-    lay = model.layout
-    br = model.bracket
+    return _clebsch_rev_dg_residual!(
+        F, model.geom, model.layout, up_w, un_w, w, convert(R, dt))
+end
+
+@noinline function _clebsch_rev_dg_jvp!(
+        Jv::AbstractVector,
+        g::_ClebschGeom{T},
+        lay::FieldLayout{5, 4, 1},
+        up_w::AbstractVector,
+        un_w::AbstractVector,
+        v_w::AbstractVector,
+        w::_MetriplecticMHDWorkspace{R},
+        dt_R::R
+) where {T, R}
+    bo = g.br_ops
     half = inv(convert(R, 2))
-    dt_R = convert(R, dt)
     c = half * dt_R
 
     m_prev = field_view(up_w, lay, :m)
@@ -3447,14 +3367,14 @@ function dg_jvp!(
     _mt_pad_dirichlet_mid!(w.phi_pad, p_prev, p_next)
     _mt_pad_dirichlet!(w.dphi_pad, dp)
     _mt_clebsch_compute_dg_loads_and_jvp!(
-        model, m_prev, st_prev, p_prev, m_next, st_next, p_next, dm, dst, dp, w;
+        g, m_prev, st_prev, p_prev, m_next, st_next, p_next, dm, dst, dp, w;
         project = false)
 
     @inbounds for idx in eachindex(w.m_mid, m_prev, m_next)
         w.m_mid[idx] = half * m_prev[idx] + half * m_next[idx]
     end
-    _apply_mass!(Jv_m, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, dm)
-    bracket_jvp!(w.br_out, br, w.m_mid, w.phi_pad, dm, w.dphi_pad)
+    _apply_mass!(Jv_m, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, dm)
+    _bracket_jvp_ops!(w.br_out, bo, w.m_mid, w.phi_pad, dm, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_m, w.br_out)
         Jv_m[idx] += c * w.br_out[idx]
     end
@@ -3462,8 +3382,8 @@ function dg_jvp!(
     @inbounds for idx in eachindex(w.st_mid, st_prev, st_next)
         w.st_mid[idx] = half * st_prev[idx] + half * st_next[idx]
     end
-    _apply_mass!(Jv_st, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, dst)
-    bracket_jvp!(w.br_out, br, w.st_mid, w.phi_pad, dst, w.dphi_pad)
+    _apply_mass!(Jv_st, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, dst)
+    _bracket_jvp_ops!(w.br_out, bo, w.st_mid, w.phi_pad, dst, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_st, w.br_out)
         Jv_st[idx] += c * w.br_out[idx]
     end
@@ -3471,8 +3391,8 @@ function dg_jvp!(
     @inbounds for idx in eachindex(w.m_mid, al_prev, al_next)
         w.m_mid[idx] = half * al_prev[idx] + half * al_next[idx]
     end
-    _apply_mass!(Jv_al, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, dal)
-    bracket_jvp!(w.br_out, br, w.m_mid, w.phi_pad, dal, w.dphi_pad)
+    _apply_mass!(Jv_al, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, dal)
+    _bracket_jvp_ops!(w.br_out, bo, w.m_mid, w.phi_pad, dal, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_al, w.br_out, w.load_dhm)
         Jv_al[idx] += c * w.br_out[idx] + dt_R * w.load_dhm[idx]
     end
@@ -3480,16 +3400,16 @@ function dg_jvp!(
     @inbounds for idx in eachindex(w.st_mid, la_prev, la_next)
         w.st_mid[idx] = half * la_prev[idx] + half * la_next[idx]
     end
-    _apply_mass!(Jv_la, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, dla)
-    bracket_jvp!(w.br_out, br, w.st_mid, w.phi_pad, dla, w.dphi_pad)
+    _apply_mass!(Jv_la, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, dla)
+    _bracket_jvp_ops!(w.br_out, bo, w.st_mid, w.phi_pad, dla, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_la, w.br_out, w.load_dT)
         Jv_la[idx] += c * w.br_out[idx] + dt_R * w.load_dT[idx]
     end
 
-    _mt_clebsch_apply_S_m!(Jv_p, model, dm, p_next, w; add = false)
-    _mt_clebsch_apply_S_m!(Jv_p, model, m_next, dp, w; add = true)
-    bracket_jvp!(w.br_acc, br, m_next, al_next, dm, dal)
-    bracket_jvp!(w.br_out, br, st_next, la_next, dst, dla)
+    _mt_clebsch_apply_S_m!(Jv_p, g, dm, p_next, w; add = false)
+    _mt_clebsch_apply_S_m!(Jv_p, g, m_next, dp, w; add = true)
+    _bracket_jvp_ops!(w.br_acc, bo, m_next, al_next, dm, dal)
+    _bracket_jvp_ops!(w.br_out, bo, st_next, la_next, dst, dla)
     nR_d, nZ_d = size(Jv_p)
     @inbounds for j in 1:nZ_d, i in 1:nR_d
 
@@ -3497,6 +3417,34 @@ function dg_jvp!(
     end
 
     return Jv
+end
+
+@noinline function dg_jvp!(
+        Jv::AbstractVector,
+        model::MetriplecticMHDClebsch{T},
+        u_prev::AbstractVector,
+        u_next::AbstractVector,
+        v::AbstractVector,
+        dt::Real
+) where {T}
+    n = state_length(model)
+    _check_mt_vec("dg_jvp!", "u_prev", u_prev, n)
+    _check_mt_vec("dg_jvp!", "u_next", u_next, n)
+    _check_mt_vec("dg_jvp!", "v", v, n)
+    _check_dg_dt("dg_jvp!", dt)
+    _check_mt_out(
+        "dg_jvp!", "Jv", Jv, n, T, eltype(u_prev), eltype(u_next), eltype(v), typeof(dt))
+    _arrays_alias(Jv, u_prev) && _throw_mt_alias("dg_jvp!", "u_prev")
+    _arrays_alias(Jv, u_next) && _throw_mt_alias("dg_jvp!", "u_next")
+    _arrays_alias(Jv, v) && _throw_mt_alias("dg_jvp!", "v")
+
+    R = _mt_work_eltype(T, eltype(Jv))
+    w = _get_mt_scratch(model, R)
+    up_w = _promote_mt_vec(u_prev, R)
+    un_w = _promote_mt_vec(u_next, R)
+    v_w = _promote_mt_vec(v, R)
+    return _clebsch_rev_dg_jvp!(
+        Jv, model.geom, model.layout, up_w, un_w, v_w, w, convert(R, dt))
 end
 
 function time_reversal!(
@@ -3555,7 +3503,40 @@ end
 # dg_residual!, dg_jvp!, time_reversal!, momentum_map, reinitialize_labels!
 # ---------------------------------------------------------------------------
 
-function mass_apply!(
+@noinline function _aug_mass_apply!(
+        out::AbstractVector,
+        g::_ClebschGeom{T},
+        lay::FieldLayout{9, 8, 1},
+        u_w::AbstractVector,
+        w::_MetriplecticMHDWorkspace{R},
+        pin_m::Bool,
+        pin_st::Bool
+) where {T, R}
+    m_out = field_view(out, lay, :m)
+    st_out = field_view(out, lay, :stilde)
+    _apply_mass!(m_out, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, field_view(u_w, lay, :m))
+    _apply_mass!(
+        st_out, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, field_view(u_w, lay, :stilde))
+    pin_m && _mt_zero_boundary!(m_out)
+    pin_st && _mt_zero_boundary!(st_out)
+
+    _apply_mass!(field_view(out, lay, :a), w.tmp_f, g.M_R_free_mu, g.M_Z_free_T,
+        field_view(u_w, lay, :a))
+    _apply_mass!(field_view(out, lay, :b), w.tmp_f, g.M_R_free_mu, g.M_Z_free_T,
+        field_view(u_w, lay, :b))
+    _apply_mass!(field_view(out, lay, :alpha), w.tmp_f, g.M_R_free_mu, g.M_Z_free_T,
+        field_view(u_w, lay, :alpha))
+    _apply_mass!(field_view(out, lay, :lambda), w.tmp_f, g.M_R_free_mu, g.M_Z_free_T,
+        field_view(u_w, lay, :lambda))
+    _apply_mass!(field_view(out, lay, :pi_a), w.tmp_f, g.M_R_free_mu, g.M_Z_free_T,
+        field_view(u_w, lay, :pi_a))
+    _apply_mass!(field_view(out, lay, :pi_b), w.tmp_f, g.M_R_free_mu, g.M_Z_free_T,
+        field_view(u_w, lay, :pi_b))
+    fill!(field_view(out, lay, :phi), zero(eltype(out)))
+    return out
+end
+
+@noinline function mass_apply!(
         out::AbstractVector, model::MetriplecticMHDAugmentedClebsch{T}, u::AbstractVector
 ) where {T}
     n = state_length(model)
@@ -3566,45 +3547,22 @@ function mass_apply!(
     R = _mt_work_eltype(T, eltype(out))
     w = _get_mt_scratch(model, R)
     u_w = _promote_mt_vec(u, R)
-    lay = model.layout
-
-    m_out = field_view(out, lay, :m)
-    st_out = field_view(out, lay, :stilde)
-    _apply_mass!(m_out, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T,
-        field_view(u_w, lay, :m))
-    _apply_mass!(st_out, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T,
-        field_view(u_w, lay, :stilde))
-    _metriplectic_pin_wall_m(model) && _mt_zero_boundary!(m_out)
-    _metriplectic_pin_wall_stilde(model) && _mt_zero_boundary!(st_out)
-
-    _apply_mass!(field_view(out, lay, :a), w.tmp_f, model.M_R_free_mu, model.M_Z_free_T,
-        field_view(u_w, lay, :a))
-    _apply_mass!(field_view(out, lay, :b), w.tmp_f, model.M_R_free_mu, model.M_Z_free_T,
-        field_view(u_w, lay, :b))
-    _apply_mass!(
-        field_view(out, lay, :alpha), w.tmp_f, model.M_R_free_mu, model.M_Z_free_T,
-        field_view(u_w, lay, :alpha))
-    _apply_mass!(
-        field_view(out, lay, :lambda), w.tmp_f, model.M_R_free_mu, model.M_Z_free_T,
-        field_view(u_w, lay, :lambda))
-    _apply_mass!(field_view(out, lay, :pi_a), w.tmp_f, model.M_R_free_mu, model.M_Z_free_T,
-        field_view(u_w, lay, :pi_a))
-    _apply_mass!(field_view(out, lay, :pi_b), w.tmp_f, model.M_R_free_mu, model.M_Z_free_T,
-        field_view(u_w, lay, :pi_b))
-    fill!(field_view(out, lay, :phi), zero(eltype(out)))
-    return out
+    return _aug_mass_apply!(
+        out, model.geom, model.layout, u_w, w,
+        _metriplectic_pin_wall_m(model), _metriplectic_pin_wall_stilde(model))
 end
 
 @noinline function _aug_rev_residual!(
         r::AbstractVector,
         g::_ClebschGeom{T},
-        lay::FieldLayout,
-        br::AbstractBracket{T},
+        lay::FieldLayout{9, 8, 1},
         u_w::AbstractVector,
         w::_MetriplecticMHDWorkspace{R},
         has_diss::Bool,
         ::Type{R}
 ) where {T, R}
+    bo = g.br_ops
+
     m = field_view(u_w, lay, :m)
     stilde = field_view(u_w, lay, :stilde)
     a = field_view(u_w, lay, :a)
@@ -3628,59 +3586,59 @@ end
     _mt_pad_dirichlet!(w.phi_pad, phi)
     _mt_clebsch_compute_loads!(g, m, stilde, phi, w; project = has_diss)
 
-    bracket!(w.br_out, br, m, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, m, w.phi_pad)
     @inbounds for idx in eachindex(r_m, w.br_out)
         r_m[idx] = -w.br_out[idx]
     end
 
-    bracket!(w.br_out, br, stilde, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, stilde, w.phi_pad)
     @inbounds for idx in eachindex(r_st, w.br_out)
         r_st[idx] = -w.br_out[idx]
     end
 
     # D_t a = 0 and D_t b = 0 identically (no dissipative terms enter a or b)
-    bracket!(w.br_out, br, a, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, a, w.phi_pad)
     @inbounds for idx in eachindex(r_a, w.br_out)
         r_a[idx] = -w.br_out[idx]
     end
 
-    bracket!(w.br_out, br, b, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, b, w.phi_pad)
     @inbounds for idx in eachindex(r_b, w.br_out)
         r_b[idx] = -w.br_out[idx]
     end
 
-    bracket!(w.br_out, br, alpha, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, alpha, w.phi_pad)
     @inbounds for idx in eachindex(r_al, w.br_out, w.load_hm)
         r_al[idx] = -w.br_out[idx] - w.load_hm[idx]
     end
 
-    bracket!(w.br_out, br, lambda, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, lambda, w.phi_pad)
     @inbounds for idx in eachindex(r_la, w.br_out, w.load_T)
         r_la[idx] = -w.br_out[idx] - w.load_T[idx]
     end
 
-    bracket!(w.br_out, br, pi_a, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, pi_a, w.phi_pad)
     @inbounds for idx in eachindex(r_pia, w.br_out)
         r_pia[idx] = -w.br_out[idx]
     end
 
-    bracket!(w.br_out, br, pi_b, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, pi_b, w.phi_pad)
     @inbounds for idx in eachindex(r_pib, w.br_out)
         r_pib[idx] = -w.br_out[idx]
     end
 
     # r_phi = S_m * phi - R_dir' * (T_bar(m, al) + T_bar(st, la) + T_bar(a, pi_a) + T_bar(b, pi_b))
     _mt_clebsch_apply_S_m!(r_p, g, m, phi, w; add = false)
-    bracket!(w.br_acc, br, m, alpha)
-    bracket!(w.br_out, br, stilde, lambda)
+    _bracket_ops!(w.br_acc, bo, m, alpha)
+    _bracket_ops!(w.br_out, bo, stilde, lambda)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
-    bracket!(w.br_out, br, a, pi_a)
+    _bracket_ops!(w.br_out, bo, a, pi_a)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
-    bracket!(w.br_out, br, b, pi_b)
+    _bracket_ops!(w.br_out, bo, b, pi_b)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
@@ -3692,7 +3650,7 @@ end
     return nothing
 end
 
-function residual!(
+@noinline function residual!(
         r::AbstractVector, model::MetriplecticMHDAugmentedClebsch{T}, u::AbstractVector
 ) where {T}
     n = state_length(model)
@@ -3705,28 +3663,34 @@ function residual!(
     w = cw.base
     u_w = _promote_mt_vec(u, R)
     lay = model.layout
+    g = model.geom
     has_diss = model.dissipation !== nothing
 
-    _aug_rev_residual!(r, model.geom, lay, model.bracket, u_w, w, has_diss, R)
+    _aug_rev_residual!(r, g, lay, u_w, w, has_diss, R)
 
-    m = field_view(u_w, lay, :m)
-    stilde = field_view(u_w, lay, :stilde)
-    r_m = field_view(r, lay, :m)
-    r_st = field_view(r, lay, :stilde)
+    pin_m = _metriplectic_pin_wall_m(model)
+    pin_st = _metriplectic_pin_wall_stilde(model)
 
     if has_diss
+        m = field_view(u_w, lay, :m)
+        r_m = field_view(r, lay, :m)
+        r_st = field_view(r, lay, :stilde)
         _add_aug_clebsch_dissipation_res!(
-            r_m, r_st, field_view(r, lay, :pi_a), field_view(r, lay, :pi_b), model,
+            r_m, r_st, field_view(r, lay, :pi_a), field_view(r, lay, :pi_b),
+            g, model.M_dir_mu, model.kr_data, model.dissipation, model.diss_work,
+            pin_m, pin_st,
             m, field_view(u_w, lay, :phi), field_view(u_w, lay, :a),
             field_view(u_w, lay, :b), field_view(u_w, lay, :alpha),
             field_view(u_w, lay, :lambda), w.H_m_hat, w.T_hat, cw, one(R), R)
     end
 
-    if _metriplectic_pin_wall_m(model)
-        _mt_set_boundary_residual!(r_m, m, model.space.dynamical.m.lift)
+    if pin_m
+        _mt_set_boundary_residual!(
+            field_view(r, lay, :m), field_view(u_w, lay, :m), g.m_lift)
     end
-    if _metriplectic_pin_wall_stilde(model)
-        _mt_set_boundary_residual!(r_st, stilde, model.space.dynamical.stilde.lift)
+    if pin_st
+        _mt_set_boundary_residual!(
+            field_view(r, lay, :stilde), field_view(u_w, lay, :stilde), g.st_lift)
     end
 
     return r
@@ -3735,14 +3699,15 @@ end
 @noinline function _aug_rev_jvp!(
         Jv::AbstractVector,
         g::_ClebschGeom{T},
-        lay::FieldLayout,
-        br::AbstractBracket{T},
+        lay::FieldLayout{9, 8, 1},
         u_w::AbstractVector,
         v_w::AbstractVector,
         w::_MetriplecticMHDWorkspace{R},
         has_diss::Bool,
         ::Type{R}
 ) where {T, R}
+    bo = g.br_ops
+
     m = field_view(u_w, lay, :m)
     stilde = field_view(u_w, lay, :stilde)
     a = field_view(u_w, lay, :a)
@@ -3778,58 +3743,58 @@ end
     _mt_clebsch_compute_loads_and_jvp!(
         g, m, stilde, phi, dm, dst, dp, w; project = has_diss)
 
-    bracket_jvp!(w.br_out, br, m, w.phi_pad, dm, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, m, w.phi_pad, dm, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_m, w.br_out)
         Jv_m[idx] = -w.br_out[idx]
     end
 
-    bracket_jvp!(w.br_out, br, stilde, w.phi_pad, dst, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, stilde, w.phi_pad, dst, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_st, w.br_out)
         Jv_st[idx] = -w.br_out[idx]
     end
 
-    bracket_jvp!(w.br_out, br, a, w.phi_pad, da, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, a, w.phi_pad, da, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_a, w.br_out)
         Jv_a[idx] = -w.br_out[idx]
     end
 
-    bracket_jvp!(w.br_out, br, b, w.phi_pad, db, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, b, w.phi_pad, db, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_b, w.br_out)
         Jv_b[idx] = -w.br_out[idx]
     end
 
-    bracket_jvp!(w.br_out, br, alpha, w.phi_pad, dal, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, alpha, w.phi_pad, dal, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_al, w.br_out, w.load_dhm)
         Jv_al[idx] = -w.br_out[idx] - w.load_dhm[idx]
     end
 
-    bracket_jvp!(w.br_out, br, lambda, w.phi_pad, dla, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, lambda, w.phi_pad, dla, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_la, w.br_out, w.load_dT)
         Jv_la[idx] = -w.br_out[idx] - w.load_dT[idx]
     end
 
-    bracket_jvp!(w.br_out, br, pi_a, w.phi_pad, dpia, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, pi_a, w.phi_pad, dpia, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_pia, w.br_out)
         Jv_pia[idx] = -w.br_out[idx]
     end
 
-    bracket_jvp!(w.br_out, br, pi_b, w.phi_pad, dpib, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, pi_b, w.phi_pad, dpib, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_pib, w.br_out)
         Jv_pib[idx] = -w.br_out[idx]
     end
 
     _mt_clebsch_apply_S_m!(Jv_p, g, dm, phi, w; add = false)
     _mt_clebsch_apply_S_m!(Jv_p, g, m, dp, w; add = true)
-    bracket_jvp!(w.br_acc, br, m, alpha, dm, dal)
-    bracket_jvp!(w.br_out, br, stilde, lambda, dst, dla)
+    _bracket_jvp_ops!(w.br_acc, bo, m, alpha, dm, dal)
+    _bracket_jvp_ops!(w.br_out, bo, stilde, lambda, dst, dla)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
-    bracket_jvp!(w.br_out, br, a, pi_a, da, dpia)
+    _bracket_jvp_ops!(w.br_out, bo, a, pi_a, da, dpia)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
-    bracket_jvp!(w.br_out, br, b, pi_b, db, dpib)
+    _bracket_jvp_ops!(w.br_out, bo, b, pi_b, db, dpib)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
@@ -3841,7 +3806,7 @@ end
     return nothing
 end
 
-function jvp!(
+@noinline function jvp!(
         Jv::AbstractVector,
         model::MetriplecticMHDAugmentedClebsch{T},
         u::AbstractVector,
@@ -3860,18 +3825,22 @@ function jvp!(
     u_w = _promote_mt_vec(u, R)
     v_w = _promote_mt_vec(v, R)
     lay = model.layout
+    g = model.geom
     has_diss = model.dissipation !== nothing
 
-    _aug_rev_jvp!(Jv, model.geom, lay, model.bracket, u_w, v_w, w, has_diss, R)
+    _aug_rev_jvp!(Jv, g, lay, u_w, v_w, w, has_diss, R)
 
-    Jv_m = field_view(Jv, lay, :m)
-    Jv_st = field_view(Jv, lay, :stilde)
-    dm = field_view(v_w, lay, :m)
-    dst = field_view(v_w, lay, :stilde)
+    pin_m = _metriplectic_pin_wall_m(model)
+    pin_st = _metriplectic_pin_wall_stilde(model)
 
     if has_diss
+        Jv_m = field_view(Jv, lay, :m)
+        Jv_st = field_view(Jv, lay, :stilde)
+        dm = field_view(v_w, lay, :m)
         _add_aug_clebsch_dissipation_jvp!(
-            Jv_m, Jv_st, field_view(Jv, lay, :pi_a), field_view(Jv, lay, :pi_b), model,
+            Jv_m, Jv_st, field_view(Jv, lay, :pi_a), field_view(Jv, lay, :pi_b),
+            g, model.M_dir_mu, model.kr_data, model.dissipation, model.diss_work,
+            pin_m, pin_st,
             field_view(u_w, lay, :m), field_view(u_w, lay, :phi),
             field_view(u_w, lay, :a), field_view(u_w, lay, :b),
             field_view(u_w, lay, :alpha), field_view(u_w, lay, :lambda),
@@ -3882,8 +3851,9 @@ function jvp!(
             cw, one(R), one(R), R)
     end
 
-    _metriplectic_pin_wall_m(model) && _mt_set_boundary_jvp!(Jv_m, dm)
-    _metriplectic_pin_wall_stilde(model) && _mt_set_boundary_jvp!(Jv_st, dst)
+    pin_m && _mt_set_boundary_jvp!(field_view(Jv, lay, :m), field_view(v_w, lay, :m))
+    pin_st &&
+        _mt_set_boundary_jvp!(field_view(Jv, lay, :stilde), field_view(v_w, lay, :stilde))
 
     return Jv
 end
@@ -3891,10 +3861,7 @@ end
 @noinline function _aug_rev_dg_residual!(
         F::AbstractVector,
         g::_ClebschGeom{T},
-        lay::FieldLayout,
-        br::AbstractBracket{T},
-        M_R_free_mu::SparseArrays.SparseMatrixCSC{T, Int},
-        M_Z_free_T::SparseArrays.SparseMatrixCSC{T, Int},
+        lay::FieldLayout{9, 8, 1},
         up_w::AbstractVector,
         un_w::AbstractVector,
         cw::_MetriplecticClebschWorkspace{R},
@@ -3903,6 +3870,9 @@ end
         ::Type{R}
 ) where {T, R}
     w = cw.base
+    bo = g.br_ops
+    M_R_free_mu = g.M_R_free_mu
+    M_Z_free_T = g.M_Z_free_T
     half = inv(convert(R, 2))
     c = half * dt_R
 
@@ -3945,7 +3915,7 @@ end
         w.tmp_f[idx] = m_next[idx] - m_prev[idx]
     end
     _apply_mass!(F_m, w.tmp_f2, M_R_free_mu, M_Z_free_T, w.tmp_f)
-    bracket!(w.br_out, br, w.m_mid, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, w.m_mid, w.phi_pad)
     @inbounds for idx in eachindex(F_m, w.br_out)
         F_m[idx] += dt_R * w.br_out[idx]
     end
@@ -3955,7 +3925,7 @@ end
         w.tmp_f[idx] = st_next[idx] - st_prev[idx]
     end
     _apply_mass!(F_st, w.tmp_f2, M_R_free_mu, M_Z_free_T, w.tmp_f)
-    bracket!(w.br_out, br, w.st_mid, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, w.st_mid, w.phi_pad)
     @inbounds for idx in eachindex(F_st, w.br_out)
         F_st[idx] += dt_R * w.br_out[idx]
     end
@@ -3965,7 +3935,7 @@ end
         w.tmp_f[idx] = a_next[idx] - a_prev[idx]
     end
     _apply_mass!(F_a, w.tmp_f2, M_R_free_mu, M_Z_free_T, w.tmp_f)
-    bracket!(w.br_out, br, cw.a_mid, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, cw.a_mid, w.phi_pad)
     @inbounds for idx in eachindex(F_a, w.br_out)
         F_a[idx] += dt_R * w.br_out[idx]
     end
@@ -3975,7 +3945,7 @@ end
         w.tmp_f[idx] = b_next[idx] - b_prev[idx]
     end
     _apply_mass!(F_b, w.tmp_f2, M_R_free_mu, M_Z_free_T, w.tmp_f)
-    bracket!(w.br_out, br, cw.b_mid, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, cw.b_mid, w.phi_pad)
     @inbounds for idx in eachindex(F_b, w.br_out)
         F_b[idx] += dt_R * w.br_out[idx]
     end
@@ -3985,7 +3955,7 @@ end
         w.tmp_f[idx] = al_next[idx] - al_prev[idx]
     end
     _apply_mass!(F_al, w.tmp_f2, M_R_free_mu, M_Z_free_T, w.tmp_f)
-    bracket!(w.br_out, br, cw.al_mid, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, cw.al_mid, w.phi_pad)
     @inbounds for idx in eachindex(F_al, w.br_out, w.load_hm)
         F_al[idx] += dt_R * (w.br_out[idx] + w.load_hm[idx])
     end
@@ -3995,7 +3965,7 @@ end
         w.tmp_f[idx] = la_next[idx] - la_prev[idx]
     end
     _apply_mass!(F_la, w.tmp_f2, M_R_free_mu, M_Z_free_T, w.tmp_f)
-    bracket!(w.br_out, br, cw.la_mid, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, cw.la_mid, w.phi_pad)
     @inbounds for idx in eachindex(F_la, w.br_out, w.load_T)
         F_la[idx] += dt_R * (w.br_out[idx] + w.load_T[idx])
     end
@@ -4005,7 +3975,7 @@ end
         w.tmp_f[idx] = pia_next[idx] - pia_prev[idx]
     end
     _apply_mass!(F_pia, w.tmp_f2, M_R_free_mu, M_Z_free_T, w.tmp_f)
-    bracket!(w.br_out, br, cw.pia_mid, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, cw.pia_mid, w.phi_pad)
     @inbounds for idx in eachindex(F_pia, w.br_out)
         F_pia[idx] += dt_R * w.br_out[idx]
     end
@@ -4015,23 +3985,23 @@ end
         w.tmp_f[idx] = pib_next[idx] - pib_prev[idx]
     end
     _apply_mass!(F_pib, w.tmp_f2, M_R_free_mu, M_Z_free_T, w.tmp_f)
-    bracket!(w.br_out, br, cw.pib_mid, w.phi_pad)
+    _bracket_ops!(w.br_out, bo, cw.pib_mid, w.phi_pad)
     @inbounds for idx in eachindex(F_pib, w.br_out)
         F_pib[idx] += dt_R * w.br_out[idx]
     end
 
     # F_phi = -c * (S_{m_next} * phi_next - R_dir' * (sum of 4 pairs at next))
     _mt_clebsch_apply_S_m!(F_p, g, m_next, p_next, w; add = false)
-    bracket!(w.br_acc, br, m_next, al_next)
-    bracket!(w.br_out, br, st_next, la_next)
+    _bracket_ops!(w.br_acc, bo, m_next, al_next)
+    _bracket_ops!(w.br_out, bo, st_next, la_next)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
-    bracket!(w.br_out, br, a_next, pia_next)
+    _bracket_ops!(w.br_out, bo, a_next, pia_next)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
-    bracket!(w.br_out, br, b_next, pib_next)
+    _bracket_ops!(w.br_out, bo, b_next, pib_next)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
@@ -4043,7 +4013,7 @@ end
     return nothing
 end
 
-function dg_residual!(
+@noinline function dg_residual!(
         F::AbstractVector,
         model::MetriplecticMHDAugmentedClebsch{T},
         u_prev::AbstractVector,
@@ -4064,35 +4034,35 @@ function dg_residual!(
     up_w = _promote_mt_vec(u_prev, R)
     un_w = _promote_mt_vec(u_next, R)
     lay = model.layout
+    g = model.geom
     has_diss = model.dissipation !== nothing
     dt_R = convert(R, dt)
     c = inv(convert(R, 2)) * dt_R
 
-    _aug_rev_dg_residual!(
-        F, model.geom, lay, model.bracket, model.M_R_free_mu, model.M_Z_free_T,
-        up_w, un_w, cw, dt_R, has_diss, R)
+    _aug_rev_dg_residual!(F, g, lay, up_w, un_w, cw, dt_R, has_diss, R)
 
-    F_m = field_view(F, lay, :m)
-    F_st = field_view(F, lay, :stilde)
-    F_pia = field_view(F, lay, :pi_a)
-    F_pib = field_view(F, lay, :pi_b)
+    pin_m = _metriplectic_pin_wall_m(model)
+    pin_st = _metriplectic_pin_wall_stilde(model)
 
     if has_diss
         nR_f, nZ_f = size(w.phi_pad)
         phi_mid = @view w.phi_pad[2:(nR_f - 1), 2:(nZ_f - 1)]
         _add_aug_clebsch_dissipation_res!(
-            F_m, F_st, F_pia, F_pib, model,
+            field_view(F, lay, :m), field_view(F, lay, :stilde),
+            field_view(F, lay, :pi_a), field_view(F, lay, :pi_b),
+            g, model.M_dir_mu, model.kr_data, model.dissipation, model.diss_work,
+            pin_m, pin_st,
             w.m_mid, phi_mid, cw.a_mid, cw.b_mid, cw.al_mid, cw.la_mid,
             w.H_m_hat, w.T_hat, cw, -dt_R, R)
     end
 
-    if _metriplectic_pin_wall_m(model)
+    if pin_m
         _mt_set_boundary_dg_residual!(
-            F_m, field_view(un_w, lay, :m), model.space.dynamical.m.lift, c)
+            field_view(F, lay, :m), field_view(un_w, lay, :m), g.m_lift, c)
     end
-    if _metriplectic_pin_wall_stilde(model)
+    if pin_st
         _mt_set_boundary_dg_residual!(
-            F_st, field_view(un_w, lay, :stilde), model.space.dynamical.stilde.lift, c)
+            field_view(F, lay, :stilde), field_view(un_w, lay, :stilde), g.st_lift, c)
     end
 
     return F
@@ -4101,10 +4071,7 @@ end
 @noinline function _aug_rev_dg_jvp!(
         Jv::AbstractVector,
         g::_ClebschGeom{T},
-        lay::FieldLayout,
-        br::AbstractBracket{T},
-        M_R_free_mu::SparseArrays.SparseMatrixCSC{T, Int},
-        M_Z_free_T::SparseArrays.SparseMatrixCSC{T, Int},
+        lay::FieldLayout{9, 8, 1},
         up_w::AbstractVector,
         un_w::AbstractVector,
         v_w::AbstractVector,
@@ -4114,6 +4081,9 @@ end
         ::Type{R}
 ) where {T, R}
     w = cw.base
+    bo = g.br_ops
+    M_R_free_mu = g.M_R_free_mu
+    M_Z_free_T = g.M_Z_free_T
     half = inv(convert(R, 2))
     c = half * dt_R
 
@@ -4167,7 +4137,7 @@ end
         w.m_mid[idx] = half * m_prev[idx] + half * m_next[idx]
     end
     _apply_mass!(Jv_m, w.tmp_f, M_R_free_mu, M_Z_free_T, dm)
-    bracket_jvp!(w.br_out, br, w.m_mid, w.phi_pad, dm, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, w.m_mid, w.phi_pad, dm, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_m, w.br_out)
         Jv_m[idx] += c * w.br_out[idx]
     end
@@ -4176,7 +4146,7 @@ end
         w.st_mid[idx] = half * st_prev[idx] + half * st_next[idx]
     end
     _apply_mass!(Jv_st, w.tmp_f, M_R_free_mu, M_Z_free_T, dst)
-    bracket_jvp!(w.br_out, br, w.st_mid, w.phi_pad, dst, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, w.st_mid, w.phi_pad, dst, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_st, w.br_out)
         Jv_st[idx] += c * w.br_out[idx]
     end
@@ -4185,7 +4155,7 @@ end
         cw.a_mid[idx] = half * a_prev[idx] + half * a_next[idx]
     end
     _apply_mass!(Jv_a, w.tmp_f, M_R_free_mu, M_Z_free_T, da)
-    bracket_jvp!(w.br_out, br, cw.a_mid, w.phi_pad, da, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, cw.a_mid, w.phi_pad, da, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_a, w.br_out)
         Jv_a[idx] += c * w.br_out[idx]
     end
@@ -4194,7 +4164,7 @@ end
         cw.b_mid[idx] = half * b_prev[idx] + half * b_next[idx]
     end
     _apply_mass!(Jv_b, w.tmp_f, M_R_free_mu, M_Z_free_T, db)
-    bracket_jvp!(w.br_out, br, cw.b_mid, w.phi_pad, db, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, cw.b_mid, w.phi_pad, db, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_b, w.br_out)
         Jv_b[idx] += c * w.br_out[idx]
     end
@@ -4203,7 +4173,7 @@ end
         cw.al_mid[idx] = half * al_prev[idx] + half * al_next[idx]
     end
     _apply_mass!(Jv_al, w.tmp_f, M_R_free_mu, M_Z_free_T, dal)
-    bracket_jvp!(w.br_out, br, cw.al_mid, w.phi_pad, dal, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, cw.al_mid, w.phi_pad, dal, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_al, w.br_out, w.load_dhm)
         Jv_al[idx] += c * w.br_out[idx] + dt_R * w.load_dhm[idx]
     end
@@ -4212,7 +4182,7 @@ end
         cw.la_mid[idx] = half * la_prev[idx] + half * la_next[idx]
     end
     _apply_mass!(Jv_la, w.tmp_f, M_R_free_mu, M_Z_free_T, dla)
-    bracket_jvp!(w.br_out, br, cw.la_mid, w.phi_pad, dla, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, cw.la_mid, w.phi_pad, dla, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_la, w.br_out, w.load_dT)
         Jv_la[idx] += c * w.br_out[idx] + dt_R * w.load_dT[idx]
     end
@@ -4221,7 +4191,7 @@ end
         cw.pia_mid[idx] = half * pia_prev[idx] + half * pia_next[idx]
     end
     _apply_mass!(Jv_pia, w.tmp_f, M_R_free_mu, M_Z_free_T, dpia)
-    bracket_jvp!(w.br_out, br, cw.pia_mid, w.phi_pad, dpia, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, cw.pia_mid, w.phi_pad, dpia, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_pia, w.br_out)
         Jv_pia[idx] += c * w.br_out[idx]
     end
@@ -4230,23 +4200,23 @@ end
         cw.pib_mid[idx] = half * pib_prev[idx] + half * pib_next[idx]
     end
     _apply_mass!(Jv_pib, w.tmp_f, M_R_free_mu, M_Z_free_T, dpib)
-    bracket_jvp!(w.br_out, br, cw.pib_mid, w.phi_pad, dpib, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, bo, cw.pib_mid, w.phi_pad, dpib, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_pib, w.br_out)
         Jv_pib[idx] += c * w.br_out[idx]
     end
 
     _mt_clebsch_apply_S_m!(Jv_p, g, dm, p_next, w; add = false)
     _mt_clebsch_apply_S_m!(Jv_p, g, m_next, dp, w; add = true)
-    bracket_jvp!(w.br_acc, br, m_next, al_next, dm, dal)
-    bracket_jvp!(w.br_out, br, st_next, la_next, dst, dla)
+    _bracket_jvp_ops!(w.br_acc, bo, m_next, al_next, dm, dal)
+    _bracket_jvp_ops!(w.br_out, bo, st_next, la_next, dst, dla)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
-    bracket_jvp!(w.br_out, br, a_next, pia_next, da, dpia)
+    _bracket_jvp_ops!(w.br_out, bo, a_next, pia_next, da, dpia)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
-    bracket_jvp!(w.br_out, br, b_next, pib_next, db, dpib)
+    _bracket_jvp_ops!(w.br_out, bo, b_next, pib_next, db, dpib)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
@@ -4258,7 +4228,7 @@ end
     return nothing
 end
 
-function dg_jvp!(
+@noinline function dg_jvp!(
         Jv::AbstractVector,
         model::MetriplecticMHDAugmentedClebsch{T},
         u_prev::AbstractVector,
@@ -4284,35 +4254,36 @@ function dg_jvp!(
     un_w = _promote_mt_vec(u_next, R)
     v_w = _promote_mt_vec(v, R)
     lay = model.layout
+    g = model.geom
     has_diss = model.dissipation !== nothing
     half = inv(convert(R, 2))
     dt_R = convert(R, dt)
     c = half * dt_R
 
-    _aug_rev_dg_jvp!(
-        Jv, model.geom, lay, model.bracket, model.M_R_free_mu, model.M_Z_free_T,
-        up_w, un_w, v_w, cw, dt_R, has_diss, R)
+    _aug_rev_dg_jvp!(Jv, g, lay, up_w, un_w, v_w, cw, dt_R, has_diss, R)
 
-    Jv_m = field_view(Jv, lay, :m)
-    Jv_st = field_view(Jv, lay, :stilde)
-    dm = field_view(v_w, lay, :m)
-    dst = field_view(v_w, lay, :stilde)
+    pin_m = _metriplectic_pin_wall_m(model)
+    pin_st = _metriplectic_pin_wall_stilde(model)
 
     if has_diss
         nR_f, nZ_f = size(w.phi_pad)
         phi_mid = @view w.phi_pad[2:(nR_f - 1), 2:(nZ_f - 1)]
         _add_aug_clebsch_dissipation_jvp!(
-            Jv_m, Jv_st, field_view(Jv, lay, :pi_a), field_view(Jv, lay, :pi_b), model,
+            field_view(Jv, lay, :m), field_view(Jv, lay, :stilde),
+            field_view(Jv, lay, :pi_a), field_view(Jv, lay, :pi_b),
+            g, model.M_dir_mu, model.kr_data, model.dissipation, model.diss_work,
+            pin_m, pin_st,
             w.m_mid, phi_mid, cw.a_mid, cw.b_mid, cw.al_mid, cw.la_mid,
             w.H_m_hat, w.T_hat,
-            dm, field_view(v_w, lay, :phi), field_view(v_w, lay, :a),
+            field_view(v_w, lay, :m), field_view(v_w, lay, :phi), field_view(v_w, lay, :a),
             field_view(v_w, lay, :b), field_view(v_w, lay, :alpha),
             field_view(v_w, lay, :lambda), w.dH_m_hat, w.dT_hat,
             cw, -dt_R, half, R)
     end
 
-    _metriplectic_pin_wall_m(model) && _mt_set_boundary_dg_jvp!(Jv_m, dm, c)
-    _metriplectic_pin_wall_stilde(model) && _mt_set_boundary_dg_jvp!(Jv_st, dst, c)
+    pin_m && _mt_set_boundary_dg_jvp!(field_view(Jv, lay, :m), field_view(v_w, lay, :m), c)
+    pin_st && _mt_set_boundary_dg_jvp!(
+        field_view(Jv, lay, :stilde), field_view(v_w, lay, :stilde), c)
 
     return Jv
 end
@@ -4379,7 +4350,7 @@ function momentum_map(model::MetriplecticMHDAugmentedClebsch{T}, u::AbstractVect
     return varpi
 end
 
-function project_constraints!(
+@noinline function project_constraints!(
         u::AbstractVector, model::_MetriplecticClebschModel{T}
 ) where {T}
     n = state_length(model)
@@ -5333,20 +5304,20 @@ function _verify_invariants(
 
     r = Vector{T}(undef, n)
     residual!(r, model, u)
-    r_rev = if is_ideal
+    r_rev = if is_ideal || !(model isa MetriplecticMHDAugmentedClebsch)
         r
     else
         rv = Vector{T}(undef, n)
-        _aug_rev_residual!(rv, model.geom, lay, model.bracket, u, w, false, T)
+        _aug_rev_residual!(rv, model.geom, model.layout, u, w, false, T)
         rv
     end
 
     u_rev = time_reversal(model, u)
     r_rev_u = Vector{T}(undef, n)
-    if is_ideal
+    if is_ideal || !(model isa MetriplecticMHDAugmentedClebsch)
         residual!(r_rev_u, model, u_rev)
     else
-        _aug_rev_residual!(r_rev_u, model.geom, lay, model.bracket, u_rev, w, false, T)
+        _aug_rev_residual!(r_rev_u, model.geom, model.layout, u_rev, w, false, T)
     end
     Tr_rev = Vector{T}(undef, n)
     time_reversal!(Tr_rev, model, r_rev)

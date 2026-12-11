@@ -14,18 +14,18 @@ Base.axes(v::_OffsetVec) = (0:(length(v.data) - 1),)
 Base.getindex(v::_OffsetVec, i::Int) = v.data[i + 1]
 Base.setindex!(v::_OffsetVec, x, i::Int) = (v.data[i + 1] = x)
 
-function _alloc_pc(f::F, z::Z, pc::P, v::V) where {F, Z, P, V}
+@noinline function _alloc_pc(f::F, z::Z, pc::P, v::V) where {F, Z, P, V}
     f(z, pc, v)
     return @allocated f(z, pc, v)
 end
 
-function _alloc_ctrl(f::F, x::X) where {F, X}
+@noinline function _alloc_ctrl(f::F, x::X) where {F, X}
     f(x)
     return @allocated f(x)
 end
 
 function _build_dense_midpoint_jacobian(
-        model::ReducedMHD{T}, u_mid::Vector{T}, dt::T
+        @nospecialize(model), u_mid::Vector{T}, dt::T
 ) where {T}
     n = state_length(model)
     J = Matrix{T}(undef, n, n)
@@ -46,11 +46,14 @@ function _build_dense_midpoint_jacobian(
 end
 
 function _make_rmhd_ic(
-        model::ReducedMHD{T};
-        amp_omega::T = T(1.5),
-        amp_psi::T = T(1.2),
+        @nospecialize(model);
+        amp_omega = nothing,
+        amp_psi = nothing,
         periodic_ic::Bool = true
-) where {T}
+)
+    T = eltype(model)
+    amp_omega_T = amp_omega === nothing ? T(1.5) : convert(T, amp_omega)
+    amp_psi_T = amp_psi === nothing ? T(1.2) : convert(T, amp_psi)
     n = state_length(model)
     u0 = zeros(T, n)
     lay = layout(model)
@@ -64,8 +67,9 @@ function _make_rmhd_ic(
 
             x = T(2π) * T(i - 1) / T(nx)
             y = T(2π) * T(j - 1) / T(ny)
-            ω[i, j] = amp_omega * (T(0.7) * cos(x) + T(1.1) * sin(y) + T(0.4) * cos(x - y))
-            ψ[i, j] = amp_psi *
+            ω[i, j] = amp_omega_T *
+                      (T(0.7) * cos(x) + T(1.1) * sin(y) + T(0.4) * cos(x - y))
+            ψ[i, j] = amp_psi_T *
                       (T(1.3) * cos(x) + T(0.8) * cos(T(2) * y) + T(0.3) * sin(x + y))
         end
     else
@@ -74,15 +78,18 @@ function _make_rmhd_ic(
             x = T(i) / T(nx + 1)
             y = T(j) / T(ny + 1)
             s = sin(T(π) * x) * sin(T(π) * y)
-            ω[i, j] = amp_omega * s * (one(T) + T(0.4) * sin(T(2π) * x))
-            ψ[i, j] = amp_psi * s * (one(T) + T(0.5) * sin(T(2π) * y))
+            ω[i, j] = amp_omega_T * s * (one(T) + T(0.4) * sin(T(2π) * x))
+            ψ[i, j] = amp_psi_T * s * (one(T) + T(0.5) * sin(T(2π) * y))
         end
     end
     project_constraints!(u0, model)
     return u0
 end
 
-function _make_stiff_ic(model::ReducedMHD{T}; amp_psi::T, amp_omega::T) where {T}
+function _make_stiff_ic(@nospecialize(model); amp_psi, amp_omega)
+    T = eltype(model)
+    amp_psi_T = convert(T, amp_psi)
+    amp_omega_T = convert(T, amp_omega)
     n = state_length(model)
     u0 = zeros(T, n)
     lay = layout(model)
@@ -95,8 +102,8 @@ function _make_stiff_ic(model::ReducedMHD{T}; amp_psi::T, amp_omega::T) where {T
 
         x = T(2π) * T(i - 1) / T(nx)
         y = T(2π) * T(j - 1) / T(ny)
-        ω[i, j] = amp_omega * (sin(x) * cos(y) + T(0.35) * cos(T(2) * x - y))
-        ψ[i, j] = amp_psi * (cos(x) + T(0.5) * cos(T(2) * y) + T(0.2) * sin(x + y))
+        ω[i, j] = amp_omega_T * (sin(x) * cos(y) + T(0.35) * cos(T(2) * x - y))
+        ψ[i, j] = amp_psi_T * (cos(x) + T(0.5) * cos(T(2) * y) + T(0.2) * sin(x + y))
     end
     project_constraints!(u0, model)
     return u0

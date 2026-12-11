@@ -79,8 +79,8 @@ function _ToroidalMHDWorkspace(
     )
 end
 
-struct _ToroidalPCGWorkspace{T, PS}
-    poisson_solver::PS
+struct _ToroidalPCGWorkspace{T}
+    poisson_solver::_DirichletPoisson2D{T}
     E_R::SparseArrays.SparseMatrixCSC{T, Int}
     E_Z_T::SparseArrays.SparseMatrixCSC{T, Int}
     inv_R2_nodes::Vector{T}
@@ -134,8 +134,8 @@ function _build_toroidal_pcg_workspace(
     E_Z_T = SparseArrays.SparseMatrixCSC{T, Int}(transpose(E_Z))
     inv_R2_nodes = T[inv(r * r) for r in R_nodes_d]
 
-    ps = PoissonSolvers.PoissonSolverSpline(b_dir)
-    return _ToroidalPCGWorkspace{T, typeof(ps)}(
+    ps = _build_dirichlet_poisson_2d(b_dir)
+    return _ToroidalPCGWorkspace{T}(
         ps,
         E_R,
         E_Z_T,
@@ -151,6 +151,35 @@ function _build_toroidal_pcg_workspace(
         Matrix{T}(undef, nR_d, nZ_d),
         Matrix{T}(undef, nR_d, nZ_d)
     )
+end
+
+struct _ToroidalGeom{
+    T,
+    MF <: SimpleSplines.KroneckerMass{T, 2},
+    MD <: SimpleSplines.KroneckerMass{T, 2}
+}
+    fs_free::_ScalarOps{T}
+    fs_dir::_ScalarOps{T}
+    br_ops::_BracketOps{T}
+    M_R_free_mu::SparseArrays.SparseMatrixCSC{T, Int}
+    M_Z_free_T::SparseArrays.SparseMatrixCSC{T, Int}
+    M_R_dir_mu::SparseArrays.SparseMatrixCSC{T, Int}
+    M_Z_dir_T::SparseArrays.SparseMatrixCSC{T, Int}
+    M_free_mu::MF
+    M_dir_mu::MD
+    V_hat::Matrix{T}
+    V_load_mu::Matrix{T}
+    iota_free_mu::Matrix{T}
+    R_q::Vector{T}
+    Z_q::Vector{T}
+    inv_R2_q::Vector{T}
+    R_pow_2m2g_q::Vector{T}
+    RW_u::Matrix{T}
+    half_R2_W_w::Matrix{T}
+    R2_W_w::Matrix{T}
+    gamma::T
+    n_bg::T
+    R0::T
 end
 
 # ---------------------------------------------------------------------------
@@ -203,18 +232,17 @@ solver tolerance in the ideal limit), with zero nested linear solves inside
 struct ToroidalMHDPotential{
     T,
     MFS <: MultiFieldSpace{T},
-    LAY <: FieldLayout,
     BR <: AbstractBracket{T},
     MF <: SimpleSplines.KroneckerMass{T, 2},
     MD <: SimpleSplines.KroneckerMass{T, 2},
     WK <: _ToroidalMHDWorkspace{T},
-    PCW <: _ToroidalPCGWorkspace{T},
     DISS <: Union{Nothing, ToroidalMHDDissipation{T}},
     DW <: Union{Nothing, _ToroidalDissipationWorkspace{T}}
 } <: _AbstractToroidalMHDModel{T}
     space::MFS
-    layout::LAY
+    layout::FieldLayout{4, 3, 1}
     bracket::BR
+    geom::_ToroidalGeom{T, MF, MD}
     gamma::T
     n_bg::T
     T_bg::T
@@ -240,7 +268,7 @@ struct ToroidalMHDPotential{
     half_R2_W_w::Matrix{T}
     R2_W_w::Matrix{T}
     work::WK
-    pcg_work::PCW
+    pcg_work::_ToroidalPCGWorkspace{T}
     dissipation::DISS
     diss_work::DW
 end
@@ -485,9 +513,18 @@ function _build_toroidal_common(
     work = _ToroidalMHDWorkspace(
         T, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, M_free_mu, M_dir_mu)
     pcg_work = _build_toroidal_pcg_workspace(b_free, b_dir)
+    geom = _ToroidalGeom{T, typeof(M_free_mu), typeof(M_dir_mu)}(
+        _ScalarOps(fs_m), _ScalarOps(fs_dir), br.ops,
+        M_R_free_mu, M_Z_free_T, M_R_dir_mu, M_Z_dir_T,
+        M_free_mu, M_dir_mu,
+        V_hat, V_load_mu, iota_free_mu,
+        R_q, Z_q, inv_R2_q, R_pow_2m2g_q,
+        RW_u, half_R2_W_w, R2_W_w,
+        gamma_T, n_bg_T, R0
+    )
 
     return (;
-        fs_free_base, fs_m, fs_sigma, fs_dir, br,
+        fs_free_base, fs_m, fs_sigma, fs_dir, br, geom,
         gamma_T, n_bg_T, T_bg_T, R_min, R_max, Z_min, Z_max, R0,
         M_R_free_mu, M_Z_free_T, M_R_dir_mu, M_Z_dir_T,
         M_free_mu, M_dir_mu, V_hat, V_load_mu, iota_free_mu,
@@ -520,11 +557,12 @@ function ToroidalMHDPotential(
                 nothing
 
     return ToroidalMHDPotential{
-        T, typeof(mfs), typeof(lay), typeof(c.br),
-        typeof(c.M_free_mu), typeof(c.M_dir_mu), typeof(c.work), typeof(c.pcg_work),
+        T, typeof(mfs), typeof(c.br),
+        typeof(c.M_free_mu), typeof(c.M_dir_mu),
+        typeof(c.work),
         typeof(diss), typeof(diss_work)
     }(
-        mfs, lay, c.br, c.gamma_T, c.n_bg_T, c.T_bg_T,
+        mfs, lay, c.br, c.geom, c.gamma_T, c.n_bg_T, c.T_bg_T,
         c.R_min, c.R_max, c.Z_min, c.Z_max, c.R0,
         c.M_R_free_mu, c.M_Z_free_T, c.M_R_dir_mu, c.M_Z_dir_T,
         c.M_free_mu, c.M_dir_mu,
@@ -597,16 +635,15 @@ One model instance belongs to one task.
 struct ToroidalMHDClebsch{
     T,
     MFS <: MultiFieldSpace{T},
-    LAY <: FieldLayout,
     BR <: AbstractBracket{T},
     MF <: SimpleSplines.KroneckerMass{T, 2},
     MD <: SimpleSplines.KroneckerMass{T, 2},
-    WK <: _ToroidalMHDWorkspace{T},
-    PCW <: _ToroidalPCGWorkspace{T}
+    WK <: _ToroidalMHDWorkspace{T}
 } <: _AbstractToroidalMHDModel{T}
     space::MFS
-    layout::LAY
+    layout::FieldLayout{5, 4, 1}
     bracket::BR
+    geom::_ToroidalGeom{T, MF, MD}
     gamma::T
     n_bg::T
     T_bg::T
@@ -631,7 +668,7 @@ struct ToroidalMHDClebsch{
     half_R2_W_w::Matrix{T}
     R2_W_w::Matrix{T}
     work::WK
-    pcg_work::PCW
+    pcg_work::_ToroidalPCGWorkspace{T}
 end
 
 function ToroidalMHDClebsch(
@@ -654,10 +691,11 @@ function ToroidalMHDClebsch(
     lay = FieldLayout(mfs)
 
     return ToroidalMHDClebsch{
-        T, typeof(mfs), typeof(lay), typeof(c.br),
-        typeof(c.M_free_mu), typeof(c.M_dir_mu), typeof(c.work), typeof(c.pcg_work)
+        T, typeof(mfs), typeof(c.br),
+        typeof(c.M_free_mu), typeof(c.M_dir_mu),
+        typeof(c.work)
     }(
-        mfs, lay, c.br, c.gamma_T, c.n_bg_T, c.T_bg_T,
+        mfs, lay, c.br, c.geom, c.gamma_T, c.n_bg_T, c.T_bg_T,
         c.R_min, c.R_max, c.Z_min, c.Z_max, c.R0,
         c.M_R_free_mu, c.M_Z_free_T, c.M_R_dir_mu, c.M_Z_dir_T,
         c.M_free_mu, c.M_dir_mu,
@@ -787,17 +825,23 @@ end
                                                                         v :
                                                                         collect(R, v)
 
+@inline function _get_toroidal_scratch(
+        g::_ToroidalGeom{T}, work::_ToroidalMHDWorkspace{T}, ::Type{R}
+) where {T, R}
+    if R === T
+        return work
+    else
+        nR_f, nZ_f = g.fs_free.sz
+        nR_d, nZ_d = g.fs_dir.sz
+        Q_R, Q_Z = size(g.RW_u)
+        return _ToroidalMHDWorkspace(
+            R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, g.M_free_mu, g.M_dir_mu)
+    end
+end
+
 @inline function _get_toroidal_scratch(model::_AbstractToroidalMHDModel{T}, ::Type{R}) where {
         T, R}
-    if R === T
-        return model.work
-    else
-        nR_f, nZ_f = size(model.space.dynamical.m)
-        nR_d, nZ_d = size(model.space.algebraic.phi)
-        Q_R, Q_Z = size(model.RW_u)
-        return _ToroidalMHDWorkspace(
-            R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, model.M_free_mu, model.M_dir_mu)
-    end
+    return _get_toroidal_scratch(model.geom, model.work, R)
 end
 
 # ---------------------------------------------------------------------------
@@ -850,35 +894,46 @@ end
 # (S_m phi)_I = \int m R (\nabla psi_I . \nabla phi) dR dZ.
 function _apply_S_m!(
         out::AbstractMatrix,
+        g::_ToroidalGeom{T},
+        m_mat::AbstractMatrix,
+        phi_mat::AbstractMatrix,
+        w::_ToroidalMHDWorkspace{R};
+        add::Bool = false
+) where {T, R}
+    fs_f = g.fs_free
+
+    LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m_mat)
+    LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
+
+    RW_u = g.RW_u
+    m_q = w.m_q
+    coeff_q = w.coeff_q
+    @inbounds for idx in eachindex(coeff_q, m_q, RW_u)
+        coeff_q[idx] = m_q[idx] * RW_u[idx]
+    end
+    return _apply_S_m_precomputed!(out, g, phi_mat, w; add = add)
+end
+
+@inline function _apply_S_m!(
+        out::AbstractMatrix,
         model::_AbstractToroidalMHDModel{T},
         m_mat::AbstractMatrix,
         phi_mat::AbstractMatrix,
         w::_ToroidalMHDWorkspace{R};
         add::Bool = false
 ) where {T, R}
-    fs_f = model.space.dynamical.m
-
-    LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m_mat)
-    LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
-
-    RW_u = model.RW_u
-    m_q = w.m_q
-    coeff_q = w.coeff_q
-    @inbounds for idx in eachindex(coeff_q, m_q, RW_u)
-        coeff_q[idx] = m_q[idx] * RW_u[idx]
-    end
-    return _apply_S_m_precomputed!(out, model, phi_mat, w; add = add)
+    return _apply_S_m!(out, model.geom, m_mat, phi_mat, w; add = add)
 end
 
 # Evaluate S_m * phi when coeff_q = m_q * R * W_u is already precomputed in w.coeff_q.
 function _apply_S_m_precomputed!(
         out::AbstractMatrix,
-        model::_AbstractToroidalMHDModel{T},
+        g::_ToroidalGeom{T},
         phi_mat::AbstractMatrix,
         w::_ToroidalMHDWorkspace{R};
         add::Bool = false
 ) where {T, R}
-    fs_d = model.space.algebraic.phi
+    fs_d = g.fs_dir
     LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X1T, phi_mat)
     LinearAlgebra.mul!(w.phi_R, w.tmp_qR_d, fs_d.Y0)
     LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X0T, phi_mat)
@@ -905,19 +960,29 @@ function _apply_S_m_precomputed!(
     return out
 end
 
+@inline function _apply_S_m_precomputed!(
+        out::AbstractMatrix,
+        model::_AbstractToroidalMHDModel{T},
+        phi_mat::AbstractMatrix,
+        w::_ToroidalMHDWorkspace{R};
+        add::Bool = false
+) where {T, R}
+    return _apply_S_m_precomputed!(out, model.geom, phi_mat, w; add = add)
+end
+
 # Compute load_k = load_mu(scale * R^2 * (grad phi1 . grad phi2))
 # where scale = 1/2 (!doubled) or scale = 1 (doubled), with zero mass solves.
 function _compute_k_load!(
         load_k::Matrix{R},
-        model::_AbstractToroidalMHDModel{T},
+        g::_ToroidalGeom{T},
         phi1_mat::AbstractMatrix,
         phi2_mat::AbstractMatrix,
         w::_ToroidalMHDWorkspace{R},
         doubled::Bool
 ) where {T, R}
-    fs_f = model.space.dynamical.m
-    fs_d = model.space.algebraic.phi
-    W_k = doubled ? model.R2_W_w : model.half_R2_W_w
+    fs_f = g.fs_free
+    fs_d = g.fs_dir
+    W_k = doubled ? g.R2_W_w : g.half_R2_W_w
 
     LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X1T, phi1_mat)
     LinearAlgebra.mul!(w.phi_R, w.tmp_qR_d, fs_d.Y0)
@@ -953,14 +1018,14 @@ end
 # Compute k_hat = M_free_mu \ load_mu(scale * R^2 * (grad phi1 . grad phi2)).
 function _compute_k_hat!(
         k_hat::Matrix{R},
-        model::ToroidalMHDPotential{T},
+        g::_ToroidalGeom{T},
         phi1_mat::AbstractMatrix,
         phi2_mat::AbstractMatrix,
         w::_ToroidalMHDWorkspace{R},
         doubled::Bool
 ) where {T, R}
-    _compute_k_load!(w.load_k, model, phi1_mat, phi2_mat, w, doubled)
-    SimpleSplines.mass_solve!(k_hat, model.M_free_mu, w.load_k, w.work_free)
+    _compute_k_load!(w.load_k, g, phi1_mat, phi2_mat, w, doubled)
+    SimpleSplines.mass_solve!(k_hat, g.M_free_mu, w.load_k, w.work_free)
     return k_hat
 end
 
@@ -975,18 +1040,15 @@ end
 @inline _pin_m(::ToroidalMHDClebsch) = false
 @inline _pin_sigma(::ToroidalMHDClebsch) = false
 
-function mass_apply!(
-        out::AbstractVector, model::ToroidalMHDPotential{T}, u::AbstractVector
-) where {T}
-    n = state_length(model)
-    _check_toroidal_vec("mass_apply!", "u", u, n)
-    R = _toroidal_calc_eltype(T, eltype(u))
-    _check_toroidal_out("mass_apply!", "out", out, n, R, eltype(u))
-    _arrays_alias(out, u) && _throw_toroidal_alias("mass_apply!", "u")
-
-    lay = model.layout
-    w = _get_toroidal_scratch(model, R)
-
+@noinline function _toroidal_pot_mass_apply!(
+        out::AbstractVector,
+        g::_ToroidalGeom{T},
+        lay::FieldLayout{4, 3, 1},
+        w::_ToroidalMHDWorkspace{R},
+        u::AbstractVector,
+        pin_m::Bool,
+        pin_sigma::Bool
+) where {T, R}
     m_in = field_view(u, lay, :m)
     s_in = field_view(u, lay, :sigma)
     z_in = field_view(u, lay, :zeta)
@@ -996,27 +1058,38 @@ function mass_apply!(
     z_out = field_view(out, lay, :zeta)
     p_out = field_view(out, lay, :phi)
 
-    _apply_mass!(m_out, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, m_in)
-    _pin_m(model) && _zero_boundary!(m_out)
-    _apply_mass!(s_out, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, s_in)
-    _pin_sigma(model) && _zero_boundary!(s_out)
-    _apply_mass!(z_out, w.tmp_d, model.M_R_dir_mu, model.M_Z_dir_T, z_in)
+    _apply_mass!(m_out, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, m_in)
+    pin_m && _zero_boundary!(m_out)
+    _apply_mass!(s_out, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, s_in)
+    pin_sigma && _zero_boundary!(s_out)
+    _apply_mass!(z_out, w.tmp_d, g.M_R_dir_mu, g.M_Z_dir_T, z_in)
     fill!(p_out, zero(eltype(out)))
     return out
 end
 
-function residual!(
-        r::AbstractVector, model::ToroidalMHDPotential{T}, u::AbstractVector
+@noinline function mass_apply!(
+        out::AbstractVector, model::ToroidalMHDPotential{T}, u::AbstractVector
 ) where {T}
     n = state_length(model)
-    _check_toroidal_vec("residual!", "u", u, n)
+    _check_toroidal_vec("mass_apply!", "u", u, n)
     R = _toroidal_calc_eltype(T, eltype(u))
-    _check_toroidal_out("residual!", "r", r, n, R, eltype(u))
-    _arrays_alias(r, u) && _throw_toroidal_alias("residual!", "u")
+    _check_toroidal_out("mass_apply!", "out", out, n, R, eltype(u))
+    _arrays_alias(out, u) && _throw_toroidal_alias("mass_apply!", "u")
 
-    lay = model.layout
-    w = _get_toroidal_scratch(model, R)
-    br = model.bracket
+    g = model.geom
+    w = _get_toroidal_scratch(g, model.work, R)
+    return _toroidal_pot_mass_apply!(
+        out, g, model.layout, w, u, _pin_m(model), _pin_sigma(model))
+end
+
+@noinline function _toroidal_pot_rev_residual!(
+        r::AbstractVector,
+        g::_ToroidalGeom{T},
+        lay::FieldLayout{4, 3, 1},
+        w::_ToroidalMHDWorkspace{R},
+        u::AbstractVector
+) where {T, R}
+    br_ops = g.br_ops
 
     m = field_view(u, lay, :m)
     sigma = field_view(u, lay, :sigma)
@@ -1032,28 +1105,28 @@ function residual!(
     _pad_dirichlet!(w.zeta_pad, zeta)
 
     # r_m = -T_bar(m, phi_pad)
-    bracket!(w.br_out, br, m, w.phi_pad)
+    _bracket_ops!(w.br_out, br_ops, m, w.phi_pad)
     @inbounds for idx in eachindex(r_m, w.br_out)
         r_m[idx] = -w.br_out[idx]
     end
 
     # r_sigma = -T_bar(sigma, phi_pad)
-    bracket!(w.br_out, br, sigma, w.phi_pad)
+    _bracket_ops!(w.br_out, br_ops, sigma, w.phi_pad)
     @inbounds for idx in eachindex(r_sigma, w.br_out)
         r_sigma[idx] = -w.br_out[idx]
     end
 
     # r_zeta = R_dir' * (-T_bar(zeta_pad, phi_pad) + T_bar(sigma, V_hat) - T_bar(m, k_hat))
-    _compute_k_hat!(w.k_hat, model, phi, phi, w, false)
-    bracket!(w.br_acc, br, w.zeta_pad, w.phi_pad)
+    _compute_k_hat!(w.k_hat, g, phi, phi, w, false)
+    _bracket_ops!(w.br_acc, br_ops, w.zeta_pad, w.phi_pad)
     @inbounds for idx in eachindex(w.br_acc)
         w.br_acc[idx] = -w.br_acc[idx]
     end
-    bracket!(w.br_out, br, sigma, model.V_hat)
+    _bracket_ops!(w.br_out, br_ops, sigma, g.V_hat)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
-    bracket!(w.br_out, br, m, w.k_hat)
+    _bracket_ops!(w.br_out, br_ops, m, w.k_hat)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] -= w.br_out[idx]
     end
@@ -1064,38 +1137,49 @@ function residual!(
     end
 
     # r_phi = S_m * phi + M_dir_mu * zeta
-    _apply_S_m!(r_phi, model, m, phi, w; add = false)
-    _apply_mass!(w.tmp_d, w.tmp_d2, model.M_R_dir_mu, model.M_Z_dir_T, zeta)
+    _apply_S_m!(r_phi, g, m, phi, w; add = false)
+    _apply_mass!(w.tmp_d, w.tmp_d2, g.M_R_dir_mu, g.M_Z_dir_T, zeta)
     @inbounds for idx in eachindex(r_phi, w.tmp_d)
         r_phi[idx] += w.tmp_d[idx]
     end
+    return r
+end
+
+@noinline function residual!(
+        r::AbstractVector, model::ToroidalMHDPotential{T}, u::AbstractVector
+) where {T}
+    n = state_length(model)
+    _check_toroidal_vec("residual!", "u", u, n)
+    R = _toroidal_calc_eltype(T, eltype(u))
+    _check_toroidal_out("residual!", "r", r, n, R, eltype(u))
+    _arrays_alias(r, u) && _throw_toroidal_alias("residual!", "u")
+
+    g = model.geom
+    lay = model.layout
+    w = _get_toroidal_scratch(g, model.work, R)
+    _toroidal_pot_rev_residual!(r, g, lay, w, u)
 
     if model.diss_work !== nothing
         _add_toroidal_dissipation_residual!(
-            r_m, r_sigma, r_zeta, model, model.dissipation, model.diss_work,
-            m, sigma, phi, w, R)
+            field_view(r, lay, :m), field_view(r, lay, :sigma), field_view(r, lay, :zeta),
+            g, model.space.dynamical.m.lift, model.space.dynamical.sigma.lift,
+            model.dissipation, model.diss_work,
+            field_view(u, lay, :m), field_view(u, lay, :sigma), field_view(u, lay, :phi),
+            w, R)
     end
 
     return r
 end
 
-function jvp!(
+@noinline function _toroidal_pot_rev_jvp!(
         Jv::AbstractVector,
-        model::ToroidalMHDPotential{T},
+        g::_ToroidalGeom{T},
+        lay::FieldLayout{4, 3, 1},
+        w::_ToroidalMHDWorkspace{R},
         u::AbstractVector,
         v::AbstractVector
-) where {T}
-    n = state_length(model)
-    _check_toroidal_vec("jvp!", "u", u, n)
-    _check_toroidal_vec("jvp!", "v", v, n)
-    R = promote_type(_toroidal_calc_eltype(T, eltype(u)), _toroidal_calc_eltype(T, eltype(v)))
-    _check_toroidal_out("jvp!", "Jv", Jv, n, R, eltype(u), eltype(v))
-    _arrays_alias(Jv, u) && _throw_toroidal_alias("jvp!", "u")
-    _arrays_alias(Jv, v) && _throw_toroidal_alias("jvp!", "v")
-
-    lay = model.layout
-    w = _get_toroidal_scratch(model, R)
-    br = model.bracket
+) where {T, R}
+    br_ops = g.br_ops
 
     m = field_view(u, lay, :m)
     sigma = field_view(u, lay, :sigma)
@@ -1118,30 +1202,30 @@ function jvp!(
     _pad_dirichlet!(w.dzeta_pad, dzeta)
 
     # Jv_m = -bracket_jvp(m, phi_pad, dm, dphi_pad)
-    bracket_jvp!(w.br_out, br, m, w.phi_pad, dm, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, br_ops, m, w.phi_pad, dm, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_m, w.br_out)
         Jv_m[idx] = -w.br_out[idx]
     end
 
     # Jv_sigma = -bracket_jvp(sigma, phi_pad, dsigma, dphi_pad)
-    bracket_jvp!(w.br_out, br, sigma, w.phi_pad, dsigma, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, br_ops, sigma, w.phi_pad, dsigma, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_sigma, w.br_out)
         Jv_sigma[idx] = -w.br_out[idx]
     end
 
     # Jv_zeta = R_dir' * (-bracket_jvp(zeta, phi, dzeta, dphi) + T_bar(dsigma, V_hat) - bracket_jvp(m, k_hat, dm, dk_hat))
-    _compute_k_hat!(w.k_hat, model, phi, phi, w, false)
-    _compute_k_hat!(w.dk_hat, model, phi, dphi, w, true)
+    _compute_k_hat!(w.k_hat, g, phi, phi, w, false)
+    _compute_k_hat!(w.dk_hat, g, phi, dphi, w, true)
 
-    bracket_jvp!(w.br_acc, br, w.zeta_pad, w.phi_pad, w.dzeta_pad, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_acc, br_ops, w.zeta_pad, w.phi_pad, w.dzeta_pad, w.dphi_pad)
     @inbounds for idx in eachindex(w.br_acc)
         w.br_acc[idx] = -w.br_acc[idx]
     end
-    bracket!(w.br_out, br, dsigma, model.V_hat)
+    _bracket_ops!(w.br_out, br_ops, dsigma, g.V_hat)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
-    bracket_jvp!(w.br_out, br, m, w.k_hat, dm, w.dk_hat)
+    _bracket_jvp_ops!(w.br_out, br_ops, m, w.k_hat, dm, w.dk_hat)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] -= w.br_out[idx]
     end
@@ -1152,47 +1236,58 @@ function jvp!(
     end
 
     # Jv_phi = S_dm * phi + S_m * dphi + M_dir_mu * dzeta
-    _apply_S_m!(Jv_phi, model, dm, phi, w; add = false)
-    _apply_S_m!(Jv_phi, model, m, dphi, w; add = true)
-    _apply_mass!(w.tmp_d, w.tmp_d2, model.M_R_dir_mu, model.M_Z_dir_T, dzeta)
+    _apply_S_m!(Jv_phi, g, dm, phi, w; add = false)
+    _apply_S_m!(Jv_phi, g, m, dphi, w; add = true)
+    _apply_mass!(w.tmp_d, w.tmp_d2, g.M_R_dir_mu, g.M_Z_dir_T, dzeta)
     @inbounds for idx in eachindex(Jv_phi, w.tmp_d)
         Jv_phi[idx] += w.tmp_d[idx]
     end
+    return Jv
+end
+
+@noinline function jvp!(
+        Jv::AbstractVector,
+        model::ToroidalMHDPotential{T},
+        u::AbstractVector,
+        v::AbstractVector
+) where {T}
+    n = state_length(model)
+    _check_toroidal_vec("jvp!", "u", u, n)
+    _check_toroidal_vec("jvp!", "v", v, n)
+    R = promote_type(_toroidal_calc_eltype(T, eltype(u)), _toroidal_calc_eltype(T, eltype(v)))
+    _check_toroidal_out("jvp!", "Jv", Jv, n, R, eltype(u), eltype(v))
+    _arrays_alias(Jv, u) && _throw_toroidal_alias("jvp!", "u")
+    _arrays_alias(Jv, v) && _throw_toroidal_alias("jvp!", "v")
+
+    g = model.geom
+    lay = model.layout
+    w = _get_toroidal_scratch(g, model.work, R)
+    _toroidal_pot_rev_jvp!(Jv, g, lay, w, u, v)
 
     if model.diss_work !== nothing
         _add_toroidal_dissipation_jvp!(
-            Jv_m, Jv_sigma, Jv_zeta, model, model.dissipation, model.diss_work,
-            m, sigma, phi, dm, dsigma, dphi, w, R)
+            field_view(Jv, lay, :m), field_view(Jv, lay, :sigma), field_view(Jv, lay, :zeta),
+            g, model.dissipation, model.diss_work,
+            field_view(u, lay, :m), field_view(u, lay, :sigma), field_view(u, lay, :phi),
+            field_view(v, lay, :m), field_view(v, lay, :sigma), field_view(v, lay, :phi),
+            w, R)
     end
 
     return Jv
 end
 
-function dg_residual!(
+@noinline function _toroidal_pot_rev_dg_residual!(
         F::AbstractVector,
-        model::ToroidalMHDPotential{T},
+        g::_ToroidalGeom{T},
+        lay::FieldLayout{4, 3, 1},
+        w::_ToroidalMHDWorkspace{R},
         u_prev::AbstractVector,
         u_next::AbstractVector,
-        dt::Real
-) where {T}
-    n = state_length(model)
-    _check_toroidal_vec("dg_residual!", "u_prev", u_prev, n)
-    _check_toroidal_vec("dg_residual!", "u_next", u_next, n)
-    _check_dg_dt("dg_residual!", dt)
-    R = promote_type(
-        _toroidal_calc_eltype(T, eltype(u_prev)),
-        _toroidal_calc_eltype(T, eltype(u_next)),
-        _toroidal_calc_eltype(T, typeof(dt)))
-    _check_toroidal_out("dg_residual!", "F", F, n, R, eltype(u_prev), eltype(u_next))
-    _arrays_alias(F, u_prev) && _throw_toroidal_alias("dg_residual!", "u_prev")
-    _arrays_alias(F, u_next) && _throw_toroidal_alias("dg_residual!", "u_next")
-
-    lay = model.layout
-    w = _get_toroidal_scratch(model, R)
-    br = model.bracket
+        dt_R::R,
+        c::R
+) where {T, R}
+    br_ops = g.br_ops
     half = inv(convert(R, 2))
-    dt_R = convert(R, dt)
-    c = half * dt_R
 
     m_prev = field_view(u_prev, lay, :m)
     s_prev = field_view(u_prev, lay, :sigma)
@@ -1217,8 +1312,8 @@ function dg_residual!(
     _pad_dirichlet_mid!(w.zeta_pad, z_prev, z_next)
 
     # F_m = M_free_mu * (m_next - m_prev) + dt * T_bar(m_mid, phi_mid_pad)
-    _apply_mass!(F_m, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
-    bracket!(w.br_out, br, w.m_mid, w.phi_pad)
+    _apply_mass!(F_m, w.tmp_f2, g.M_R_free_mu, g.M_Z_free_T, w.tmp_f)
+    _bracket_ops!(w.br_out, br_ops, w.m_mid, w.phi_pad)
     @inbounds for idx in eachindex(F_m, w.br_out)
         F_m[idx] += dt_R * w.br_out[idx]
     end
@@ -1228,24 +1323,24 @@ function dg_residual!(
         w.sigma_mid[idx] = half * convert(R, s_prev[idx]) + half * convert(R, s_next[idx])
         w.tmp_f[idx] = convert(R, s_next[idx]) - convert(R, s_prev[idx])
     end
-    _apply_mass!(F_s, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
-    bracket!(w.br_out, br, w.sigma_mid, w.phi_pad)
+    _apply_mass!(F_s, w.tmp_f2, g.M_R_free_mu, g.M_Z_free_T, w.tmp_f)
+    _bracket_ops!(w.br_out, br_ops, w.sigma_mid, w.phi_pad)
     @inbounds for idx in eachindex(F_s, w.br_out)
         F_s[idx] += dt_R * w.br_out[idx]
     end
 
     # F_zeta = M_dir_mu * (zeta_next - zeta_prev)
     #          - dt * R_dir' * (-T_bar(zeta_mid_pad, phi_mid_pad) + T_bar(sigma_mid, V_hat) - T_bar(m_mid, k_DG))
-    _compute_k_hat!(w.k_hat, model, p_prev, p_next, w, false)
-    bracket!(w.br_acc, br, w.zeta_pad, w.phi_pad)
+    _compute_k_hat!(w.k_hat, g, p_prev, p_next, w, false)
+    _bracket_ops!(w.br_acc, br_ops, w.zeta_pad, w.phi_pad)
     @inbounds for idx in eachindex(w.br_acc)
         w.br_acc[idx] = -w.br_acc[idx]
     end
-    bracket!(w.br_out, br, w.sigma_mid, model.V_hat)
+    _bracket_ops!(w.br_out, br_ops, w.sigma_mid, g.V_hat)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
-    bracket!(w.br_out, br, w.m_mid, w.k_hat)
+    _bracket_ops!(w.br_out, br_ops, w.m_mid, w.k_hat)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] -= w.br_out[idx]
     end
@@ -1253,7 +1348,7 @@ function dg_residual!(
     @inbounds for idx in eachindex(w.tmp_d, z_prev, z_next)
         w.tmp_d[idx] = convert(R, z_next[idx]) - convert(R, z_prev[idx])
     end
-    _apply_mass!(F_z, w.tmp_d2, model.M_R_dir_mu, model.M_Z_dir_T, w.tmp_d)
+    _apply_mass!(F_z, w.tmp_d2, g.M_R_dir_mu, g.M_Z_dir_T, w.tmp_d)
     nR_d, nZ_d = size(F_z)
     @inbounds for j in 1:nZ_d, i in 1:nR_d
 
@@ -1261,50 +1356,66 @@ function dg_residual!(
     end
 
     # F_phi = -(dt / 2) * (S_{m_next} * phi_next + M_dir_mu * zeta_next)
-    _apply_S_m!(F_p, model, m_next, p_next, w; add = false)
-    _apply_mass!(w.tmp_d, w.tmp_d2, model.M_R_dir_mu, model.M_Z_dir_T, z_next)
+    _apply_S_m!(F_p, g, m_next, p_next, w; add = false)
+    _apply_mass!(w.tmp_d, w.tmp_d2, g.M_R_dir_mu, g.M_Z_dir_T, z_next)
     @inbounds for idx in eachindex(F_p, w.tmp_d)
         F_p[idx] = -c * (F_p[idx] + w.tmp_d[idx])
     end
+    return F
+end
+
+@noinline function dg_residual!(
+        F::AbstractVector,
+        model::ToroidalMHDPotential{T},
+        u_prev::AbstractVector,
+        u_next::AbstractVector,
+        dt::Real
+) where {T}
+    n = state_length(model)
+    _check_toroidal_vec("dg_residual!", "u_prev", u_prev, n)
+    _check_toroidal_vec("dg_residual!", "u_next", u_next, n)
+    _check_dg_dt("dg_residual!", dt)
+    R = promote_type(
+        _toroidal_calc_eltype(T, eltype(u_prev)),
+        _toroidal_calc_eltype(T, eltype(u_next)),
+        _toroidal_calc_eltype(T, typeof(dt)))
+    _check_toroidal_out("dg_residual!", "F", F, n, R, eltype(u_prev), eltype(u_next))
+    _arrays_alias(F, u_prev) && _throw_toroidal_alias("dg_residual!", "u_prev")
+    _arrays_alias(F, u_next) && _throw_toroidal_alias("dg_residual!", "u_next")
+
+    g = model.geom
+    lay = model.layout
+    w = _get_toroidal_scratch(g, model.work, R)
+    dt_R = convert(R, dt)
+    c = inv(convert(R, 2)) * dt_R
+    _toroidal_pot_rev_dg_residual!(F, g, lay, w, u_prev, u_next, dt_R, c)
 
     if model.diss_work !== nothing
         _add_toroidal_dissipation_dg_residual!(
-            F_m, F_s, F_z, model, model.dissipation, model.diss_work,
-            w.m_mid, w.sigma_mid, m_next, s_next, p_prev, p_next, dt_R, c, w, R)
+            field_view(F, lay, :m), field_view(F, lay, :sigma), field_view(F, lay, :zeta),
+            g, model.space.dynamical.m.lift, model.space.dynamical.sigma.lift,
+            model.dissipation, model.diss_work,
+            w.m_mid, w.sigma_mid,
+            field_view(u_next, lay, :m), field_view(u_next, lay, :sigma),
+            field_view(u_prev, lay, :phi), field_view(u_next, lay, :phi),
+            dt_R, c, w, R)
     end
 
     return F
 end
 
-function dg_jvp!(
+@noinline function _toroidal_pot_rev_dg_jvp!(
         Jv::AbstractVector,
-        model::ToroidalMHDPotential{T},
+        g::_ToroidalGeom{T},
+        lay::FieldLayout{4, 3, 1},
+        w::_ToroidalMHDWorkspace{R},
         u_prev::AbstractVector,
         u_next::AbstractVector,
         v::AbstractVector,
-        dt::Real
-) where {T}
-    n = state_length(model)
-    _check_toroidal_vec("dg_jvp!", "u_prev", u_prev, n)
-    _check_toroidal_vec("dg_jvp!", "u_next", u_next, n)
-    _check_toroidal_vec("dg_jvp!", "v", v, n)
-    _check_dg_dt("dg_jvp!", dt)
-    R = promote_type(
-        _toroidal_calc_eltype(T, eltype(u_prev)),
-        _toroidal_calc_eltype(T, eltype(u_next)),
-        _toroidal_calc_eltype(T, eltype(v)),
-        _toroidal_calc_eltype(T, typeof(dt)))
-    _check_toroidal_out(
-        "dg_jvp!", "Jv", Jv, n, R, eltype(u_prev), eltype(u_next), eltype(v))
-    _arrays_alias(Jv, u_prev) && _throw_toroidal_alias("dg_jvp!", "u_prev")
-    _arrays_alias(Jv, u_next) && _throw_toroidal_alias("dg_jvp!", "u_next")
-    _arrays_alias(Jv, v) && _throw_toroidal_alias("dg_jvp!", "v")
-
-    lay = model.layout
-    w = _get_toroidal_scratch(model, R)
-    br = model.bracket
+        c::R
+) where {T, R}
+    br_ops = g.br_ops
     half = inv(convert(R, 2))
-    c = half * convert(R, dt)
 
     m_prev = field_view(u_prev, lay, :m)
     s_prev = field_view(u_prev, lay, :sigma)
@@ -1338,15 +1449,15 @@ function dg_jvp!(
     _pad_dirichlet!(w.dzeta_pad, dz)
 
     # Jv_m = M_free_mu * dm + (dt / 2) * bracket_jvp(m_mid, phi_mid_pad, dm, dphi_pad)
-    _apply_mass!(Jv_m, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, dm)
-    bracket_jvp!(w.br_out, br, w.m_mid, w.phi_pad, dm, w.dphi_pad)
+    _apply_mass!(Jv_m, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, dm)
+    _bracket_jvp_ops!(w.br_out, br_ops, w.m_mid, w.phi_pad, dm, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_m, w.br_out)
         Jv_m[idx] += c * w.br_out[idx]
     end
 
     # Jv_sigma = M_free_mu * dsigma + (dt / 2) * bracket_jvp(sigma_mid, phi_mid_pad, dsigma, dphi_pad)
-    _apply_mass!(Jv_s, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, ds)
-    bracket_jvp!(w.br_out, br, w.sigma_mid, w.phi_pad, ds, w.dphi_pad)
+    _apply_mass!(Jv_s, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, ds)
+    _bracket_jvp_ops!(w.br_out, br_ops, w.sigma_mid, w.phi_pad, ds, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_s, w.br_out)
         Jv_s[idx] += c * w.br_out[idx]
     end
@@ -1355,23 +1466,23 @@ function dg_jvp!(
     #           - (dt / 2) * R_dir' * (-bracket_jvp(zeta_mid, phi_mid, dzeta, dphi)
     #                                  + T_bar(dsigma, V_hat)
     #                                  - bracket_jvp(m_mid, k_DG, dm, 2 * dk_DG))
-    _compute_k_hat!(w.k_hat, model, p_prev, p_next, w, false)
-    _compute_k_hat!(w.dk_hat, model, p_prev, dp, w, true)
+    _compute_k_hat!(w.k_hat, g, p_prev, p_next, w, false)
+    _compute_k_hat!(w.dk_hat, g, p_prev, dp, w, true)
 
-    bracket_jvp!(w.br_acc, br, w.zeta_pad, w.phi_pad, w.dzeta_pad, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_acc, br_ops, w.zeta_pad, w.phi_pad, w.dzeta_pad, w.dphi_pad)
     @inbounds for idx in eachindex(w.br_acc)
         w.br_acc[idx] = -w.br_acc[idx]
     end
-    bracket!(w.br_out, br, ds, model.V_hat)
+    _bracket_ops!(w.br_out, br_ops, ds, g.V_hat)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
-    bracket_jvp!(w.br_out, br, w.m_mid, w.k_hat, dm, w.dk_hat)
+    _bracket_jvp_ops!(w.br_out, br_ops, w.m_mid, w.k_hat, dm, w.dk_hat)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] -= w.br_out[idx]
     end
 
-    _apply_mass!(Jv_z, w.tmp_d, model.M_R_dir_mu, model.M_Z_dir_T, dz)
+    _apply_mass!(Jv_z, w.tmp_d, g.M_R_dir_mu, g.M_Z_dir_T, dz)
     nR_d, nZ_d = size(Jv_z)
     @inbounds for j in 1:nZ_d, i in 1:nR_d
 
@@ -1379,17 +1490,53 @@ function dg_jvp!(
     end
 
     # Jv_phi = -(dt / 2) * (S_dm * phi_next + S_{m_next} * dphi + M_dir_mu * dzeta)
-    _apply_S_m!(Jv_p, model, dm, p_next, w; add = false)
-    _apply_S_m!(Jv_p, model, m_next, dp, w; add = true)
-    _apply_mass!(w.tmp_d, w.tmp_d2, model.M_R_dir_mu, model.M_Z_dir_T, dz)
+    _apply_S_m!(Jv_p, g, dm, p_next, w; add = false)
+    _apply_S_m!(Jv_p, g, m_next, dp, w; add = true)
+    _apply_mass!(w.tmp_d, w.tmp_d2, g.M_R_dir_mu, g.M_Z_dir_T, dz)
     @inbounds for idx in eachindex(Jv_p, w.tmp_d)
         Jv_p[idx] = -c * (Jv_p[idx] + w.tmp_d[idx])
     end
+    return Jv
+end
+
+@noinline function dg_jvp!(
+        Jv::AbstractVector,
+        model::ToroidalMHDPotential{T},
+        u_prev::AbstractVector,
+        u_next::AbstractVector,
+        v::AbstractVector,
+        dt::Real
+) where {T}
+    n = state_length(model)
+    _check_toroidal_vec("dg_jvp!", "u_prev", u_prev, n)
+    _check_toroidal_vec("dg_jvp!", "u_next", u_next, n)
+    _check_toroidal_vec("dg_jvp!", "v", v, n)
+    _check_dg_dt("dg_jvp!", dt)
+    R = promote_type(
+        _toroidal_calc_eltype(T, eltype(u_prev)),
+        _toroidal_calc_eltype(T, eltype(u_next)),
+        _toroidal_calc_eltype(T, eltype(v)),
+        _toroidal_calc_eltype(T, typeof(dt)))
+    _check_toroidal_out(
+        "dg_jvp!", "Jv", Jv, n, R, eltype(u_prev), eltype(u_next), eltype(v))
+    _arrays_alias(Jv, u_prev) && _throw_toroidal_alias("dg_jvp!", "u_prev")
+    _arrays_alias(Jv, u_next) && _throw_toroidal_alias("dg_jvp!", "u_next")
+    _arrays_alias(Jv, v) && _throw_toroidal_alias("dg_jvp!", "v")
+
+    g = model.geom
+    lay = model.layout
+    w = _get_toroidal_scratch(g, model.work, R)
+    c = inv(convert(R, 2)) * convert(R, dt)
+    _toroidal_pot_rev_dg_jvp!(Jv, g, lay, w, u_prev, u_next, v, c)
 
     if model.diss_work !== nothing
         _add_toroidal_dissipation_dg_jvp!(
-            Jv_m, Jv_s, Jv_z, model, model.dissipation, model.diss_work,
-            w.m_mid, w.sigma_mid, p_prev, p_next, dm, ds, dp, c, w, R)
+            field_view(Jv, lay, :m), field_view(Jv, lay, :sigma), field_view(Jv, lay, :zeta),
+            g, model.dissipation, model.diss_work,
+            w.m_mid, w.sigma_mid,
+            field_view(u_prev, lay, :phi), field_view(u_next, lay, :phi),
+            field_view(v, lay, :m), field_view(v, lay, :sigma), field_view(v, lay, :phi),
+            c, w, R)
     end
 
     return Jv
@@ -1399,18 +1546,13 @@ end
 # ToroidalMHDClebsch core: mass_apply!, residual!, jvp!, dg_residual!, dg_jvp!, momentum_map
 # ---------------------------------------------------------------------------
 
-function mass_apply!(
-        out::AbstractVector, model::ToroidalMHDClebsch{T}, u::AbstractVector
-) where {T}
-    n = state_length(model)
-    _check_toroidal_vec("mass_apply!", "u", u, n)
-    R = _toroidal_calc_eltype(T, eltype(u))
-    _check_toroidal_out("mass_apply!", "out", out, n, R, eltype(u))
-    _arrays_alias(out, u) && _throw_toroidal_alias("mass_apply!", "u")
-
-    lay = model.layout
-    w = _get_toroidal_scratch(model, R)
-
+@noinline function _toroidal_clebsch_mass_apply!(
+        out::AbstractVector,
+        g::_ToroidalGeom{T},
+        lay::FieldLayout{5, 4, 1},
+        w::_ToroidalMHDWorkspace{R},
+        u::AbstractVector
+) where {T, R}
     m_in = field_view(u, lay, :m)
     s_in = field_view(u, lay, :sigma)
     a_in = field_view(u, lay, :alpha)
@@ -1422,27 +1564,36 @@ function mass_apply!(
     b_out = field_view(out, lay, :beta)
     p_out = field_view(out, lay, :phi)
 
-    _apply_mass!(m_out, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, m_in)
-    _apply_mass!(s_out, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, s_in)
-    _apply_mass!(a_out, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, a_in)
-    _apply_mass!(b_out, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, b_in)
+    _apply_mass!(m_out, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, m_in)
+    _apply_mass!(s_out, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, s_in)
+    _apply_mass!(a_out, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, a_in)
+    _apply_mass!(b_out, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, b_in)
     fill!(p_out, zero(eltype(out)))
     return out
 end
 
-function residual!(
-        r::AbstractVector, model::ToroidalMHDClebsch{T}, u::AbstractVector
+@noinline function mass_apply!(
+        out::AbstractVector, model::ToroidalMHDClebsch{T}, u::AbstractVector
 ) where {T}
     n = state_length(model)
-    _check_toroidal_vec("residual!", "u", u, n)
+    _check_toroidal_vec("mass_apply!", "u", u, n)
     R = _toroidal_calc_eltype(T, eltype(u))
-    _check_toroidal_out("residual!", "r", r, n, R, eltype(u))
-    _arrays_alias(r, u) && _throw_toroidal_alias("residual!", "u")
+    _check_toroidal_out("mass_apply!", "out", out, n, R, eltype(u))
+    _arrays_alias(out, u) && _throw_toroidal_alias("mass_apply!", "u")
 
-    lay = model.layout
-    w = _get_toroidal_scratch(model, R)
-    br = model.bracket
-    u_R = _promote_toroidal_vec(u, R)
+    g = model.geom
+    w = _get_toroidal_scratch(g, model.work, R)
+    return _toroidal_clebsch_mass_apply!(out, g, model.layout, w, u)
+end
+
+@noinline function _toroidal_clebsch_residual!(
+        r::AbstractVector,
+        g::_ToroidalGeom{T},
+        lay::FieldLayout{5, 4, 1},
+        w::_ToroidalMHDWorkspace{R},
+        u_R::AbstractVector
+) where {T, R}
+    br_ops = g.br_ops
 
     m = field_view(u_R, lay, :m)
     sigma = field_view(u_R, lay, :sigma)
@@ -1459,35 +1610,35 @@ function residual!(
     _pad_dirichlet!(w.phi_pad, phi)
 
     # r_m = -T_bar(m, phi_pad)
-    bracket!(w.br_out, br, m, w.phi_pad)
+    _bracket_ops!(w.br_out, br_ops, m, w.phi_pad)
     @inbounds for idx in eachindex(r_m, w.br_out)
         r_m[idx] = -w.br_out[idx]
     end
 
     # r_sigma = -T_bar(sigma, phi_pad)
-    bracket!(w.br_out, br, sigma, w.phi_pad)
+    _bracket_ops!(w.br_out, br_ops, sigma, w.phi_pad)
     @inbounds for idx in eachindex(r_s, w.br_out)
         r_s[idx] = -w.br_out[idx]
     end
 
     # r_alpha = -T_bar(alpha, phi_pad) + load_mu(1/2 * R^2 * |grad phi|^2)
-    _compute_k_load!(w.load_k, model, phi, phi, w, false)
-    bracket!(w.br_out, br, alpha, w.phi_pad)
+    _compute_k_load!(w.load_k, g, phi, phi, w, false)
+    _bracket_ops!(w.br_out, br_ops, alpha, w.phi_pad)
     @inbounds for idx in eachindex(r_a, w.br_out, w.load_k)
         r_a[idx] = -w.br_out[idx] + w.load_k[idx]
     end
 
     # r_beta = -T_bar(beta, phi_pad) - V_load_mu
-    bracket!(w.br_out, br, beta, w.phi_pad)
-    V_load = model.V_load_mu
+    _bracket_ops!(w.br_out, br_ops, beta, w.phi_pad)
+    V_load = g.V_load_mu
     @inbounds for idx in eachindex(r_b, w.br_out, V_load)
         r_b[idx] = -w.br_out[idx] - V_load[idx]
     end
 
     # r_phi = S_m * phi - R_dir' * (T_bar(m, alpha) + T_bar(sigma, beta))
-    _apply_S_m!(r_p, model, m, phi, w; add = false)
-    bracket!(w.br_acc, br, m, alpha)
-    bracket!(w.br_out, br, sigma, beta)
+    _apply_S_m!(r_p, g, m, phi, w; add = false)
+    _bracket_ops!(w.br_acc, br_ops, m, alpha)
+    _bracket_ops!(w.br_out, br_ops, sigma, beta)
     nR_d, nZ_d = size(r_p)
     @inbounds for j in 1:nZ_d, i in 1:nR_d
 
@@ -1497,25 +1648,30 @@ function residual!(
     return r
 end
 
-function jvp!(
-        Jv::AbstractVector,
-        model::ToroidalMHDClebsch{T},
-        u::AbstractVector,
-        v::AbstractVector
+@noinline function residual!(
+        r::AbstractVector, model::ToroidalMHDClebsch{T}, u::AbstractVector
 ) where {T}
     n = state_length(model)
-    _check_toroidal_vec("jvp!", "u", u, n)
-    _check_toroidal_vec("jvp!", "v", v, n)
-    R = promote_type(_toroidal_calc_eltype(T, eltype(u)), _toroidal_calc_eltype(T, eltype(v)))
-    _check_toroidal_out("jvp!", "Jv", Jv, n, R, eltype(u), eltype(v))
-    _arrays_alias(Jv, u) && _throw_toroidal_alias("jvp!", "u")
-    _arrays_alias(Jv, v) && _throw_toroidal_alias("jvp!", "v")
+    _check_toroidal_vec("residual!", "u", u, n)
+    R = _toroidal_calc_eltype(T, eltype(u))
+    _check_toroidal_out("residual!", "r", r, n, R, eltype(u))
+    _arrays_alias(r, u) && _throw_toroidal_alias("residual!", "u")
 
-    lay = model.layout
-    w = _get_toroidal_scratch(model, R)
-    br = model.bracket
+    g = model.geom
+    w = _get_toroidal_scratch(g, model.work, R)
     u_R = _promote_toroidal_vec(u, R)
-    v_R = _promote_toroidal_vec(v, R)
+    return _toroidal_clebsch_residual!(r, g, model.layout, w, u_R)
+end
+
+@noinline function _toroidal_clebsch_jvp!(
+        Jv::AbstractVector,
+        g::_ToroidalGeom{T},
+        lay::FieldLayout{5, 4, 1},
+        w::_ToroidalMHDWorkspace{R},
+        u_R::AbstractVector,
+        v_R::AbstractVector
+) where {T, R}
+    br_ops = g.br_ops
 
     m = field_view(u_R, lay, :m)
     sigma = field_view(u_R, lay, :sigma)
@@ -1539,35 +1695,35 @@ function jvp!(
     _pad_dirichlet!(w.dphi_pad, dp)
 
     # Jv_m = -bracket_jvp(m, phi_pad, dm, dphi_pad)
-    bracket_jvp!(w.br_out, br, m, w.phi_pad, dm, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, br_ops, m, w.phi_pad, dm, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_m, w.br_out)
         Jv_m[idx] = -w.br_out[idx]
     end
 
     # Jv_sigma = -bracket_jvp(sigma, phi_pad, dsigma, dphi_pad)
-    bracket_jvp!(w.br_out, br, sigma, w.phi_pad, ds, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, br_ops, sigma, w.phi_pad, ds, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_s, w.br_out)
         Jv_s[idx] = -w.br_out[idx]
     end
 
     # Jv_alpha = -bracket_jvp(alpha, phi_pad, dalpha, dphi_pad) + load_mu(R^2 * (grad phi . grad dphi))
-    _compute_k_load!(w.load_k, model, phi, dp, w, true)
-    bracket_jvp!(w.br_out, br, alpha, w.phi_pad, da, w.dphi_pad)
+    _compute_k_load!(w.load_k, g, phi, dp, w, true)
+    _bracket_jvp_ops!(w.br_out, br_ops, alpha, w.phi_pad, da, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_a, w.br_out, w.load_k)
         Jv_a[idx] = -w.br_out[idx] + w.load_k[idx]
     end
 
     # Jv_beta = -bracket_jvp(beta, phi_pad, dbeta, dphi_pad)
-    bracket_jvp!(w.br_out, br, beta, w.phi_pad, db, w.dphi_pad)
+    _bracket_jvp_ops!(w.br_out, br_ops, beta, w.phi_pad, db, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_b, w.br_out)
         Jv_b[idx] = -w.br_out[idx]
     end
 
     # Jv_phi = S_dm * phi + S_m * dphi - R_dir' * (bracket_jvp(m, alpha, dm, da) + bracket_jvp(sigma, beta, ds, db))
-    _apply_S_m!(Jv_p, model, dm, phi, w; add = false)
-    _apply_S_m!(Jv_p, model, m, dp, w; add = true)
-    bracket_jvp!(w.br_acc, br, m, alpha, dm, da)
-    bracket_jvp!(w.br_out, br, sigma, beta, ds, db)
+    _apply_S_m!(Jv_p, g, dm, phi, w; add = false)
+    _apply_S_m!(Jv_p, g, m, dp, w; add = true)
+    _bracket_jvp_ops!(w.br_acc, br_ops, m, alpha, dm, da)
+    _bracket_jvp_ops!(w.br_out, br_ops, sigma, beta, ds, db)
     nR_d, nZ_d = size(Jv_p)
     @inbounds for j in 1:nZ_d, i in 1:nR_d
 
@@ -1577,33 +1733,39 @@ function jvp!(
     return Jv
 end
 
-function dg_residual!(
-        F::AbstractVector,
+@noinline function jvp!(
+        Jv::AbstractVector,
         model::ToroidalMHDClebsch{T},
-        u_prev::AbstractVector,
-        u_next::AbstractVector,
-        dt::Real
+        u::AbstractVector,
+        v::AbstractVector
 ) where {T}
     n = state_length(model)
-    _check_toroidal_vec("dg_residual!", "u_prev", u_prev, n)
-    _check_toroidal_vec("dg_residual!", "u_next", u_next, n)
-    _check_dg_dt("dg_residual!", dt)
-    R = promote_type(
-        _toroidal_calc_eltype(T, eltype(u_prev)),
-        _toroidal_calc_eltype(T, eltype(u_next)),
-        _toroidal_calc_eltype(T, typeof(dt)))
-    _check_toroidal_out("dg_residual!", "F", F, n, R, eltype(u_prev), eltype(u_next))
-    _arrays_alias(F, u_prev) && _throw_toroidal_alias("dg_residual!", "u_prev")
-    _arrays_alias(F, u_next) && _throw_toroidal_alias("dg_residual!", "u_next")
+    _check_toroidal_vec("jvp!", "u", u, n)
+    _check_toroidal_vec("jvp!", "v", v, n)
+    R = promote_type(_toroidal_calc_eltype(T, eltype(u)), _toroidal_calc_eltype(T, eltype(v)))
+    _check_toroidal_out("jvp!", "Jv", Jv, n, R, eltype(u), eltype(v))
+    _arrays_alias(Jv, u) && _throw_toroidal_alias("jvp!", "u")
+    _arrays_alias(Jv, v) && _throw_toroidal_alias("jvp!", "v")
 
-    lay = model.layout
-    w = _get_toroidal_scratch(model, R)
-    br = model.bracket
+    g = model.geom
+    w = _get_toroidal_scratch(g, model.work, R)
+    u_R = _promote_toroidal_vec(u, R)
+    v_R = _promote_toroidal_vec(v, R)
+    return _toroidal_clebsch_jvp!(Jv, g, model.layout, w, u_R, v_R)
+end
+
+@noinline function _toroidal_clebsch_dg_residual!(
+        F::AbstractVector,
+        g::_ToroidalGeom{T},
+        lay::FieldLayout{5, 4, 1},
+        w::_ToroidalMHDWorkspace{R},
+        up_R::AbstractVector,
+        un_R::AbstractVector,
+        dt_R::R,
+        c::R
+) where {T, R}
+    br_ops = g.br_ops
     half = inv(convert(R, 2))
-    dt_R = convert(R, dt)
-    c = half * dt_R
-    up_R = _promote_toroidal_vec(u_prev, R)
-    un_R = _promote_toroidal_vec(u_next, R)
 
     m_prev = field_view(up_R, lay, :m)
     s_prev = field_view(up_R, lay, :sigma)
@@ -1630,8 +1792,8 @@ function dg_residual!(
         w.m_mid[idx] = half * convert(R, m_prev[idx]) + half * convert(R, m_next[idx])
         w.tmp_f[idx] = convert(R, m_next[idx]) - convert(R, m_prev[idx])
     end
-    _apply_mass!(F_m, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
-    bracket!(w.br_out, br, w.m_mid, w.phi_pad)
+    _apply_mass!(F_m, w.tmp_f2, g.M_R_free_mu, g.M_Z_free_T, w.tmp_f)
+    _bracket_ops!(w.br_out, br_ops, w.m_mid, w.phi_pad)
     @inbounds for idx in eachindex(F_m, w.br_out)
         F_m[idx] += dt_R * w.br_out[idx]
     end
@@ -1641,8 +1803,8 @@ function dg_residual!(
         w.sigma_mid[idx] = half * convert(R, s_prev[idx]) + half * convert(R, s_next[idx])
         w.tmp_f[idx] = convert(R, s_next[idx]) - convert(R, s_prev[idx])
     end
-    _apply_mass!(F_s, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
-    bracket!(w.br_out, br, w.sigma_mid, w.phi_pad)
+    _apply_mass!(F_s, w.tmp_f2, g.M_R_free_mu, g.M_Z_free_T, w.tmp_f)
+    _bracket_ops!(w.br_out, br_ops, w.sigma_mid, w.phi_pad)
     @inbounds for idx in eachindex(F_s, w.br_out)
         F_s[idx] += dt_R * w.br_out[idx]
     end
@@ -1652,9 +1814,9 @@ function dg_residual!(
         w.m_mid[idx] = half * convert(R, a_prev[idx]) + half * convert(R, a_next[idx])
         w.tmp_f[idx] = convert(R, a_next[idx]) - convert(R, a_prev[idx])
     end
-    _apply_mass!(F_a, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
-    _compute_k_load!(w.load_k, model, p_prev, p_next, w, false)
-    bracket!(w.br_out, br, w.m_mid, w.phi_pad)
+    _apply_mass!(F_a, w.tmp_f2, g.M_R_free_mu, g.M_Z_free_T, w.tmp_f)
+    _compute_k_load!(w.load_k, g, p_prev, p_next, w, false)
+    _bracket_ops!(w.br_out, br_ops, w.m_mid, w.phi_pad)
     @inbounds for idx in eachindex(F_a, w.br_out, w.load_k)
         F_a[idx] += dt_R * (w.br_out[idx] - w.load_k[idx])
     end
@@ -1664,17 +1826,17 @@ function dg_residual!(
         w.sigma_mid[idx] = half * convert(R, b_prev[idx]) + half * convert(R, b_next[idx])
         w.tmp_f[idx] = convert(R, b_next[idx]) - convert(R, b_prev[idx])
     end
-    _apply_mass!(F_b, w.tmp_f2, model.M_R_free_mu, model.M_Z_free_T, w.tmp_f)
-    bracket!(w.br_out, br, w.sigma_mid, w.phi_pad)
-    V_load = model.V_load_mu
+    _apply_mass!(F_b, w.tmp_f2, g.M_R_free_mu, g.M_Z_free_T, w.tmp_f)
+    _bracket_ops!(w.br_out, br_ops, w.sigma_mid, w.phi_pad)
+    V_load = g.V_load_mu
     @inbounds for idx in eachindex(F_b, w.br_out, V_load)
         F_b[idx] += dt_R * (w.br_out[idx] + V_load[idx])
     end
 
     # F_phi = -(dt / 2) * (S_{m_next} * phi_next - R_dir' * (T_bar(m_next, alpha_next) + T_bar(sigma_next, beta_next)))
-    _apply_S_m!(F_p, model, m_next, p_next, w; add = false)
-    bracket!(w.br_acc, br, m_next, a_next)
-    bracket!(w.br_out, br, s_next, b_next)
+    _apply_S_m!(F_p, g, m_next, p_next, w; add = false)
+    _bracket_ops!(w.br_acc, br_ops, m_next, a_next)
+    _bracket_ops!(w.br_out, br_ops, s_next, b_next)
     nR_d, nZ_d = size(F_p)
     @inbounds for j in 1:nZ_d, i in 1:nR_d
 
@@ -1684,39 +1846,47 @@ function dg_residual!(
     return F
 end
 
-function dg_jvp!(
-        Jv::AbstractVector,
+@noinline function dg_residual!(
+        F::AbstractVector,
         model::ToroidalMHDClebsch{T},
         u_prev::AbstractVector,
         u_next::AbstractVector,
-        v::AbstractVector,
         dt::Real
 ) where {T}
     n = state_length(model)
-    _check_toroidal_vec("dg_jvp!", "u_prev", u_prev, n)
-    _check_toroidal_vec("dg_jvp!", "u_next", u_next, n)
-    _check_toroidal_vec("dg_jvp!", "v", v, n)
-    _check_dg_dt("dg_jvp!", dt)
+    _check_toroidal_vec("dg_residual!", "u_prev", u_prev, n)
+    _check_toroidal_vec("dg_residual!", "u_next", u_next, n)
+    _check_dg_dt("dg_residual!", dt)
     R = promote_type(
         _toroidal_calc_eltype(T, eltype(u_prev)),
         _toroidal_calc_eltype(T, eltype(u_next)),
-        _toroidal_calc_eltype(T, eltype(v)),
         _toroidal_calc_eltype(T, typeof(dt)))
-    _check_toroidal_out(
-        "dg_jvp!", "Jv", Jv, n, R, eltype(u_prev), eltype(u_next), eltype(v))
-    _arrays_alias(Jv, u_prev) && _throw_toroidal_alias("dg_jvp!", "u_prev")
-    _arrays_alias(Jv, u_next) && _throw_toroidal_alias("dg_jvp!", "u_next")
-    _arrays_alias(Jv, v) && _throw_toroidal_alias("dg_jvp!", "v")
+    _check_toroidal_out("dg_residual!", "F", F, n, R, eltype(u_prev), eltype(u_next))
+    _arrays_alias(F, u_prev) && _throw_toroidal_alias("dg_residual!", "u_prev")
+    _arrays_alias(F, u_next) && _throw_toroidal_alias("dg_residual!", "u_next")
 
-    lay = model.layout
-    w = _get_toroidal_scratch(model, R)
-    br = model.bracket
-    half = inv(convert(R, 2))
+    g = model.geom
+    w = _get_toroidal_scratch(g, model.work, R)
     dt_R = convert(R, dt)
-    c = half * dt_R
+    c = inv(convert(R, 2)) * dt_R
     up_R = _promote_toroidal_vec(u_prev, R)
     un_R = _promote_toroidal_vec(u_next, R)
-    v_R = _promote_toroidal_vec(v, R)
+    return _toroidal_clebsch_dg_residual!(F, g, model.layout, w, up_R, un_R, dt_R, c)
+end
+
+@noinline function _toroidal_clebsch_dg_jvp!(
+        Jv::AbstractVector,
+        g::_ToroidalGeom{T},
+        lay::FieldLayout{5, 4, 1},
+        w::_ToroidalMHDWorkspace{R},
+        up_R::AbstractVector,
+        un_R::AbstractVector,
+        v_R::AbstractVector,
+        dt_R::R,
+        c::R
+) where {T, R}
+    br_ops = g.br_ops
+    half = inv(convert(R, 2))
 
     m_prev = field_view(up_R, lay, :m)
     s_prev = field_view(up_R, lay, :sigma)
@@ -1749,8 +1919,8 @@ function dg_jvp!(
     @inbounds for idx in eachindex(w.m_mid, m_prev, m_next)
         w.m_mid[idx] = half * convert(R, m_prev[idx]) + half * convert(R, m_next[idx])
     end
-    _apply_mass!(Jv_m, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, dm)
-    bracket_jvp!(w.br_out, br, w.m_mid, w.phi_pad, dm, w.dphi_pad)
+    _apply_mass!(Jv_m, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, dm)
+    _bracket_jvp_ops!(w.br_out, br_ops, w.m_mid, w.phi_pad, dm, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_m, w.br_out)
         Jv_m[idx] += c * w.br_out[idx]
     end
@@ -1759,8 +1929,8 @@ function dg_jvp!(
     @inbounds for idx in eachindex(w.sigma_mid, s_prev, s_next)
         w.sigma_mid[idx] = half * convert(R, s_prev[idx]) + half * convert(R, s_next[idx])
     end
-    _apply_mass!(Jv_s, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, ds)
-    bracket_jvp!(w.br_out, br, w.sigma_mid, w.phi_pad, ds, w.dphi_pad)
+    _apply_mass!(Jv_s, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, ds)
+    _bracket_jvp_ops!(w.br_out, br_ops, w.sigma_mid, w.phi_pad, ds, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_s, w.br_out)
         Jv_s[idx] += c * w.br_out[idx]
     end
@@ -1770,9 +1940,9 @@ function dg_jvp!(
     @inbounds for idx in eachindex(w.m_mid, a_prev, a_next)
         w.m_mid[idx] = half * convert(R, a_prev[idx]) + half * convert(R, a_next[idx])
     end
-    _apply_mass!(Jv_a, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, da)
-    _compute_k_load!(w.load_k, model, p_prev, dp, w, false)
-    bracket_jvp!(w.br_out, br, w.m_mid, w.phi_pad, da, w.dphi_pad)
+    _apply_mass!(Jv_a, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, da)
+    _compute_k_load!(w.load_k, g, p_prev, dp, w, false)
+    _bracket_jvp_ops!(w.br_out, br_ops, w.m_mid, w.phi_pad, da, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_a, w.br_out, w.load_k)
         Jv_a[idx] += c * w.br_out[idx] - dt_R * w.load_k[idx]
     end
@@ -1781,8 +1951,8 @@ function dg_jvp!(
     @inbounds for idx in eachindex(w.sigma_mid, b_prev, b_next)
         w.sigma_mid[idx] = half * convert(R, b_prev[idx]) + half * convert(R, b_next[idx])
     end
-    _apply_mass!(Jv_b, w.tmp_f, model.M_R_free_mu, model.M_Z_free_T, db)
-    bracket_jvp!(w.br_out, br, w.sigma_mid, w.phi_pad, db, w.dphi_pad)
+    _apply_mass!(Jv_b, w.tmp_f, g.M_R_free_mu, g.M_Z_free_T, db)
+    _bracket_jvp_ops!(w.br_out, br_ops, w.sigma_mid, w.phi_pad, db, w.dphi_pad)
     @inbounds for idx in eachindex(Jv_b, w.br_out)
         Jv_b[idx] += c * w.br_out[idx]
     end
@@ -1790,10 +1960,10 @@ function dg_jvp!(
     # Jv_phi = -(dt / 2) * (S_dm * phi_next + S_{m_next} * dphi
     #                       - R_dir' * (bracket_jvp(m_next, alpha_next, dm, da)
     #                                   + bracket_jvp(sigma_next, beta_next, ds, db)))
-    _apply_S_m!(Jv_p, model, dm, p_next, w; add = false)
-    _apply_S_m!(Jv_p, model, m_next, dp, w; add = true)
-    bracket_jvp!(w.br_acc, br, m_next, a_next, dm, da)
-    bracket_jvp!(w.br_out, br, s_next, b_next, ds, db)
+    _apply_S_m!(Jv_p, g, dm, p_next, w; add = false)
+    _apply_S_m!(Jv_p, g, m_next, dp, w; add = true)
+    _bracket_jvp_ops!(w.br_acc, br_ops, m_next, a_next, dm, da)
+    _bracket_jvp_ops!(w.br_out, br_ops, s_next, b_next, ds, db)
     nR_d, nZ_d = size(Jv_p)
     @inbounds for j in 1:nZ_d, i in 1:nR_d
 
@@ -1801,6 +1971,40 @@ function dg_jvp!(
     end
 
     return Jv
+end
+
+@noinline function dg_jvp!(
+        Jv::AbstractVector,
+        model::ToroidalMHDClebsch{T},
+        u_prev::AbstractVector,
+        u_next::AbstractVector,
+        v::AbstractVector,
+        dt::Real
+) where {T}
+    n = state_length(model)
+    _check_toroidal_vec("dg_jvp!", "u_prev", u_prev, n)
+    _check_toroidal_vec("dg_jvp!", "u_next", u_next, n)
+    _check_toroidal_vec("dg_jvp!", "v", v, n)
+    _check_dg_dt("dg_jvp!", dt)
+    R = promote_type(
+        _toroidal_calc_eltype(T, eltype(u_prev)),
+        _toroidal_calc_eltype(T, eltype(u_next)),
+        _toroidal_calc_eltype(T, eltype(v)),
+        _toroidal_calc_eltype(T, typeof(dt)))
+    _check_toroidal_out(
+        "dg_jvp!", "Jv", Jv, n, R, eltype(u_prev), eltype(u_next), eltype(v))
+    _arrays_alias(Jv, u_prev) && _throw_toroidal_alias("dg_jvp!", "u_prev")
+    _arrays_alias(Jv, u_next) && _throw_toroidal_alias("dg_jvp!", "u_next")
+    _arrays_alias(Jv, v) && _throw_toroidal_alias("dg_jvp!", "v")
+
+    g = model.geom
+    w = _get_toroidal_scratch(g, model.work, R)
+    dt_R = convert(R, dt)
+    c = inv(convert(R, 2)) * dt_R
+    up_R = _promote_toroidal_vec(u_prev, R)
+    un_R = _promote_toroidal_vec(u_next, R)
+    v_R = _promote_toroidal_vec(v, R)
+    return _toroidal_clebsch_dg_jvp!(Jv, g, model.layout, w, up_R, un_R, v_R, dt_R, c)
 end
 
 @doc raw"""
@@ -1829,22 +2033,23 @@ function momentum_map(model::ToroidalMHDClebsch{T}, u::AbstractVector) where {T}
 
     lay = model.layout
     w = model.work
-    br = model.bracket
+    g = model.geom
+    br_ops = g.br_ops
 
     m = field_view(u, lay, :m)
     sigma = field_view(u, lay, :sigma)
     alpha = field_view(u, lay, :alpha)
     beta = field_view(u, lay, :beta)
 
-    bracket!(w.br_acc, br, m, alpha)
-    bracket!(w.br_out, br, sigma, beta)
+    _bracket_ops!(w.br_acc, br_ops, m, alpha)
+    _bracket_ops!(w.br_out, br_ops, sigma, beta)
     nR_d, nZ_d = size(w.tmp_d)
     @inbounds for j in 1:nZ_d, i in 1:nR_d
 
         w.tmp_d[i, j] = w.br_acc[i + 1, j + 1] + w.br_out[i + 1, j + 1]
     end
     varpi = Matrix{T}(undef, nR_d, nZ_d)
-    SimpleSplines.mass_solve!(varpi, model.M_dir_mu, w.tmp_d, w.work_dir)
+    SimpleSplines.mass_solve!(varpi, g.M_dir_mu, w.tmp_d, w.work_dir)
     return varpi
 end
 
@@ -1852,7 +2057,9 @@ end
 # project_constraints! (delegates to allocation-free PCG helper in toroidal_preconditioner.jl)
 # ---------------------------------------------------------------------------
 
-function project_constraints!(u::AbstractVector, model::_AbstractToroidalMHDModel{T}) where {T}
+@noinline function project_constraints!(
+        u::AbstractVector, model::_AbstractToroidalMHDModel{T}
+) where {T}
     n = state_length(model)
     Base.has_offset_axes(u) && _throw_toroidal_offset("project_constraints!", "u")
     length(u) == n || _throw_toroidal_length("project_constraints!", "u", length(u), n)
@@ -1881,7 +2088,7 @@ function invariants(model::_AbstractToroidalMHDModel{T}, u::AbstractVector) wher
     phi = field_view(u, lay, :phi)
 
     # Kinetic energy: 1/2 * dot(phi, S_m * phi) on shared quadrature
-    _apply_S_m!(w.tmp_d, model, m, phi, w; add = false)
+    _apply_S_m!(w.tmp_d, model.geom, m, phi, w; add = false)
     kinetic_energy = convert(T, inv(convert(T, 2)) * LinearAlgebra.dot(phi, w.tmp_d))
 
     # Internal energy: dot(sigma, V_load_mu)
@@ -2017,8 +2224,8 @@ function _verify_toroidal_elliptic_ops(
     _det_fill!(b, UInt64(0x736e6f5f656c3032))
     Sa = Matrix{T}(undef, sz_d...)
     Sb = Matrix{T}(undef, sz_d...)
-    _apply_S_m!(Sa, model, m, a, w; add = false)
-    _apply_S_m!(Sb, model, m, b, w; add = false)
+    _apply_S_m!(Sa, model.geom, m, a, w; add = false)
+    _apply_S_m!(Sb, model.geom, m, b, w; add = false)
     ab = convert(T, LinearAlgebra.dot(a, Sb))
     ba = convert(T, LinearAlgebra.dot(b, Sa))
     sym_abs = abs(ab - ba)
@@ -2060,7 +2267,7 @@ function _verify_elliptic(
     # 3. Elliptic constraint residual ||S_m * phi + M_dir_mu * zeta||
     Sphi = Matrix{T}(undef, sz_d...)
     Mzeta = Matrix{T}(undef, sz_d...)
-    _apply_S_m!(Sphi, model, m, phi, w; add = false)
+    _apply_S_m!(Sphi, model.geom, m, phi, w; add = false)
     _apply_mass!(Mzeta, w.tmp_d, model.M_R_dir_mu, model.M_Z_dir_T, zeta)
     constr_abs = convert(T, LinearAlgebra.norm(Sphi .+ Mzeta))
     constr_scale = max(
@@ -2080,7 +2287,6 @@ function _verify_elliptic(
     lay = model.layout
     sz_d = size(model.space.algebraic.phi)
     w = model.work
-    br = model.bracket
 
     m = field_view(u, lay, :m)
     sigma = field_view(u, lay, :sigma)
@@ -2092,9 +2298,9 @@ function _verify_elliptic(
 
     # 3. Elliptic constraint residual ||S_m * phi - R_dir' * (T_bar(m, alpha) + T_bar(sigma, beta))||
     Sphi = Matrix{T}(undef, sz_d...)
-    _apply_S_m!(Sphi, model, m, phi, w; add = false)
-    bracket!(w.br_acc, br, m, alpha)
-    bracket!(w.br_out, br, sigma, beta)
+    _apply_S_m!(Sphi, model.geom, m, phi, w; add = false)
+    _bracket_ops!(w.br_acc, model.geom.br_ops, m, alpha)
+    _bracket_ops!(w.br_out, model.geom.br_ops, sigma, beta)
     rhs_dir = Matrix{T}(undef, sz_d...)
     nR_d, nZ_d = sz_d
     @inbounds for j in 1:nZ_d, i in 1:nR_d
@@ -2442,7 +2648,7 @@ function _verify_invariants(
 
                 # Pure viscosity exact energy balance: dH/dt == -phi' * B_eta * phi <= 0
                 S_mdot_phi = Matrix{T}(undef, sz_d...)
-                _apply_S_m!(S_mdot_phi, model, m_dot, phi, w; add = false)
+                _apply_S_m!(S_mdot_phi, model.geom, m_dot, phi, w; add = false)
                 term_z = convert(T, -LinearAlgebra.dot(phi, r_z))
                 term_k = convert(T, -inv(convert(T, 2)) *
                                     LinearAlgebra.dot(phi, S_mdot_phi))
@@ -2487,7 +2693,7 @@ function _verify_invariants(
 
     # Energy rate: dH/dt = dK/dt + dU/dt = (-phi' * r_z - 1/2 * phi' * S_{m_dot} * phi) + V_hat' * r_s
     S_mdot_phi = Matrix{T}(undef, sz_d...)
-    _apply_S_m!(S_mdot_phi, model, m_dot, phi, w; add = false)
+    _apply_S_m!(S_mdot_phi, model.geom, m_dot, phi, w; add = false)
     term_z = convert(T, -LinearAlgebra.dot(phi, r_z))
     term_k = convert(T, -inv(convert(T, 2)) * LinearAlgebra.dot(phi, S_mdot_phi))
     term_u = convert(T, LinearAlgebra.dot(s_dot, model.V_load_mu))
@@ -2558,7 +2764,7 @@ function _verify_invariants(
     jv_phi = field_view(jv, lay, :phi)
 
     S_mdot_phi = Matrix{T}(undef, sz_d...)
-    _apply_S_m!(S_mdot_phi, model, m_dot, phi, w; add = false)
+    _apply_S_m!(S_mdot_phi, model.geom, m_dot, phi, w; add = false)
     term_p = convert(T, -LinearAlgebra.dot(phi, jv_phi))
     term_k = convert(T, inv(convert(T, 2)) * LinearAlgebra.dot(phi, S_mdot_phi))
     term_u = convert(T, LinearAlgebra.dot(s_dot, model.V_load_mu))
@@ -2760,7 +2966,7 @@ function blob_toroidal_mhd(
         SimpleSplines.mass_solve!(
             p_c, model.M_dir_mu, fs_d.X0 * phi_load_q * fs_d.Y0T, w.work_dir)
         # Consistent vorticity: M_dir_mu * zeta = -S_m * phi
-        _apply_S_m!(w.tmp_d, model, m_c, p_c, w; add = false)
+        _apply_S_m!(w.tmp_d, model.geom, m_c, p_c, w; add = false)
         @. w.tmp_d = -w.tmp_d
         SimpleSplines.mass_solve!(z_c, model.M_dir_mu, w.tmp_d, w.work_dir)
     end
@@ -3040,7 +3246,7 @@ function multi_blob_toroidal_mhd(
         end
         SimpleSplines.mass_solve!(
             p_c, model.M_dir_mu, fs_d.X0 * phi_load_q * fs_d.Y0T, w.work_dir)
-        _apply_S_m!(w.tmp_d, model, m_c, p_c, w; add = false)
+        _apply_S_m!(w.tmp_d, model.geom, m_c, p_c, w; add = false)
         @. w.tmp_d = -w.tmp_d
         SimpleSplines.mass_solve!(z_c, model.M_dir_mu, w.tmp_d, w.work_dir)
     end

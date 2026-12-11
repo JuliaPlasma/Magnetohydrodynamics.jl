@@ -158,7 +158,7 @@ function _mt6_spectral_norm_lb(J_mat::Matrix{Float64})
 end
 
 function _mt6_check_forwarddiff_jvp(
-        model, u::Vector{T}, v::Vector{T}; tol_ulps = convert(T, 8)
+        @nospecialize(model), u::Vector{T}, v::Vector{T}; tol_ulps = convert(T, 8)
 ) where {T}
     n = state_length(model)
     Jv = Vector{T}(undef, n)
@@ -197,7 +197,7 @@ function _mt6_check_forwarddiff_jvp(
 end
 
 function _mt6_check_forwarddiff_dg_jvp(
-        model, u_prev::Vector{T}, u_next::Vector{T}, v::Vector{T}, dt::T;
+        @nospecialize(model), u_prev::Vector{T}, u_next::Vector{T}, v::Vector{T}, dt::T;
         tol_ulps = convert(T, 8)
 ) where {T}
     n = state_length(model)
@@ -2063,7 +2063,7 @@ end
 # 4. ForwardDiff JVP checks (<= 8 * eps(T)) in Float64 and Float32
 # ---------------------------------------------------------------------------
 
-@noinline function _mt6_run_fd_case(model, dt, rng)
+@noinline function _mt6_run_fd_case(@nospecialize(model), dt, rng)
     T = eltype(model)
     u = model isa MetriplecticMHDAugmentedClebsch ?
         _mt6_make_nontrivial_state(model; deform = true) :
@@ -2142,6 +2142,110 @@ end
 # 5. MetriplecticMHDPreconditioner Clebsch dispatch and 0-byte hot paths
 # ---------------------------------------------------------------------------
 
+@noinline function _mt6_test_pc_model(
+        @nospecialize(model), ::Type{T}, dt::T, f_tol::T
+) where {T}
+    pc = MetriplecticMHDPreconditioner(model)
+    @test eltype(pc) === T
+    @test eltype(typeof(pc)) === T
+
+    u = _mt6_make_nontrivial_state(model)
+    u2 = copy(u)
+    n = state_length(model)
+    out = zeros(T, n)
+    v = copy(u) .* convert(T, 0.05)
+    z = zeros(T, n)
+    V = zeros(T, n, 2)
+    V[:, 2] .= v
+    v_sub = @view V[:, 2]
+
+    # Unrefreshed preconditioner throws
+    @test_throws r"^ArgumentError: apply_preconditioner!: preconditioner has not been refreshed" GeometricSolvers.apply_preconditioner!(
+        z, pc, v)
+
+    # 3-arg refresh! and apply_preconditioner!
+    c_val = dt / convert(T, 2)
+    GeometricSolvers.refresh!(pc, u, c_val)
+    GeometricSolvers.apply_preconditioner!(z, pc, v)
+    @test all(isfinite, z)
+    @test norm(z) > zero(T)
+    # Elliptic block solves -c * S_m * z_phi = r_phi => z_phi = -D K0^{-1} D (r_phi / c)
+    @test dot(
+        field_view(v, layout(model), :phi), field_view(z, layout(model), :phi)) <
+          zero(T)
+
+    # Aliasing guard
+    @test_throws r"^ArgumentError: apply_preconditioner!: z must not alias r" GeometricSolvers.apply_preconditioner!(
+        z, pc, z)
+
+    # Verify preconditioned GMRES step solves the discrete-gradient nonlinear system
+    # (and agrees with LUFactorization on MetriplecticMHDClebsch)
+    u_prev_chk = copy(u)
+    u_pc = copy(u)
+    cache_pc = init_integrator(
+        model, DiscreteGradient(), u_pc, dt;
+        linsolve = _mt6_gmres(pc), f_abstol = f_tol, f_reltol = f_tol)
+    st_pc = step!(u_pc, cache_pc)
+    @test st_pc.code == GeometricSolvers.SUCCESS
+    F_chk = Vector{T}(undef, n)
+    Magnetohydrodynamics.dg_residual!(F_chk, model, u_prev_chk, u_pc, dt)
+    @test norm(F_chk) <= convert(T, 10) * f_tol * max(norm(u_pc), one(T))
+
+    # 5-arg refresh! distinguishes DiscreteGradient (uses m_x) from ImplicitMidpoint (uses m_mid)
+    u_shifted = copy(u)
+    field_view(u_shifted, layout(model), :m) .*= convert(T, 1.4)
+    GeometricSolvers.refresh!(pc, nothing, u_shifted, v, cache_pc.params)
+    D_dg5 = copy(pc.D)
+    im_params = (; model = model, u_prev = u, dt = dt)
+    GeometricSolvers.refresh!(pc, nothing, u_shifted, v, im_params)
+    D_im5 = copy(pc.D)
+    @test pc.c == dt / convert(T, 2)
+    @test norm(D_dg5 .- D_im5) > convert(T, 1e-3) * norm(D_dg5)
+    GeometricSolvers.refresh!(pc, u, c_val)
+
+    if model isa MetriplecticMHDClebsch
+        u_lu = copy(u)
+        cache_lu = init_integrator(
+            model, DiscreteGradient(), u_lu, dt;
+            linsolve = LUFactorization(), f_abstol = f_tol, f_reltol = f_tol)
+        @test step!(u_lu, cache_lu).code == GeometricSolvers.SUCCESS
+        @test norm(u_pc .- u_lu) <= (T === Float64 ? 1e-9 : 2.0f-4) * norm(u_lu)
+    end
+
+    # Verify preconditioned GMRES converges where budget-capped unpreconditioned GMRES fails
+    if T === Float64 &&
+       (model isa MetriplecticMHDClebsch || model.dissipation === nothing)
+        u_un = copy(u)
+        c_un = init_integrator(
+            model, DiscreteGradient(), u_un, dt;
+            linsolve = GeometricSolvers.GMRES(; maxiter = 10, restart = 10),
+            f_abstol = f_tol, f_reltol = f_tol, max_iterations = 5)
+        @test step!(u_un, c_un).code != GeometricSolvers.SUCCESS
+    end
+
+    # 0-byte hot-path allocation checks (skipped where a run forces --check-bounds=yes)
+    if Base.JLOptions().check_bounds != 1
+        @test _mt6_alloc3(mass_apply!, out, model, u) == 0
+        @test _mt6_alloc3(residual!, out, model, u) == 0
+        @test _mt6_alloc4(jvp!, out, model, u, v) == 0
+        @test _mt6_alloc5(
+            Magnetohydrodynamics.dg_residual!, out, model, u, u2, dt) == 0
+        @test _mt6_alloc6(
+            Magnetohydrodynamics.dg_jvp!, out, model, u, u2, v, dt) == 0
+        @test _mt6_alloc3(time_reversal!, out, model, u) == 0
+        @test _mt6_alloc3(
+            GeometricSolvers.apply_preconditioner!, z, pc, v) == 0
+        @test _mt6_alloc3(
+            GeometricSolvers.apply_preconditioner!, z, pc, v_sub) == 0
+        step_bytes, warm_code, meas_code = _mt6_alloc_step(u_pc, cache_pc)
+        @test warm_code === GeometricSolvers.SUCCESS
+        @test meas_code === GeometricSolvers.SUCCESS
+        @test step_bytes == 0
+        @test _mt6_alloc2(invariants, model, u) == 0
+    end
+    return nothing
+end
+
 @testset "MetriplecticMHDPreconditioner Clebsch dispatch and 0-byte hot paths" begin
     # Control proving the allocation helper detects allocations
     @test _mt6_alloc1(collect, [1.0, 2.0, 3.0]) > 0
@@ -2167,104 +2271,7 @@ end
         ]
 
         for model in models
-            pc = MetriplecticMHDPreconditioner(model)
-            @test eltype(pc) === T
-            @test eltype(typeof(pc)) === T
-
-            u = _mt6_make_nontrivial_state(model)
-            u2 = copy(u)
-            n = state_length(model)
-            out = zeros(T, n)
-            v = copy(u) .* convert(T, 0.05)
-            z = zeros(T, n)
-            V = zeros(T, n, 2)
-            V[:, 2] .= v
-            v_sub = @view V[:, 2]
-
-            # Unrefreshed preconditioner throws
-            @test_throws r"^ArgumentError: apply_preconditioner!: preconditioner has not been refreshed" GeometricSolvers.apply_preconditioner!(
-                z, pc, v)
-
-            # 3-arg refresh! and apply_preconditioner!
-            c_val = dt / convert(T, 2)
-            GeometricSolvers.refresh!(pc, u, c_val)
-            GeometricSolvers.apply_preconditioner!(z, pc, v)
-            @test all(isfinite, z)
-            @test norm(z) > zero(T)
-            # Elliptic block solves -c * S_m * z_phi = r_phi => z_phi = -D K0^{-1} D (r_phi / c)
-            @test dot(
-                field_view(v, layout(model), :phi), field_view(z, layout(model), :phi)) <
-                  zero(T)
-
-            # Aliasing guard
-            @test_throws r"^ArgumentError: apply_preconditioner!: z must not alias r" GeometricSolvers.apply_preconditioner!(
-                z, pc, z)
-
-            # Verify preconditioned GMRES step solves the discrete-gradient nonlinear system
-            # (and agrees with LUFactorization on MetriplecticMHDClebsch)
-            u_prev_chk = copy(u)
-            u_pc = copy(u)
-            cache_pc = init_integrator(
-                model, DiscreteGradient(), u_pc, dt;
-                linsolve = _mt6_gmres(pc), f_abstol = f_tol, f_reltol = f_tol)
-            st_pc = step!(u_pc, cache_pc)
-            @test st_pc.code == GeometricSolvers.SUCCESS
-            F_chk = Vector{T}(undef, n)
-            Magnetohydrodynamics.dg_residual!(F_chk, model, u_prev_chk, u_pc, dt)
-            @test norm(F_chk) <= convert(T, 10) * f_tol * max(norm(u_pc), one(T))
-
-            # 5-arg refresh! distinguishes DiscreteGradient (uses m_x) from ImplicitMidpoint (uses m_mid)
-            u_shifted = copy(u)
-            field_view(u_shifted, layout(model), :m) .*= convert(T, 1.4)
-            GeometricSolvers.refresh!(pc, nothing, u_shifted, v, cache_pc.params)
-            D_dg5 = copy(pc.D)
-            im_params = (; model = model, u_prev = u, dt = dt)
-            GeometricSolvers.refresh!(pc, nothing, u_shifted, v, im_params)
-            D_im5 = copy(pc.D)
-            @test pc.c == dt / convert(T, 2)
-            @test norm(D_dg5 .- D_im5) > convert(T, 1e-3) * norm(D_dg5)
-            GeometricSolvers.refresh!(pc, u, c_val)
-
-            if model isa MetriplecticMHDClebsch
-                u_lu = copy(u)
-                cache_lu = init_integrator(
-                    model, DiscreteGradient(), u_lu, dt;
-                    linsolve = LUFactorization(), f_abstol = f_tol, f_reltol = f_tol)
-                @test step!(u_lu, cache_lu).code == GeometricSolvers.SUCCESS
-                @test norm(u_pc .- u_lu) <= (T === Float64 ? 1e-9 : 2.0f-4) * norm(u_lu)
-            end
-
-            # Verify preconditioned GMRES converges where budget-capped unpreconditioned GMRES fails
-            if T === Float64 &&
-               (model isa MetriplecticMHDClebsch || model.dissipation === nothing)
-                u_un = copy(u)
-                c_un = init_integrator(
-                    model, DiscreteGradient(), u_un, dt;
-                    linsolve = GeometricSolvers.GMRES(; maxiter = 10, restart = 10),
-                    f_abstol = f_tol, f_reltol = f_tol, max_iterations = 5)
-                @test step!(u_un, c_un).code != GeometricSolvers.SUCCESS
-            end
-
-            # 0-byte hot-path allocation checks (skipped where a run forces --check-bounds=yes)
-            if Base.JLOptions().check_bounds != 1
-                @test _mt6_alloc3(mass_apply!, out, model, u) == 0
-                @test _mt6_alloc3(residual!, out, model, u) == 0
-                @test _mt6_alloc4(jvp!, out, model, u, v) == 0
-                @test _mt6_alloc5(
-                    Magnetohydrodynamics.dg_residual!, out, model, u, u2, dt) == 0
-                @test _mt6_alloc6(
-                    Magnetohydrodynamics.dg_jvp!, out, model, u, u2, v, dt) == 0
-                @test _mt6_alloc3(time_reversal!, out, model, u) == 0
-                @test _mt6_alloc3(
-                    GeometricSolvers.apply_preconditioner!, z, pc, v) == 0
-                @test _mt6_alloc3(
-                    GeometricSolvers.apply_preconditioner!, z, pc, v_sub) == 0
-                step_bytes, warm_code, meas_code = _mt6_alloc_step(u_pc, cache_pc)
-                @test warm_code === GeometricSolvers.SUCCESS
-                @test meas_code === GeometricSolvers.SUCCESS
-                @test step_bytes == 0
-                @test _mt6_alloc2(invariants, model, u) == 0
-            end
+            _mt6_test_pc_model(model, T, dt, f_tol)
         end
 
         # Verify MetriplecticMHDAugmentedClebsch preconditioned GMRES agrees with LUFactorization

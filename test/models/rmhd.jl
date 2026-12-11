@@ -65,22 +65,23 @@ function Magnetohydrodynamics.jvp!(Jv, m::ScaledJVPModel, u, v)
     return Jv
 end
 
-_alloc_collect(a) = (collect(a); @allocated collect(a))
-_alloc_field_space(model::M) where {M} = (field_space(model); @allocated field_space(model))
-_alloc_eltype(model::M) where {M} = (eltype(model); @allocated eltype(model))
-function _alloc_mass!(out::O, model::M, u::U) where {O, M, U}
+@noinline _alloc_collect(a) = (collect(a); @allocated collect(a))
+@noinline _alloc_field_space(model::M) where {M} = (
+    field_space(model); @allocated field_space(model))
+@noinline _alloc_eltype(model::M) where {M} = (eltype(model); @allocated eltype(model))
+@noinline function _alloc_mass!(out::O, model::M, u::U) where {O, M, U}
     mass_apply!(out, model, u)
     return @allocated mass_apply!(out, model, u)
 end
-function _alloc_residual!(out::O, model::M, u::U) where {O, M, U}
+@noinline function _alloc_residual!(out::O, model::M, u::U) where {O, M, U}
     residual!(out, model, u)
     return @allocated residual!(out, model, u)
 end
-function _alloc_jvp!(out::O, model::M, u::U, v::V) where {O, M, U, V}
+@noinline function _alloc_jvp!(out::O, model::M, u::U, v::V) where {O, M, U, V}
     jvp!(out, model, u, v)
     return @allocated jvp!(out, model, u, v)
 end
-function _alloc_project!(u::U, model::M) where {U, M}
+@noinline function _alloc_project!(u::U, model::M) where {U, M}
     project_constraints!(u, model)
     return @allocated project_constraints!(u, model)
 end
@@ -88,7 +89,7 @@ end
 # ForwardDiff helper for :reduced residual, applying PoissonSolvers linear solves
 # separately to primal and partial parts while preserving the ForwardDiff.Tag.
 function _solve_linear_dual(
-        solver, rhs::AbstractMatrix{ForwardDiff.Dual{Tag, T, N}}
+        @nospecialize(solver), rhs::AbstractMatrix{ForwardDiff.Dual{Tag, T, N}}
 ) where {Tag, T, N}
     sz = size(rhs)
     val_in = Matrix{T}(undef, sz)
@@ -116,7 +117,7 @@ function _solve_linear_dual(
     return out
 end
 
-function _reduced_residual_dual(model::ReducedMHD{T}, u::AbstractVector{D}) where {T, D}
+function _reduced_residual_dual(@nospecialize(model), u::AbstractVector)
     lay = layout(model)
     ω = field_view(u, lay, :omega)
     ψ̄ = field_view(u, lay, :psi_bar)
@@ -149,21 +150,21 @@ end
 
 struct _RMHDJVPTag end
 
-function _ad_jvp_coupled(model::ReducedMHD{T}, u::Vector{T}, v::Vector{T}) where {T}
+function _ad_jvp_coupled(@nospecialize(model), u::Vector{T}, v::Vector{T}) where {T}
     u_dual = [ForwardDiff.Dual{_RMHDJVPTag}(u[i], v[i]) for i in eachindex(u, v)]
     r_dual = similar(u_dual)
     residual!(r_dual, model, u_dual)
     return T[ForwardDiff.partials(r_dual[i], 1) for i in eachindex(r_dual)]
 end
 
-function _ad_jvp_reduced(model::ReducedMHD{T}, u::Vector{T}, v::Vector{T}) where {T}
+function _ad_jvp_reduced(@nospecialize(model), u::Vector{T}, v::Vector{T}) where {T}
     u_dual = [ForwardDiff.Dual{_RMHDJVPTag}(u[i], v[i]) for i in eachindex(u, v)]
     r_dual = _reduced_residual_dual(model, u_dual)
     return T[ForwardDiff.partials(r_dual[i], 1) for i in eachindex(r_dual)]
 end
 
 # Compute exact semi-discrete relative invariant drift rates for a ReducedMHD model on state u.
-function _semi_discrete_invariant_drifts(model::ReducedMHD{T}, u::AbstractVector{T}) where {T}
+function _semi_discrete_invariant_drifts(@nospecialize(model), u::AbstractVector{T}) where {T}
     m = isempty(u) ? zero(T) : maximum(abs, u)
     if iszero(m)
         z = zero(T)
@@ -315,9 +316,10 @@ end
 
 # Build matching (:reduced, :coupled) state pair satisfying elliptic constraints.
 function _matching_states(
-        rng::AbstractRNG, m_red::ReducedMHD{T}, m_cpl::ReducedMHD{T};
+        rng::AbstractRNG, @nospecialize(m_red), @nospecialize(m_cpl);
         nonzero_mean::Bool = true
-) where {T}
+)
+    T = eltype(m_red)
     sz = size(field_space(m_red)[:omega])
     ω = randn(rng, T, sz...) .+ (nonzero_mean ? T(0.65) : zero(T))
     ψ = randn(rng, T, sz...) .+ (nonzero_mean ? T(-0.45) : zero(T))

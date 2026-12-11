@@ -20,10 +20,94 @@ Base.axes(v::ZeroBasedVector) = (0:(length(v.data) - 1),)
 Base.getindex(v::ZeroBasedVector, i::Int) = v.data[i + 1]
 Base.setindex!(v::ZeroBasedVector, val, i::Int) = (v.data[i + 1] = val)
 
-_allocations_1(f::F, a::A) where {F, A} = (f(a); @allocated f(a))
-function _allocations_view(u::U, layout::L, name::Symbol) where {U, L}
+@noinline _allocations_1(f::F, a::A) where {F, A} = (f(a); @allocated f(a))
+@noinline function _allocations_view(u::U, layout::L, name::Symbol) where {U, L}
     field_view(u, layout, name)
     return @allocated field_view(u, layout, name)
+end
+
+@noinline function _check_layout_config(
+        @nospecialize(dyn), @nospecialize(alg), ::Type{T}
+) where {T}
+    mfs = isempty(alg) ? MultiFieldSpace(dyn) : MultiFieldSpace(dyn, alg)
+    layout = FieldLayout(mfs)
+
+    @test eltype(mfs) === T
+    @test eltype(typeof(mfs)) === T
+    @test dynamical_fields(mfs) === keys(dyn)
+    @test algebraic_fields(mfs) === keys(alg)
+    @test dynamical_fields(layout) === keys(dyn)
+    @test algebraic_fields(layout) === keys(alg)
+
+    all_pairs = vcat(collect(pairs(dyn)), collect(pairs(alg)))
+    expected_total = sum(length(sp) for (_, sp) in all_pairs)
+    @test length(mfs) == expected_total
+    @test length(layout) == expected_total
+    @test keys(mfs) === Tuple(first.(all_pairs))
+    @test keys(layout) === Tuple(first.(all_pairs))
+
+    # Round-trip distinct sentinel values through every field_view.
+    u = fill(T(-999), length(layout))
+    views = Dict{Symbol, Any}()
+    expected_offset = 0
+    for (k, (name, sp)) in enumerate(all_pairs)
+        @test mfs[name] === sp
+        v = field_view(u, layout, name)
+        @test eltype(v) === T
+        @test size(v) == size(sp)
+        sentinel = reshape(
+            T.(collect((1000 * k + 1):(1000 * k + length(sp)))), size(sp))
+        v .= sentinel
+        views[name] = (
+            v, sentinel, (expected_offset + 1):(expected_offset + length(sp)))
+        expected_offset += length(sp)
+    end
+
+    # Verify every slice is contiguous, disjoint, uncorrupted, and matches column-major order.
+    for (name, (v, sentinel, rng_expected)) in views
+        @test v == sentinel
+        @test u[rng_expected] == vec(sentinel)
+    end
+    all_names = first.(all_pairs)
+    for i in eachindex(all_names), j in (i + 1):length(all_names)
+
+        @test !Base.mightalias(views[all_names[i]][1], views[all_names[j]][1])
+    end
+
+    # Type uniformity across heterogeneous shapes and zero-allocation check.
+    v_first = views[all_names[1]][1]
+    for name in all_names
+        @test typeof(views[name][1]) === typeof(v_first)
+    end
+
+    # Zero-allocation behind concrete function barrier (skipped where a run forces --check-bounds=yes).
+    @test _allocations_1(collect, u) > 0
+    if Base.JLOptions().check_bounds != 1
+        for name in all_names
+            @test _allocations_view(u, layout, name) == 0
+        end
+    end
+
+    # SubArray vector input to field_view aliases its slice cleanly.
+    u_padded = fill(T(-777), length(layout) + 4)
+    u_sub = view(u_padded, 3:(length(layout) + 2))
+    u_sub .= u
+    v_sub = field_view(u_sub, layout, all_names[1])
+    @test eltype(v_sub) === T
+    @test v_sub == views[all_names[1]][2]
+    v_sub[1, 1] = T(123.5)
+    @test u_padded[3] == T(123.5)
+
+    # Guard checks on field_view.
+    @test_throws r"^DimensionMismatch: field_view:" field_view(
+        zeros(T, length(layout) - 1), layout, all_names[1])
+    @test_throws r"^DimensionMismatch: field_view:" field_view(
+        zeros(T, length(layout) + 1), layout, all_names[1])
+    @test_throws r"^ArgumentError: field_view:" field_view(
+        ZeroBasedVector(zeros(T, length(layout))), layout, all_names[1])
+    @test_throws KeyError(:nonexistent) field_view(u, layout, :nonexistent)
+    @test_throws KeyError(:nonexistent) mfs[:nonexistent]
+    return nothing
 end
 
 @testset "FieldSpace construction, accessors, lift, and weights" begin
@@ -250,24 +334,32 @@ end
 
 @testset "MultiFieldSpace and FieldLayout heterogeneous layouts, views, and guards" begin
     for T in (Float64, Float32)
-        # Build 5 genuinely heterogeneous FieldSpaces (different grids, degrees, BCs).
+        # Homogeneous-type FieldSpaces with distinct grid sizes/degrees for 1..5-field layouts.
         fs1 = FieldSpace(
-            BSplineBasis(UniformMesh(6, zero(T) .. T(1.0)), 1, Periodic()) ⊗
-            BSplineBasis(UniformMesh(7, zero(T) .. T(1.5)), 2, Periodic()))
+            BSplineBasis(UniformMesh(5, zero(T) .. T(1.0)), 1, Periodic()) ⊗
+            BSplineBasis(UniformMesh(6, zero(T) .. T(1.5)), 2, Periodic()))
         fs2 = FieldSpace(
+            BSplineBasis(UniformMesh(6, zero(T) .. T(1.2)), 2, Periodic()) ⊗
+            BSplineBasis(UniformMesh(5, zero(T) .. T(1.3)), 3, Periodic()))
+        fs3 = FieldSpace(
+            BSplineBasis(UniformMesh(7, T(0.1) .. T(1.4)), 3, Periodic()) ⊗
+            BSplineBasis(UniformMesh(5, zero(T) .. T(2.0)), 1, Periodic()))
+        fs4 = FieldSpace(
+            BSplineBasis(UniformMesh(5, zero(T) .. T(1.1)), 4, Periodic()) ⊗
+            BSplineBasis(UniformMesh(7, zero(T) .. T(0.9)), 2, Periodic()))
+        fs5 = FieldSpace(
+            BSplineBasis(UniformMesh(6, T(1.0) .. T(2.2)), 2, Periodic()) ⊗
+            BSplineBasis(UniformMesh(8, zero(T) .. T(1.7)), 3, Periodic()))
+
+        # Dedicated heterogeneous-BC / heterogeneous-mesh FieldSpaces (Periodic, Free, Dirichlet, Neumann).
+        fs_het_dir_free = FieldSpace(
             BSplineBasis(UniformMesh(8, zero(T) .. T(1.2)), 2, Dirichlet()) ⊗
             BSplineBasis(GradedMesh(6, zero(T) .. T(1.3)), 3, Free()))
-        fs3 = FieldSpace(
+        fs_het_neu_dir = FieldSpace(
             BSplineBasis(GradedMesh(5, T(0.1) .. T(1.4)), 3, Neumann()) ⊗
             BSplineBasis(UniformMesh(9, zero(T) .. T(2.0)), 1, Dirichlet()))
-        fs4 = FieldSpace(
-            BSplineBasis(UniformMesh(7, zero(T) .. T(1.1)), 4, Free()) ⊗
-            BSplineBasis(GradedMesh(5, zero(T) .. T(0.9)), 2, Neumann()))
-        fs5 = FieldSpace(
-            BSplineBasis(GradedMesh(6, T(1.0) .. T(2.2)), 2, Periodic()) ⊗
-            BSplineBasis(UniformMesh(8, zero(T) .. T(1.7)), 3, Dirichlet()))
 
-        configs = [
+        configs = Any[
             ("1-field (1 dyn, 0 alg)", (f1 = fs1,), NamedTuple()),
             ("2-field (2 dyn, 0 alg)", (f1 = fs1, f2 = fs2), NamedTuple()),
             ("3-field (2 dyn, 1 alg)", (f1 = fs1, f2 = fs2), (g1 = fs3,)),
@@ -277,88 +369,16 @@ end
                 "5-field (4 dyn, 1 alg)",
                 (f1 = fs1, f2 = fs2, f3 = fs3, f4 = fs4),
                 (g1 = fs5,)
+            ),
+            (
+                "3-field heterogeneous BCs/meshes (2 dyn, 1 alg)",
+                (f1 = fs1, f2 = fs_het_dir_free),
+                (g1 = fs_het_neu_dir,)
             )
         ]
 
-        for (label, dyn, alg) in configs
-            mfs = isempty(alg) ? MultiFieldSpace(dyn) : MultiFieldSpace(dyn, alg)
-            layout = FieldLayout(mfs)
-
-            @test eltype(mfs) === T
-            @test eltype(typeof(mfs)) === T
-            @test dynamical_fields(mfs) === keys(dyn)
-            @test algebraic_fields(mfs) === keys(alg)
-            @test dynamical_fields(layout) === keys(dyn)
-            @test algebraic_fields(layout) === keys(alg)
-
-            all_pairs = vcat(collect(pairs(dyn)), collect(pairs(alg)))
-            expected_total = sum(length(sp) for (_, sp) in all_pairs)
-            @test length(mfs) == expected_total
-            @test length(layout) == expected_total
-            @test keys(mfs) === Tuple(first.(all_pairs))
-            @test keys(layout) === Tuple(first.(all_pairs))
-
-            # Round-trip distinct sentinel values through every field_view.
-            u = fill(T(-999), length(layout))
-            views = Dict{Symbol, Any}()
-            expected_offset = 0
-            for (k, (name, sp)) in enumerate(all_pairs)
-                @test mfs[name] === sp
-                v = field_view(u, layout, name)
-                @test eltype(v) === T
-                @test size(v) == size(sp)
-                sentinel = reshape(
-                    T.(collect((1000 * k + 1):(1000 * k + length(sp)))), size(sp))
-                v .= sentinel
-                views[name] = (
-                    v, sentinel, (expected_offset + 1):(expected_offset + length(sp)))
-                expected_offset += length(sp)
-            end
-
-            # Verify every slice is contiguous, disjoint, uncorrupted, and matches column-major order.
-            for (name, (v, sentinel, rng_expected)) in views
-                @test v == sentinel
-                @test u[rng_expected] == vec(sentinel)
-            end
-            all_names = first.(all_pairs)
-            for i in eachindex(all_names), j in (i + 1):length(all_names)
-
-                @test !Base.mightalias(views[all_names[i]][1], views[all_names[j]][1])
-            end
-
-            # Type uniformity across heterogeneous shapes and zero-allocation check.
-            v_first = views[all_names[1]][1]
-            for name in all_names
-                @test typeof(views[name][1]) === typeof(v_first)
-            end
-
-            # Zero-allocation behind concrete function barrier (skipped where a run forces --check-bounds=yes).
-            @test _allocations_1(collect, u) > 0
-            if Base.JLOptions().check_bounds != 1
-                for name in all_names
-                    @test _allocations_view(u, layout, name) == 0
-                end
-            end
-
-            # SubArray vector input to field_view aliases its slice cleanly.
-            u_padded = fill(T(-777), length(layout) + 4)
-            u_sub = view(u_padded, 3:(length(layout) + 2))
-            u_sub .= u
-            v_sub = field_view(u_sub, layout, all_names[1])
-            @test eltype(v_sub) === T
-            @test v_sub == views[all_names[1]][2]
-            v_sub[1, 1] = T(123.5)
-            @test u_padded[3] == T(123.5)
-
-            # Guard checks on field_view.
-            @test_throws r"^DimensionMismatch: field_view:" field_view(
-                zeros(T, length(layout) - 1), layout, all_names[1])
-            @test_throws r"^DimensionMismatch: field_view:" field_view(
-                zeros(T, length(layout) + 1), layout, all_names[1])
-            @test_throws r"^ArgumentError: field_view:" field_view(
-                ZeroBasedVector(zeros(T, length(layout))), layout, all_names[1])
-            @test_throws KeyError(:nonexistent) field_view(u, layout, :nonexistent)
-            @test_throws KeyError(:nonexistent) mfs[:nonexistent]
+        for (_, dyn, alg) in configs
+            _check_layout_config(dyn, alg, T)
         end
 
         # MultiFieldSpace constructor guards.

@@ -191,8 +191,8 @@ function _VelMHDWorkspace(
     )
 end
 
-struct _VelPCGWorkspace{T, PS}
-    poisson_solver::PS
+struct _VelPCGWorkspace{T}
+    poisson_solver::_DirichletPoisson2D{T}
     E_R::SparseArrays.SparseMatrixCSC{T, Int}
     E_Z_T::SparseArrays.SparseMatrixCSC{T, Int}
     tmp_nodes::Matrix{T}
@@ -228,8 +228,8 @@ function _build_vel_pcg_workspace(
     E_Z = _build_mt_1d_collocation(bZ_f, Z_nodes_d)
     E_Z_T = SparseArrays.SparseMatrixCSC{T, Int}(transpose(E_Z))
 
-    ps = PoissonSolvers.PoissonSolverSpline(b_dir)
-    return _VelPCGWorkspace{T, typeof(ps)}(
+    ps = _build_dirichlet_poisson_2d(b_dir)
+    return _VelPCGWorkspace{T}(
         ps,
         E_R,
         E_Z_T,
@@ -367,22 +367,78 @@ julia> (dynamical_fields(m), algebraic_fields(m), has_gauge(m))
 ((:n, :S, :wR, :wZ), (:lambda,), true)
 ```
 """
+struct _VelGeom{
+    T,
+    MVF <: SimpleSplines.KroneckerMass{T, 2},
+    MDM <: SimpleSplines.KroneckerMass{T, 2}
+}
+    fs_n::_ScalarOps{T}
+    fs_S::_ScalarOps{T}
+    fs_dir::_ScalarOps{T}
+    n_lift::Matrix{T}
+    S_lift::Matrix{T}
+    sz_1R::Tuple{Int, Int}
+    sz_1Z::Tuple{Int, Int}
+    sz_2::Tuple{Int, Int}
+    Dx::SparseArrays.SparseMatrixCSC{T, Int}
+    DxT::SparseArrays.SparseMatrixCSC{T, Int}
+    Dy::SparseArrays.SparseMatrixCSC{T, Int}
+    DyT::SparseArrays.SparseMatrixCSC{T, Int}
+    M_R_V::SparseArrays.SparseMatrixCSC{T, Int}
+    M_Z_fT::SparseArrays.SparseMatrixCSC{T, Int}
+    M_V_free::MVF
+    M_dir_mu::MDM
+    M_V_int::MDM
+    M_1RR_R3::SparseArrays.SparseMatrixCSC{T, Int}
+    M_1RZ_T::SparseArrays.SparseMatrixCSC{T, Int}
+    M_1ZR_R3::SparseArrays.SparseMatrixCSC{T, Int}
+    M_1ZZ_T::SparseArrays.SparseMatrixCSC{T, Int}
+    M_2R::SparseArrays.SparseMatrixCSC{T, Int}
+    M_2Z_T::SparseArrays.SparseMatrixCSC{T, Int}
+    X0_1R::SparseArrays.SparseMatrixCSC{T, Int}
+    X0T_1R::SparseArrays.SparseMatrixCSC{T, Int}
+    X1_1R::SparseArrays.SparseMatrixCSC{T, Int}
+    X1T_1R::SparseArrays.SparseMatrixCSC{T, Int}
+    Y0_1R::SparseArrays.SparseMatrixCSC{T, Int}
+    Y0T_1R::SparseArrays.SparseMatrixCSC{T, Int}
+    Y1_1R::SparseArrays.SparseMatrixCSC{T, Int}
+    Y1T_1R::SparseArrays.SparseMatrixCSC{T, Int}
+    X0_1Z::SparseArrays.SparseMatrixCSC{T, Int}
+    X0T_1Z::SparseArrays.SparseMatrixCSC{T, Int}
+    X1_1Z::SparseArrays.SparseMatrixCSC{T, Int}
+    X1T_1Z::SparseArrays.SparseMatrixCSC{T, Int}
+    Y0_1Z::SparseArrays.SparseMatrixCSC{T, Int}
+    Y0T_1Z::SparseArrays.SparseMatrixCSC{T, Int}
+    Y1_1Z::SparseArrays.SparseMatrixCSC{T, Int}
+    Y1T_1Z::SparseArrays.SparseMatrixCSC{T, Int}
+    iota2::Matrix{T}
+    e2_const::Matrix{T}
+    area2::T
+    R_q::Vector{T}
+    Z_q::Vector{T}
+    W_u::Matrix{T}
+    W_V::Matrix{T}
+    R2W_u::Matrix{T}
+    R3W_u::Matrix{T}
+    gamma::T
+    n_bg::T
+    R0::T
+end
+
 struct MetriplecticMHDVelocity{
     T,
     DR <: SimpleSplines.DeRhamComplex{T},
     MFS <: MultiFieldSpace{T},
     FSD <: FieldSpace{T},
-    LAY <: FieldLayout,
     MVF <: SimpleSplines.KroneckerMass{T, 2},
     MDM <: SimpleSplines.KroneckerMass{T, 2},
     WK <: _VelMHDWorkspace{T},
-    PCW <: _VelPCGWorkspace{T},
     DISS <: Union{Nothing, AbstractMetriplecticDissipation}
 } <: AbstractFieldModel
     complex::DR
     space::MFS
     fs_dir::FSD
-    layout::LAY
+    layout::FieldLayout{5, 4, 1}
     wall_bc::Symbol
     gamma::T
     n_bg::T
@@ -433,8 +489,9 @@ struct MetriplecticMHDVelocity{
     W_V::Matrix{T}
     R2W_u::Matrix{T}
     R3W_u::Matrix{T}
+    geom::_VelGeom{T, MVF, MDM}
     work::WK
-    pcg_work::PCW
+    pcg_work::_VelPCGWorkspace{T}
     dissipation::DISS
 end
 
@@ -643,10 +700,23 @@ function MetriplecticMHDVelocity(
     )
     pcg_work = _build_vel_pcg_workspace(b_free, dr.V0, Q_R, Q_Z)
 
+    geom = _VelGeom{T, typeof(M_V_free), typeof(M_dir_mu)}(
+        _ScalarOps(fs_n), _ScalarOps(fs_S), _ScalarOps(fs_dir),
+        fs_n.lift, fs_S.lift,
+        (nR_1R, nZ_1R), (nR_1Z, nZ_1Z), (nR_2, nZ_2),
+        Dx, DxT, Dy, DyT,
+        M_R_V, M_Z_fT, M_V_free, M_dir_mu, M_V_int,
+        M_1RR_R3, M_1RZ_T, M_1ZR_R3, M_1ZZ_T, M_2R, M_2Z_T,
+        X0_1R, X0T_1R, X1_1R, X1T_1R, Y0_1R, Y0T_1R, Y1_1R, Y1T_1R,
+        X0_1Z, X0T_1Z, X1_1Z, X1T_1Z, Y0_1Z, Y0T_1Z, Y1_1Z, Y1T_1Z,
+        iota2, e2_const, area2,
+        R_q, Z_q, W_u, W_V, R2W_u, R3W_u,
+        gamma_T, n_bg_T, R0
+    )
+
     return MetriplecticMHDVelocity{
-        T, typeof(dr), typeof(mfs), typeof(fs_dir), typeof(lay),
-        typeof(M_V_free), typeof(M_dir_mu), typeof(work), typeof(pcg_work),
-        typeof(diss)
+        T, typeof(dr), typeof(mfs), typeof(fs_dir),
+        typeof(M_V_free), typeof(M_dir_mu), typeof(work), typeof(diss)
     }(
         dr, mfs, fs_dir, lay, wall_bc, gamma_T, n_bg_T, T_bg_T,
         R_min, R_max, Z_min, Z_max, R0,
@@ -657,7 +727,7 @@ function MetriplecticMHDVelocity(
         X0_1Z, X0T_1Z, X1_1Z, X1T_1Z, Y0_1Z, Y0T_1Z, Y1_1Z, Y1T_1Z,
         iota_V_free, iota2, e2_const, area2,
         R_q, Z_q, W_u, W_V, R2W_u, R3W_u,
-        work, pcg_work, diss
+        geom, work, pcg_work, diss
     )
 end
 
@@ -734,16 +804,17 @@ end
     if R === T
         return model.work
     else
-        nR_f, nZ_f = size(model.space.dynamical.n)
-        nR_d, nZ_d = size(model.fs_dir)
-        nR_1R, nZ_1R = size(model.space.dynamical.wR)
-        nR_1Z, nZ_1Z = size(model.space.dynamical.wZ)
-        nR_2, nZ_2 = size(model.space.algebraic.lambda)
-        Q_R, Q_Z = size(model.W_u)
+        g = model.geom
+        nR_f, nZ_f = g.fs_n.sz
+        nR_d, nZ_d = g.fs_dir.sz
+        nR_1R, nZ_1R = g.sz_1R
+        nR_1Z, nZ_1Z = g.sz_1Z
+        nR_2, nZ_2 = g.sz_2
+        Q_R, Q_Z = size(g.W_u)
         return _VelMHDWorkspace(
             R, nR_f, nZ_f, nR_d, nZ_d,
             nR_1R, nZ_1R, nR_1Z, nZ_1Z, nR_2, nZ_2,
-            Q_R, Q_Z, model.M_V_free, model.M_dir_mu
+            Q_R, Q_Z, g.M_V_free, g.M_dir_mu
         )
     end
 end
@@ -754,7 +825,7 @@ end
 
 @inline function _vel_project_load_V!(
         dst::Matrix{R}, load_buf::Matrix{R}, q_buf::Matrix{R},
-        fs_f::FieldSpace, M_V_free::SimpleSplines.KroneckerMass,
+        fs_f::Union{FieldSpace, _ScalarOps}, M_V_free::SimpleSplines.KroneckerMass,
         w::_VelMHDWorkspace{R}
 ) where {R}
     LinearAlgebra.mul!(w.tmp_qR_f, q_buf, fs_f.Y0T)
@@ -767,11 +838,12 @@ end
 # wall_bc = :dirichlet pins boundary density DOFs; otherwise solve on full V0_free.
 @inline function _vel_solve_ndot!(
         dst::Matrix{R},
-        model::MetriplecticMHDVelocity{T},
+        g::_VelGeom{T},
+        pin_n::Bool,
         rhs::Matrix{R},
         w::_VelMHDWorkspace{R}
 ) where {T, R}
-    if _vel_pin_wall_n(model)
+    if pin_n
         fill!(dst, zero(R))
         nR_f, nZ_f = size(rhs)
         tmp_in = w.tmp_d
@@ -780,13 +852,13 @@ end
 
             tmp_in[i - 1, j - 1] = rhs[i, j]
         end
-        SimpleSplines.mass_solve!(tmp_out, model.M_V_int, tmp_in, w.work_dir)
+        SimpleSplines.mass_solve!(tmp_out, g.M_V_int, tmp_in, w.work_dir)
         @inbounds for j in 2:(nZ_f - 1), i in 2:(nR_f - 1)
 
             dst[i, j] = tmp_out[i - 1, j - 1]
         end
     else
-        SimpleSplines.mass_solve!(dst, model.M_V_free, rhs, w.work_free)
+        SimpleSplines.mass_solve!(dst, g.M_V_free, rhs, w.work_free)
     end
     return dst
 end
@@ -794,11 +866,10 @@ end
 # Apply A_n * phi = dr.G' * M_{n R^3} * dr.G * phi = S_{n R^2} * phi on shared quadrature.
 function _vel_apply_An_precomputed!(
         out::Matrix{T},
-        model::MetriplecticMHDVelocity{T},
+        fs_d::_ScalarOps{T},
         phi_mat::Matrix{T},
         pw::_VelPCGWorkspace{T}
 ) where {T}
-    fs_d = model.fs_dir
     LinearAlgebra.mul!(pw.tmp_qR_d, fs_d.X1T, phi_mat)
     LinearAlgebra.mul!(pw.phi_R, pw.tmp_qR_d, fs_d.Y0)
     LinearAlgebra.mul!(pw.tmp_qR_d, fs_d.X0T, phi_mat)
@@ -820,6 +891,15 @@ function _vel_apply_An_precomputed!(
     LinearAlgebra.mul!(pw.tmp_qR_d, q_buf, fs_d.Y1T)
     LinearAlgebra.mul!(out, fs_d.X0, pw.tmp_qR_d, one(T), one(T))
     return out
+end
+
+@inline function _vel_apply_An_precomputed!(
+        out::Matrix{T},
+        model::MetriplecticMHDVelocity{T},
+        phi_mat::Matrix{T},
+        pw::_VelPCGWorkspace{T}
+) where {T}
+    return _vel_apply_An_precomputed!(out, model.geom.fs_dir, phi_mat, pw)
 end
 
 function _vel_eval_congruent_scaling!(
@@ -870,7 +950,7 @@ end
 function _vel_pcg_pass!(
         x_out::Matrix{T},
         b::Matrix{T},
-        model::MetriplecticMHDVelocity{T},
+        fs_d::_ScalarOps{T},
         pw::_VelPCGWorkspace{T},
         fn::String
 ) where {T}
@@ -917,7 +997,7 @@ function _vel_pcg_pass!(
     prev_norm = b_scaled_norm
     converged = false
     for k in 1:maxiter
-        _vel_apply_An_precomputed!(Ap, model, p, pw)
+        _vel_apply_An_precomputed!(Ap, fs_d, p, pw)
         pAp = convert(T, LinearAlgebra.dot(p, Ap))
         if !(isfinite(pAp) && pAp > zero(T))
             throw(ArgumentError("$fn: Leray elliptic operator is not symmetric positive definite"))
@@ -967,12 +1047,12 @@ function _vel_pcg_pass!(
     return converged
 end
 
-function _vel_pcg_solve!(
+@noinline function _vel_pcg_solve!(
         phi::Matrix{T},
-        model::MetriplecticMHDVelocity{T},
+        fs_d::_ScalarOps{T},
+        pw::_VelPCGWorkspace{T},
         fn::String
 ) where {T}
-    pw = model.pcg_work
     b = pw.rhs
 
     b_max = zero(T)
@@ -989,11 +1069,11 @@ function _vel_pcg_solve!(
     end
 
     rhs_norm = convert(T, LinearAlgebra.norm(b))
-    _vel_pcg_pass!(phi, b, model, pw, fn)
+    _vel_pcg_pass!(phi, b, fs_d, pw, fn)
 
     # One residual-correction (iterative refinement) pass eliminates recursive PCG drift
     # on high-degree (p = 4) and high-contrast density fields.
-    _vel_apply_An_precomputed!(pw.Ap, model, phi, pw)
+    _vel_apply_An_precomputed!(pw.Ap, fs_d, phi, pw)
     @inbounds for idx in eachindex(b, pw.Ap)
         b[idx] -= pw.Ap[idx]
     end
@@ -1002,11 +1082,11 @@ function _vel_pcg_solve!(
         throw(ArgumentError("$fn: Leray PCG residual became non-finite"))
     end
     if r_true_norm > zero(T)
-        _vel_pcg_pass!(pw.phi_sol, b, model, pw, fn)
+        _vel_pcg_pass!(pw.phi_sol, b, fs_d, pw, fn)
         @inbounds for idx in eachindex(phi, pw.phi_sol)
             phi[idx] += pw.phi_sol[idx]
         end
-        _vel_apply_An_precomputed!(pw.Ap, model, pw.phi_sol, pw)
+        _vel_apply_An_precomputed!(pw.Ap, fs_d, pw.phi_sol, pw)
         @inbounds for idx in eachindex(b, pw.Ap)
             b[idx] -= pw.Ap[idx]
         end
@@ -1019,18 +1099,18 @@ function _vel_pcg_solve!(
     return phi
 end
 
-function _leray_project_matrices!(
+@noinline function _leray_project_matrices!(
         wR_out::AbstractMatrix{T},
         wZ_out::AbstractMatrix{T},
-        model::MetriplecticMHDVelocity{T},
+        g::_VelGeom{T},
+        w::_VelMHDWorkspace{T},
+        pw::_VelPCGWorkspace{T},
         n_mat::AbstractMatrix,
         wR_in::AbstractMatrix,
         wZ_in::AbstractMatrix,
         fn::String
 ) where {T}
-    fs_n = model.space.dynamical.n
-    w = model.work
-    pw = model.pcg_work
+    fs_n = g.fs_n
 
     # Validate all inputs BEFORE writing wR_out / wZ_out.
     @inbounds for idx in eachindex(n_mat)
@@ -1075,7 +1155,7 @@ function _leray_project_matrices!(
     # Power-of-2 normalization of n and coeff_q = (n / n_scale) * R3W_u keeps A_n * phi = rhs
     # exactly invariant while preventing overflow/underflow at extreme density or R scales.
     n_scale = ldexp(one(T), exponent(n_max))
-    R3W_u = model.R3W_u
+    R3W_u = g.R3W_u
     coeff_q = pw.coeff_q
     c_max = zero(T)
     @inbounds for idx in eachindex(n1_q, R3W_u, coeff_q)
@@ -1112,32 +1192,32 @@ function _leray_project_matrices!(
     end
 
     # rhs = dr.G' * M_{n R^3} * w_in_scaled = MwR * Dy - Dx' * MwZ
-    LinearAlgebra.mul!(w.tmp_qR_1R, model.X0T_1R, w.wR_mid)
-    LinearAlgebra.mul!(w.wR1_q, w.tmp_qR_1R, model.Y0_1R)
-    LinearAlgebra.mul!(w.tmp_qR_1Z, model.X0T_1Z, w.wZ_mid)
-    LinearAlgebra.mul!(w.wZ1_q, w.tmp_qR_1Z, model.Y0_1Z)
+    LinearAlgebra.mul!(w.tmp_qR_1R, g.X0T_1R, w.wR_mid)
+    LinearAlgebra.mul!(w.wR1_q, w.tmp_qR_1R, g.Y0_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, g.X0T_1Z, w.wZ_mid)
+    LinearAlgebra.mul!(w.wZ1_q, w.tmp_qR_1Z, g.Y0_1Z)
 
     @inbounds for idx in eachindex(w.q_buf1, coeff_q, w.wR1_q)
         w.q_buf1[idx] = coeff_q[idx] * w.wR1_q[idx]
     end
-    LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, model.Y0T_1R)
-    LinearAlgebra.mul!(w.tmp_1R, model.X0_1R, w.tmp_qR_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, g.Y0T_1R)
+    LinearAlgebra.mul!(w.tmp_1R, g.X0_1R, w.tmp_qR_1R)
 
     @inbounds for idx in eachindex(w.q_buf2, coeff_q, w.wZ1_q)
         w.q_buf2[idx] = coeff_q[idx] * w.wZ1_q[idx]
     end
-    LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, model.Y0T_1Z)
-    LinearAlgebra.mul!(w.tmp_1Z, model.X0_1Z, w.tmp_qR_1Z)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, g.Y0T_1Z)
+    LinearAlgebra.mul!(w.tmp_1Z, g.X0_1Z, w.tmp_qR_1Z)
 
-    LinearAlgebra.mul!(pw.rhs, w.tmp_1R, model.Dy)
-    LinearAlgebra.mul!(pw.rhs, model.DxT, w.tmp_1Z, -one(T), one(T))
+    LinearAlgebra.mul!(pw.rhs, w.tmp_1R, g.Dy)
+    LinearAlgebra.mul!(pw.rhs, g.DxT, w.tmp_1Z, -one(T), one(T))
 
     # Solve A_n * phi = rhs via preconditioned CG into w.tmp_d
-    _vel_pcg_solve!(w.tmp_d, model, fn)
+    _vel_pcg_solve!(w.tmp_d, g.fs_dir, pw, fn)
 
     # w_out = w_scale * dr.G * phi = w_scale * (phi * Dy', -Dx * phi)
-    LinearAlgebra.mul!(wR_out, w.tmp_d, model.DyT)
-    LinearAlgebra.mul!(wZ_out, model.Dx, w.tmp_d, -one(T), zero(T))
+    LinearAlgebra.mul!(wR_out, w.tmp_d, g.DyT)
+    LinearAlgebra.mul!(wZ_out, g.Dx, w.tmp_d, -one(T), zero(T))
     @inbounds for idx in eachindex(wR_out)
         wR_out[idx] *= w_scale
     end
@@ -1177,16 +1257,17 @@ julia> maximum(abs, m.complex.C * w_out) < 1e-13
 true
 ```
 """
-function leray_project!(
+@noinline function leray_project!(
         w_out::AbstractVector,
         model::MetriplecticMHDVelocity{T},
         n::AbstractVecOrMat,
         w_in::AbstractVector
 ) where {T}
     fn = "leray_project!"
-    sz_f = size(model.space.dynamical.n)
-    sz_1R = size(model.space.dynamical.wR)
-    sz_1Z = size(model.space.dynamical.wZ)
+    g = model.geom
+    sz_f = g.fs_n.sz
+    sz_1R = g.sz_1R
+    sz_1Z = g.sz_1Z
     nf = prod(sz_f)
     n1R = prod(sz_1R)
     n1Z = prod(sz_1Z)
@@ -1221,7 +1302,8 @@ function leray_project!(
     wR_out = reshape(view(w_out, 1:n1R), sz_1R)
     wZ_out = reshape(view(w_out, (n1R + 1):nw), sz_1Z)
 
-    _leray_project_matrices!(wR_out, wZ_out, model, n_mat, wR_in, wZ_in, fn)
+    _leray_project_matrices!(
+        wR_out, wZ_out, g, model.work, model.pcg_work, n_mat, wR_in, wZ_in, fn)
     return w_out
 end
 
@@ -1229,37 +1311,37 @@ end
 # Internal thermodynamic and vorticity projection kernels
 # ---------------------------------------------------------------------------
 
-function _vel_compute_functional_derivs!(
-        model::MetriplecticMHDVelocity{T},
+@noinline function _vel_compute_functional_derivs!(
+        g::_VelGeom{T},
         n_mat::AbstractMatrix,
         S_mat::AbstractMatrix,
         wR_mat::AbstractMatrix,
         wZ_mat::AbstractMatrix,
         w::_VelMHDWorkspace{R};
-        need_B::Bool = _vel_needs_type_b(model.dissipation)
+        need_B::Bool = false
 ) where {T, R}
-    fs_n = model.space.dynamical.n
+    fs_n = g.fs_n
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, n_mat)
     LinearAlgebra.mul!(w.n1_q, w.tmp_qR_f, fs_n.Y0)
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, S_mat)
     LinearAlgebra.mul!(w.S1_q, w.tmp_qR_f, fs_n.Y0)
 
-    LinearAlgebra.mul!(w.tmp_qR_1R, model.X0T_1R, wR_mat)
-    LinearAlgebra.mul!(w.wR1_q, w.tmp_qR_1R, model.Y0_1R)
-    LinearAlgebra.mul!(w.tmp_qR_1Z, model.X0T_1Z, wZ_mat)
-    LinearAlgebra.mul!(w.wZ1_q, w.tmp_qR_1Z, model.Y0_1Z)
+    LinearAlgebra.mul!(w.tmp_qR_1R, g.X0T_1R, wR_mat)
+    LinearAlgebra.mul!(w.wR1_q, w.tmp_qR_1R, g.Y0_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, g.X0T_1Z, wZ_mat)
+    LinearAlgebra.mul!(w.wZ1_q, w.tmp_qR_1Z, g.Y0_1Z)
 
     n_q = w.n1_q
     S_q = w.S1_q
     wR_q = w.wR1_q
     wZ_q = w.wZ1_q
-    R_q = model.R_q
-    W_V = model.W_V
+    R_q = g.R_q
+    W_V = g.W_V
     q_hA = w.q_buf1
     q_hB = w.q_buf2
     q_T = w.q_buf3
 
-    gamma = convert(R, model.gamma)
+    gamma = convert(R, g.gamma)
     gm1 = gamma - one(R)
     g_over_gm1 = gamma / gm1
     half = inv(convert(R, 2))
@@ -1293,16 +1375,29 @@ function _vel_compute_functional_derivs!(
         end
     end
 
-    _vel_project_load_V!(w.Hn_A_hat, w.load_buf, q_hA, fs_n, model.M_V_free, w)
+    _vel_project_load_V!(w.Hn_A_hat, w.load_buf, q_hA, fs_n, g.M_V_free, w)
     if need_B
-        _vel_project_load_V!(w.Hn_B_hat, w.load_buf, q_hB, fs_n, model.M_V_free, w)
+        _vel_project_load_V!(w.Hn_B_hat, w.load_buf, q_hB, fs_n, g.M_V_free, w)
     end
-    _vel_project_load_V!(w.T_hat, w.load_buf, q_T, fs_n, model.M_V_free, w)
+    _vel_project_load_V!(w.T_hat, w.load_buf, q_T, fs_n, g.M_V_free, w)
     return nothing
 end
 
-function _vel_compute_functional_derivs_and_jvp!(
+@inline function _vel_compute_functional_derivs!(
         model::MetriplecticMHDVelocity{T},
+        n_mat::AbstractMatrix,
+        S_mat::AbstractMatrix,
+        wR_mat::AbstractMatrix,
+        wZ_mat::AbstractMatrix,
+        w::_VelMHDWorkspace{R};
+        need_B::Bool = _vel_needs_type_b(model.dissipation)
+) where {T, R}
+    return _vel_compute_functional_derivs!(
+        model.geom, n_mat, S_mat, wR_mat, wZ_mat, w; need_B = need_B)
+end
+
+@noinline function _vel_compute_functional_derivs_and_jvp!(
+        g::_VelGeom{T},
         n_mat::AbstractMatrix,
         S_mat::AbstractMatrix,
         wR_mat::AbstractMatrix,
@@ -1312,9 +1407,9 @@ function _vel_compute_functional_derivs_and_jvp!(
         dwR_mat::AbstractMatrix,
         dwZ_mat::AbstractMatrix,
         w::_VelMHDWorkspace{R};
-        need_B::Bool = _vel_needs_type_b(model.dissipation)
+        need_B::Bool = false
 ) where {T, R}
-    fs_n = model.space.dynamical.n
+    fs_n = g.fs_n
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, n_mat)
     LinearAlgebra.mul!(w.n1_q, w.tmp_qR_f, fs_n.Y0)
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, S_mat)
@@ -1324,14 +1419,14 @@ function _vel_compute_functional_derivs_and_jvp!(
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, dS_mat)
     LinearAlgebra.mul!(w.dS_q, w.tmp_qR_f, fs_n.Y0)
 
-    LinearAlgebra.mul!(w.tmp_qR_1R, model.X0T_1R, wR_mat)
-    LinearAlgebra.mul!(w.wR1_q, w.tmp_qR_1R, model.Y0_1R)
-    LinearAlgebra.mul!(w.tmp_qR_1Z, model.X0T_1Z, wZ_mat)
-    LinearAlgebra.mul!(w.wZ1_q, w.tmp_qR_1Z, model.Y0_1Z)
-    LinearAlgebra.mul!(w.tmp_qR_1R, model.X0T_1R, dwR_mat)
-    LinearAlgebra.mul!(w.dwR_q, w.tmp_qR_1R, model.Y0_1R)
-    LinearAlgebra.mul!(w.tmp_qR_1Z, model.X0T_1Z, dwZ_mat)
-    LinearAlgebra.mul!(w.dwZ_q, w.tmp_qR_1Z, model.Y0_1Z)
+    LinearAlgebra.mul!(w.tmp_qR_1R, g.X0T_1R, wR_mat)
+    LinearAlgebra.mul!(w.wR1_q, w.tmp_qR_1R, g.Y0_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, g.X0T_1Z, wZ_mat)
+    LinearAlgebra.mul!(w.wZ1_q, w.tmp_qR_1Z, g.Y0_1Z)
+    LinearAlgebra.mul!(w.tmp_qR_1R, g.X0T_1R, dwR_mat)
+    LinearAlgebra.mul!(w.dwR_q, w.tmp_qR_1R, g.Y0_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, g.X0T_1Z, dwZ_mat)
+    LinearAlgebra.mul!(w.dwZ_q, w.tmp_qR_1Z, g.Y0_1Z)
 
     n_q = w.n1_q
     S_q = w.S1_q
@@ -1341,8 +1436,8 @@ function _vel_compute_functional_derivs_and_jvp!(
     wZ_q = w.wZ1_q
     dwR_q = w.dwR_q
     dwZ_q = w.dwZ_q
-    R_q = model.R_q
-    W_V = model.W_V
+    R_q = g.R_q
+    W_V = g.W_V
     q_hA = w.q_buf1
     q_hB = w.q_buf2
     q_T = w.q_buf3
@@ -1350,7 +1445,7 @@ function _vel_compute_functional_derivs_and_jvp!(
     q_dhB = w.q_buf5
     q_dT = w.q_buf6
 
-    gamma = convert(R, model.gamma)
+    gamma = convert(R, g.gamma)
     gm1 = gamma - one(R)
     g_over_gm1 = gamma / gm1
     half = inv(convert(R, 2))
@@ -1407,27 +1502,27 @@ function _vel_compute_functional_derivs_and_jvp!(
         end
     end
 
-    _vel_project_load_V!(w.Hn_A_hat, w.load_buf, q_hA, fs_n, model.M_V_free, w)
-    _vel_project_load_V!(w.dHn_A_hat, w.load_buf, q_dhA, fs_n, model.M_V_free, w)
+    _vel_project_load_V!(w.Hn_A_hat, w.load_buf, q_hA, fs_n, g.M_V_free, w)
+    _vel_project_load_V!(w.dHn_A_hat, w.load_buf, q_dhA, fs_n, g.M_V_free, w)
     if need_B
-        _vel_project_load_V!(w.Hn_B_hat, w.load_buf, q_hB, fs_n, model.M_V_free, w)
-        _vel_project_load_V!(w.dHn_B_hat, w.load_buf, q_dhB, fs_n, model.M_V_free, w)
+        _vel_project_load_V!(w.Hn_B_hat, w.load_buf, q_hB, fs_n, g.M_V_free, w)
+        _vel_project_load_V!(w.dHn_B_hat, w.load_buf, q_dhB, fs_n, g.M_V_free, w)
     end
-    _vel_project_load_V!(w.T_hat, w.load_buf, q_T, fs_n, model.M_V_free, w)
-    _vel_project_load_V!(w.dT_hat, w.load_buf, q_dT, fs_n, model.M_V_free, w)
+    _vel_project_load_V!(w.T_hat, w.load_buf, q_T, fs_n, g.M_V_free, w)
+    _vel_project_load_V!(w.dT_hat, w.load_buf, q_dT, fs_n, g.M_V_free, w)
     return nothing
 end
 
-function _vel_compute_dg_functional_derivs!(
-        model::MetriplecticMHDVelocity{T},
+@noinline function _vel_compute_dg_functional_derivs!(
+        g::_VelGeom{T},
         n1_mat::AbstractMatrix, S1_mat::AbstractMatrix,
         wR1_mat::AbstractMatrix, wZ1_mat::AbstractMatrix,
         n2_mat::AbstractMatrix, S2_mat::AbstractMatrix,
         wR2_mat::AbstractMatrix, wZ2_mat::AbstractMatrix,
         w::_VelMHDWorkspace{R};
-        need_B::Bool = _vel_needs_type_b(model.dissipation)
+        need_B::Bool = false
 ) where {T, R}
-    fs_n = model.space.dynamical.n
+    fs_n = g.fs_n
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, n1_mat)
     LinearAlgebra.mul!(w.n1_q, w.tmp_qR_f, fs_n.Y0)
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, S1_mat)
@@ -1437,14 +1532,14 @@ function _vel_compute_dg_functional_derivs!(
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, S2_mat)
     LinearAlgebra.mul!(w.S2_q, w.tmp_qR_f, fs_n.Y0)
 
-    LinearAlgebra.mul!(w.tmp_qR_1R, model.X0T_1R, wR1_mat)
-    LinearAlgebra.mul!(w.wR1_q, w.tmp_qR_1R, model.Y0_1R)
-    LinearAlgebra.mul!(w.tmp_qR_1Z, model.X0T_1Z, wZ1_mat)
-    LinearAlgebra.mul!(w.wZ1_q, w.tmp_qR_1Z, model.Y0_1Z)
-    LinearAlgebra.mul!(w.tmp_qR_1R, model.X0T_1R, wR2_mat)
-    LinearAlgebra.mul!(w.wR2_q, w.tmp_qR_1R, model.Y0_1R)
-    LinearAlgebra.mul!(w.tmp_qR_1Z, model.X0T_1Z, wZ2_mat)
-    LinearAlgebra.mul!(w.wZ2_q, w.tmp_qR_1Z, model.Y0_1Z)
+    LinearAlgebra.mul!(w.tmp_qR_1R, g.X0T_1R, wR1_mat)
+    LinearAlgebra.mul!(w.wR1_q, w.tmp_qR_1R, g.Y0_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, g.X0T_1Z, wZ1_mat)
+    LinearAlgebra.mul!(w.wZ1_q, w.tmp_qR_1Z, g.Y0_1Z)
+    LinearAlgebra.mul!(w.tmp_qR_1R, g.X0T_1R, wR2_mat)
+    LinearAlgebra.mul!(w.wR2_q, w.tmp_qR_1R, g.Y0_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, g.X0T_1Z, wZ2_mat)
+    LinearAlgebra.mul!(w.wZ2_q, w.tmp_qR_1Z, g.Y0_1Z)
 
     n1_q = w.n1_q
     S1_q = w.S1_q
@@ -1458,13 +1553,13 @@ function _vel_compute_dg_functional_derivs!(
     wZ2_q = w.wZ2_q
     wRm_q = w.wRm_q
     wZm_q = w.wZm_q
-    R_q = model.R_q
-    W_V = model.W_V
+    R_q = g.R_q
+    W_V = g.W_V
     q_hA = w.q_buf1
     q_hB = w.q_buf2
     q_T = w.q_buf3
 
-    gamma = convert(R, model.gamma)
+    gamma = convert(R, g.gamma)
     inv_gm1 = inv(gamma - one(R))
     half = inv(convert(R, 2))
     quarter = inv(convert(R, 4))
@@ -1498,16 +1593,16 @@ function _vel_compute_dg_functional_derivs!(
         q_T[i, j] = wv * T_b
     end
 
-    _vel_project_load_V!(w.Hn_A_hat, w.load_buf, q_hA, fs_n, model.M_V_free, w)
+    _vel_project_load_V!(w.Hn_A_hat, w.load_buf, q_hA, fs_n, g.M_V_free, w)
     if need_B
-        _vel_project_load_V!(w.Hn_B_hat, w.load_buf, q_hB, fs_n, model.M_V_free, w)
+        _vel_project_load_V!(w.Hn_B_hat, w.load_buf, q_hB, fs_n, g.M_V_free, w)
     end
-    _vel_project_load_V!(w.T_hat, w.load_buf, q_T, fs_n, model.M_V_free, w)
+    _vel_project_load_V!(w.T_hat, w.load_buf, q_T, fs_n, g.M_V_free, w)
     return nothing
 end
 
-function _vel_compute_dg_functional_derivs_and_jvp!(
-        model::MetriplecticMHDVelocity{T},
+@noinline function _vel_compute_dg_functional_derivs_and_jvp!(
+        g::_VelGeom{T},
         n1_mat::AbstractMatrix, S1_mat::AbstractMatrix,
         wR1_mat::AbstractMatrix, wZ1_mat::AbstractMatrix,
         n2_mat::AbstractMatrix, S2_mat::AbstractMatrix,
@@ -1515,9 +1610,9 @@ function _vel_compute_dg_functional_derivs_and_jvp!(
         dn_mat::AbstractMatrix, dS_mat::AbstractMatrix,
         dwR_mat::AbstractMatrix, dwZ_mat::AbstractMatrix,
         w::_VelMHDWorkspace{R};
-        need_B::Bool = _vel_needs_type_b(model.dissipation)
+        need_B::Bool = false
 ) where {T, R}
-    fs_n = model.space.dynamical.n
+    fs_n = g.fs_n
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, n1_mat)
     LinearAlgebra.mul!(w.n1_q, w.tmp_qR_f, fs_n.Y0)
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, S1_mat)
@@ -1531,18 +1626,18 @@ function _vel_compute_dg_functional_derivs_and_jvp!(
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, dS_mat)
     LinearAlgebra.mul!(w.dS_q, w.tmp_qR_f, fs_n.Y0)
 
-    LinearAlgebra.mul!(w.tmp_qR_1R, model.X0T_1R, wR1_mat)
-    LinearAlgebra.mul!(w.wR1_q, w.tmp_qR_1R, model.Y0_1R)
-    LinearAlgebra.mul!(w.tmp_qR_1Z, model.X0T_1Z, wZ1_mat)
-    LinearAlgebra.mul!(w.wZ1_q, w.tmp_qR_1Z, model.Y0_1Z)
-    LinearAlgebra.mul!(w.tmp_qR_1R, model.X0T_1R, wR2_mat)
-    LinearAlgebra.mul!(w.wR2_q, w.tmp_qR_1R, model.Y0_1R)
-    LinearAlgebra.mul!(w.tmp_qR_1Z, model.X0T_1Z, wZ2_mat)
-    LinearAlgebra.mul!(w.wZ2_q, w.tmp_qR_1Z, model.Y0_1Z)
-    LinearAlgebra.mul!(w.tmp_qR_1R, model.X0T_1R, dwR_mat)
-    LinearAlgebra.mul!(w.dwR_q, w.tmp_qR_1R, model.Y0_1R)
-    LinearAlgebra.mul!(w.tmp_qR_1Z, model.X0T_1Z, dwZ_mat)
-    LinearAlgebra.mul!(w.dwZ_q, w.tmp_qR_1Z, model.Y0_1Z)
+    LinearAlgebra.mul!(w.tmp_qR_1R, g.X0T_1R, wR1_mat)
+    LinearAlgebra.mul!(w.wR1_q, w.tmp_qR_1R, g.Y0_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, g.X0T_1Z, wZ1_mat)
+    LinearAlgebra.mul!(w.wZ1_q, w.tmp_qR_1Z, g.Y0_1Z)
+    LinearAlgebra.mul!(w.tmp_qR_1R, g.X0T_1R, wR2_mat)
+    LinearAlgebra.mul!(w.wR2_q, w.tmp_qR_1R, g.Y0_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, g.X0T_1Z, wZ2_mat)
+    LinearAlgebra.mul!(w.wZ2_q, w.tmp_qR_1Z, g.Y0_1Z)
+    LinearAlgebra.mul!(w.tmp_qR_1R, g.X0T_1R, dwR_mat)
+    LinearAlgebra.mul!(w.dwR_q, w.tmp_qR_1R, g.Y0_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, g.X0T_1Z, dwZ_mat)
+    LinearAlgebra.mul!(w.dwZ_q, w.tmp_qR_1Z, g.Y0_1Z)
 
     n1_q = w.n1_q
     S1_q = w.S1_q
@@ -1560,8 +1655,8 @@ function _vel_compute_dg_functional_derivs_and_jvp!(
     wZm_q = w.wZm_q
     dwR_q = w.dwR_q
     dwZ_q = w.dwZ_q
-    R_q = model.R_q
-    W_V = model.W_V
+    R_q = g.R_q
+    W_V = g.W_V
     q_hA = w.q_buf1
     q_hB = w.q_buf2
     q_T = w.q_buf3
@@ -1569,7 +1664,7 @@ function _vel_compute_dg_functional_derivs_and_jvp!(
     q_dhB = w.q_buf5
     q_dT = w.q_buf6
 
-    gamma = convert(R, model.gamma)
+    gamma = convert(R, g.gamma)
     inv_gm1 = inv(gamma - one(R))
     half = inv(convert(R, 2))
     quarter = inv(convert(R, 4))
@@ -1611,33 +1706,33 @@ function _vel_compute_dg_functional_derivs_and_jvp!(
         q_dT[i, j] = wv * dT_v
     end
 
-    _vel_project_load_V!(w.Hn_A_hat, w.load_buf, q_hA, fs_n, model.M_V_free, w)
-    _vel_project_load_V!(w.dHn_A_hat, w.load_buf, q_dhA, fs_n, model.M_V_free, w)
+    _vel_project_load_V!(w.Hn_A_hat, w.load_buf, q_hA, fs_n, g.M_V_free, w)
+    _vel_project_load_V!(w.dHn_A_hat, w.load_buf, q_dhA, fs_n, g.M_V_free, w)
     if need_B
-        _vel_project_load_V!(w.Hn_B_hat, w.load_buf, q_hB, fs_n, model.M_V_free, w)
-        _vel_project_load_V!(w.dHn_B_hat, w.load_buf, q_dhB, fs_n, model.M_V_free, w)
+        _vel_project_load_V!(w.Hn_B_hat, w.load_buf, q_hB, fs_n, g.M_V_free, w)
+        _vel_project_load_V!(w.dHn_B_hat, w.load_buf, q_dhB, fs_n, g.M_V_free, w)
     end
-    _vel_project_load_V!(w.T_hat, w.load_buf, q_T, fs_n, model.M_V_free, w)
-    _vel_project_load_V!(w.dT_hat, w.load_buf, q_dT, fs_n, model.M_V_free, w)
+    _vel_project_load_V!(w.T_hat, w.load_buf, q_T, fs_n, g.M_V_free, w)
+    _vel_project_load_V!(w.dT_hat, w.load_buf, q_dT, fs_n, g.M_V_free, w)
     return nothing
 end
 
 @inline function _vel_finish_varpi!(
         vp_hat::Matrix{R},
         vp_q::Matrix{R},
-        model::MetriplecticMHDVelocity{T},
+        g::_VelGeom{T},
         w::_VelMHDWorkspace{R}
 ) where {T, R}
-    LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, model.Y0T_1R)
-    LinearAlgebra.mul!(w.tmp_1R, model.X0_1R, w.tmp_qR_1R)
-    LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, model.Y0T_1Z)
-    LinearAlgebra.mul!(w.tmp_1Z, model.X0_1Z, w.tmp_qR_1Z)
+    LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, g.Y0T_1R)
+    LinearAlgebra.mul!(w.tmp_1R, g.X0_1R, w.tmp_qR_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, g.Y0T_1Z)
+    LinearAlgebra.mul!(w.tmp_1Z, g.X0_1Z, w.tmp_qR_1Z)
 
-    LinearAlgebra.mul!(w.tmp_d, w.tmp_1R, model.Dy)
-    LinearAlgebra.mul!(w.tmp_d, model.DxT, w.tmp_1Z, -one(R), one(R))
-    SimpleSplines.mass_solve!(vp_hat, model.M_dir_mu, w.tmp_d, w.work_dir)
+    LinearAlgebra.mul!(w.tmp_d, w.tmp_1R, g.Dy)
+    LinearAlgebra.mul!(w.tmp_d, g.DxT, w.tmp_1Z, -one(R), one(R))
+    SimpleSplines.mass_solve!(vp_hat, g.M_dir_mu, w.tmp_d, w.work_dir)
 
-    fs_d = model.fs_dir
+    fs_d = g.fs_dir
     LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X0T, vp_hat)
     LinearAlgebra.mul!(vp_q, w.tmp_qR_d, fs_d.Y0)
     return vp_q
@@ -1648,31 +1743,31 @@ end
 function _vel_compute_varpi!(
         vp_hat::Matrix{R},
         vp_q::Matrix{R},
-        model::MetriplecticMHDVelocity{T},
+        g::_VelGeom{T},
         n_q::Matrix{R},
         wR_q::Matrix{R},
         wZ_q::Matrix{R},
         w::_VelMHDWorkspace{R}
 ) where {T, R}
-    R3W_u = model.R3W_u
+    R3W_u = g.R3W_u
     @inbounds for idx in eachindex(w.q_buf1, w.q_buf2, n_q, R3W_u, wR_q, wZ_q)
         c = n_q[idx] * convert(R, R3W_u[idx])
         w.q_buf1[idx] = c * wR_q[idx]
         w.q_buf2[idx] = c * wZ_q[idx]
     end
-    return _vel_finish_varpi!(vp_hat, vp_q, model, w)
+    return _vel_finish_varpi!(vp_hat, vp_q, g, w)
 end
 
 # Compute midpoint canonical vorticity 0.5 * (varpi(n1, w1) + varpi(n2, w2)).
 function _vel_compute_varpi_mid!(
         vp_hat::Matrix{R},
         vp_q::Matrix{R},
-        model::MetriplecticMHDVelocity{T},
+        g::_VelGeom{T},
         n1_q::Matrix{R}, wR1_q::Matrix{R}, wZ1_q::Matrix{R},
         n2_q::Matrix{R}, wR2_q::Matrix{R}, wZ2_q::Matrix{R},
         w::_VelMHDWorkspace{R}
 ) where {T, R}
-    R3W_u = model.R3W_u
+    R3W_u = g.R3W_u
     half = inv(convert(R, 2))
     @inbounds for idx in eachindex(
         w.q_buf1, w.q_buf2, n1_q, wR1_q, wZ1_q, n2_q, wR2_q, wZ2_q, R3W_u)
@@ -1680,27 +1775,27 @@ function _vel_compute_varpi_mid!(
         w.q_buf1[idx] = c * (n1_q[idx] * wR1_q[idx] + n2_q[idx] * wR2_q[idx])
         w.q_buf2[idx] = c * (n1_q[idx] * wZ1_q[idx] + n2_q[idx] * wZ2_q[idx])
     end
-    return _vel_finish_varpi!(vp_hat, vp_q, model, w)
+    return _vel_finish_varpi!(vp_hat, vp_q, g, w)
 end
 
 # Compute directional derivative of varpi: scale * M_dir_mu^{-1} * dr.G' * (M_{dn R^3} w + M_{n R^3} dw).
 function _vel_compute_dvarpi!(
         dvp_hat::Matrix{R},
         dvp_q::Matrix{R},
-        model::MetriplecticMHDVelocity{T},
+        g::_VelGeom{T},
         n_q::Matrix{R}, wR_q::Matrix{R}, wZ_q::Matrix{R},
         dn_q::Matrix{R}, dwR_q::Matrix{R}, dwZ_q::Matrix{R},
         scale::R,
         w::_VelMHDWorkspace{R}
 ) where {T, R}
-    R3W_u = model.R3W_u
+    R3W_u = g.R3W_u
     @inbounds for idx in eachindex(
         w.q_buf1, w.q_buf2, n_q, wR_q, wZ_q, dn_q, dwR_q, dwZ_q, R3W_u)
         c = scale * convert(R, R3W_u[idx])
         w.q_buf1[idx] = c * (dn_q[idx] * wR_q[idx] + n_q[idx] * dwR_q[idx])
         w.q_buf2[idx] = c * (dn_q[idx] * wZ_q[idx] + n_q[idx] * dwZ_q[idx])
     end
-    return _vel_finish_varpi!(dvp_hat, dvp_q, model, w)
+    return _vel_finish_varpi!(dvp_hat, dvp_q, g, w)
 end
 
 # ---------------------------------------------------------------------------
@@ -1751,18 +1846,18 @@ end
 
 @inline function _vel_eval_w_grads!(
         wR_R::Matrix{R}, wR_Z::Matrix{R}, wZ_R::Matrix{R}, wZ_Z::Matrix{R},
-        model::MetriplecticMHDVelocity{T},
+        g::_VelGeom{T},
         wR_mat::AbstractMatrix, wZ_mat::AbstractMatrix,
         w::_VelMHDWorkspace{R}
 ) where {T, R}
-    LinearAlgebra.mul!(w.tmp_qR_1R, model.X1T_1R, wR_mat)
-    LinearAlgebra.mul!(wR_R, w.tmp_qR_1R, model.Y0_1R)
-    LinearAlgebra.mul!(w.tmp_qR_1R, model.X0T_1R, wR_mat)
-    LinearAlgebra.mul!(wR_Z, w.tmp_qR_1R, model.Y1_1R)
-    LinearAlgebra.mul!(w.tmp_qR_1Z, model.X1T_1Z, wZ_mat)
-    LinearAlgebra.mul!(wZ_R, w.tmp_qR_1Z, model.Y0_1Z)
-    LinearAlgebra.mul!(w.tmp_qR_1Z, model.X0T_1Z, wZ_mat)
-    LinearAlgebra.mul!(wZ_Z, w.tmp_qR_1Z, model.Y1_1Z)
+    LinearAlgebra.mul!(w.tmp_qR_1R, g.X1T_1R, wR_mat)
+    LinearAlgebra.mul!(wR_R, w.tmp_qR_1R, g.Y0_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1R, g.X0T_1R, wR_mat)
+    LinearAlgebra.mul!(wR_Z, w.tmp_qR_1R, g.Y1_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, g.X1T_1Z, wZ_mat)
+    LinearAlgebra.mul!(wZ_R, w.tmp_qR_1Z, g.Y0_1Z)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, g.X0T_1Z, wZ_mat)
+    LinearAlgebra.mul!(wZ_Z, w.tmp_qR_1Z, g.Y1_1Z)
     return nothing
 end
 
@@ -1770,43 +1865,43 @@ end
         rwR::AbstractMatrix, rwZ::AbstractMatrix,
         q_wR0::Matrix{R}, q_wRR::Matrix{R}, q_wRZ::Matrix{R},
         q_wZ0::Matrix{R}, q_wZR::Matrix{R}, q_wZZ::Matrix{R},
-        model::MetriplecticMHDVelocity{T}, w::_VelMHDWorkspace{R}
+        g::_VelGeom{T}, w::_VelMHDWorkspace{R}
 ) where {T, R}
-    LinearAlgebra.mul!(w.tmp_qR_1R, q_wR0, model.Y0T_1R)
-    LinearAlgebra.mul!(w.tmp_qR_1R, q_wRZ, model.Y1T_1R, one(R), one(R))
-    LinearAlgebra.mul!(w.tmp_1R, model.X0_1R, w.tmp_qR_1R)
-    LinearAlgebra.mul!(w.tmp_qR_1R, q_wRR, model.Y0T_1R)
-    LinearAlgebra.mul!(w.tmp_1R, model.X1_1R, w.tmp_qR_1R, one(R), one(R))
+    LinearAlgebra.mul!(w.tmp_qR_1R, q_wR0, g.Y0T_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1R, q_wRZ, g.Y1T_1R, one(R), one(R))
+    LinearAlgebra.mul!(w.tmp_1R, g.X0_1R, w.tmp_qR_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1R, q_wRR, g.Y0T_1R)
+    LinearAlgebra.mul!(w.tmp_1R, g.X1_1R, w.tmp_qR_1R, one(R), one(R))
     @inbounds for idx in eachindex(rwR, w.tmp_1R)
         rwR[idx] += w.tmp_1R[idx]
     end
 
-    LinearAlgebra.mul!(w.tmp_qR_1Z, q_wZ0, model.Y0T_1Z)
-    LinearAlgebra.mul!(w.tmp_qR_1Z, q_wZZ, model.Y1T_1Z, one(R), one(R))
-    LinearAlgebra.mul!(w.tmp_1Z, model.X0_1Z, w.tmp_qR_1Z)
-    LinearAlgebra.mul!(w.tmp_qR_1Z, q_wZR, model.Y0T_1Z)
-    LinearAlgebra.mul!(w.tmp_1Z, model.X1_1Z, w.tmp_qR_1Z, one(R), one(R))
+    LinearAlgebra.mul!(w.tmp_qR_1Z, q_wZ0, g.Y0T_1Z)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, q_wZZ, g.Y1T_1Z, one(R), one(R))
+    LinearAlgebra.mul!(w.tmp_1Z, g.X0_1Z, w.tmp_qR_1Z)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, q_wZR, g.Y0T_1Z)
+    LinearAlgebra.mul!(w.tmp_1Z, g.X1_1Z, w.tmp_qR_1Z, one(R), one(R))
     @inbounds for idx in eachindex(rwZ, w.tmp_1Z)
         rwZ[idx] += w.tmp_1Z[idx]
     end
     return nothing
 end
 
-function _add_vel_diss_residual!(
-        rn, rS, rwR, rwZ, model::MetriplecticMHDVelocity{T}, ::Nothing,
+@inline function _add_vel_diss_residual!(
+        rn, rS, rwR, rwZ, g::_VelGeom{T}, ::Nothing, pin_n::Bool,
         n_q, wR_q, wZ_q, wR_mat, wZ_mat, scale::R,
         w::_VelMHDWorkspace{R}, ::Type{R}
 ) where {T, R}
     return nothing
 end
 
-function _add_vel_diss_residual!(
-        rn, rS, rwR, rwZ, model::MetriplecticMHDVelocity{T}, diss::NewtonianViscosity{T},
+@noinline function _add_vel_diss_residual!(
+        rn, rS, rwR, rwZ, g::_VelGeom{T}, diss::NewtonianViscosity{T}, pin_n::Bool,
         n_q, wR_q, wZ_q, wR_mat, wZ_mat, scale::R,
         w::_VelMHDWorkspace{R}, ::Type{R}
 ) where {T, R}
-    fs_S = model.space.dynamical.S
-    _vel_eval_w_grads!(w.wR_R, w.wR_Z, w.wZ_R, w.wZ_Z, model, wR_mat, wZ_mat, w)
+    fs_S = g.fs_S
+    _vel_eval_w_grads!(w.wR_R, w.wR_Z, w.wZ_R, w.wZ_Z, g, wR_mat, wZ_mat, w)
     LinearAlgebra.mul!(w.tmp_qR_f, fs_S.X0T, w.T_hat)
     LinearAlgebra.mul!(w.Th_q, w.tmp_qR_f, fs_S.Y0)
 
@@ -1819,8 +1914,8 @@ function _add_vel_diss_residual!(
     # Use w.Hn_q temporarily for viscous heating integrand (not needed after ideal assembly)
     q_heat = w.Hn_q
 
-    R_q = model.R_q
-    W_V = model.W_V
+    R_q = g.R_q
+    W_V = g.W_V
     eta_R = convert(R, diss.eta)
     zb_R = convert(R, diss.zeta_b)
     two = convert(R, 2)
@@ -1871,17 +1966,17 @@ function _add_vel_diss_residual!(
     end
 
     _vel_assemble_newtonian_w!(
-        rwR, rwZ, q_wR0, q_wRR, q_wRZ, q_wZ0, q_wZR, q_wZZ, model, w)
+        rwR, rwZ, q_wR0, q_wRR, q_wRZ, q_wZ0, q_wZR, q_wZZ, g, w)
     _add_free_load_mu!(rS, q_heat, w.tmp_qR_f, w.rS_buf, fs_S)
     return nothing
 end
 
-function _add_vel_diss_residual!(
-        rn, rS, rwR, rwZ, model::MetriplecticMHDVelocity{T}, diss::OnsagerDiffusion{T},
+@noinline function _add_vel_diss_residual!(
+        rn, rS, rwR, rwZ, g::_VelGeom{T}, diss::OnsagerDiffusion{T}, pin_n::Bool,
         n_q, wR_q, wZ_q, wR_mat, wZ_mat, scale::R,
         w::_VelMHDWorkspace{R}, ::Type{R}
 ) where {T, R}
-    fs_n = model.space.dynamical.n
+    fs_n = g.fs_n
     is_type_a = diss.coupling === :type_a
     is_fickian = diss.cross_coupling === :fickian
     Hn_use = is_type_a ? w.Hn_A_hat : w.Hn_B_hat
@@ -1896,10 +1991,10 @@ function _add_vel_diss_residual!(
     qs_Z = w.q_buf5
     qs_0 = w.q_buf6
 
-    W_V = model.W_V
+    W_V = g.W_V
     D_R = convert(R, diss.D)
     kap_R = convert(R, diss.kappa)
-    inv_gm1 = inv(convert(R, model.gamma) - one(R))
+    inv_gm1 = inv(convert(R, g.gamma) - one(R))
     nanR = convert(R, NaN)
     Q_R, Q_Z = size(n_q)
 
@@ -1954,16 +2049,16 @@ function _add_vel_diss_residual!(
 
     # Type A velocity-momentum coupling: +v * div(J_m) = -v * ndot_diff -> -M_{ndot_diff R^3} * w
     if is_type_a
-        _vel_solve_ndot!(w.ndot, model, w.rn_diff, w)
+        _vel_solve_ndot!(w.ndot, g, pin_n, w.rn_diff, w)
         LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, w.ndot)
         LinearAlgebra.mul!(w.ndot_q, w.tmp_qR_f, fs_n.Y0)
-        R3W_u = model.R3W_u
+        R3W_u = g.R3W_u
         neg_scale = -scale
         @inbounds for idx in eachindex(w.q_buf1, w.ndot_q, R3W_u, wR_q)
             w.q_buf1[idx] = (neg_scale * convert(R, R3W_u[idx])) * w.ndot_q[idx] * wR_q[idx]
         end
-        LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, model.Y0T_1R)
-        LinearAlgebra.mul!(w.tmp_1R, model.X0_1R, w.tmp_qR_1R)
+        LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, g.Y0T_1R)
+        LinearAlgebra.mul!(w.tmp_1R, g.X0_1R, w.tmp_qR_1R)
         @inbounds for idx in eachindex(rwR, w.tmp_1R)
             rwR[idx] += w.tmp_1R[idx]
         end
@@ -1971,8 +2066,8 @@ function _add_vel_diss_residual!(
         @inbounds for idx in eachindex(w.q_buf2, w.ndot_q, R3W_u, wZ_q)
             w.q_buf2[idx] = (neg_scale * convert(R, R3W_u[idx])) * w.ndot_q[idx] * wZ_q[idx]
         end
-        LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, model.Y0T_1Z)
-        LinearAlgebra.mul!(w.tmp_1Z, model.X0_1Z, w.tmp_qR_1Z)
+        LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, g.Y0T_1Z)
+        LinearAlgebra.mul!(w.tmp_1Z, g.X0_1Z, w.tmp_qR_1Z)
         @inbounds for idx in eachindex(rwZ, w.tmp_1Z)
             rwZ[idx] += w.tmp_1Z[idx]
         end
@@ -1981,36 +2076,36 @@ function _add_vel_diss_residual!(
 end
 
 @inline function _apply_vel_comp_residual!(
-        ::Tuple{}, rn, rS, rwR, rwZ, model, n_q, wR_q, wZ_q, wR_mat, wZ_mat,
+        ::Tuple{}, rn, rS, rwR, rwZ, g, pin_n::Bool, n_q, wR_q, wZ_q, wR_mat, wZ_mat,
         scale::R, w::_VelMHDWorkspace{R}, ::Type{R}
 ) where {R}
     return nothing
 end
 
 @inline function _apply_vel_comp_residual!(
-        ops::Tuple, rn, rS, rwR, rwZ, model, n_q, wR_q, wZ_q, wR_mat, wZ_mat,
+        ops::Tuple, rn, rS, rwR, rwZ, g, pin_n::Bool, n_q, wR_q, wZ_q, wR_mat, wZ_mat,
         scale::R, w::_VelMHDWorkspace{R}, ::Type{R}
 ) where {R}
     _add_vel_diss_residual!(
-        rn, rS, rwR, rwZ, model, first(ops),
+        rn, rS, rwR, rwZ, g, first(ops), pin_n,
         n_q, wR_q, wZ_q, wR_mat, wZ_mat, scale, w, R)
     return _apply_vel_comp_residual!(
-        Base.tail(ops), rn, rS, rwR, rwZ, model,
+        Base.tail(ops), rn, rS, rwR, rwZ, g, pin_n,
         n_q, wR_q, wZ_q, wR_mat, wZ_mat, scale, w, R)
 end
 
 @inline function _add_vel_diss_residual!(
-        rn, rS, rwR, rwZ, model::MetriplecticMHDVelocity{T}, diss::CompositeDissipation,
+        rn, rS, rwR, rwZ, g::_VelGeom{T}, diss::CompositeDissipation, pin_n::Bool,
         n_q, wR_q, wZ_q, wR_mat, wZ_mat, scale::R,
         w::_VelMHDWorkspace{R}, ::Type{R}
 ) where {T, R}
     return _apply_vel_comp_residual!(
-        diss.operators, rn, rS, rwR, rwZ, model,
+        diss.operators, rn, rS, rwR, rwZ, g, pin_n,
         n_q, wR_q, wZ_q, wR_mat, wZ_mat, scale, w, R)
 end
 
-function _add_vel_diss_jvp!(
-        Jvn, JvS, JvwR, JvwZ, model::MetriplecticMHDVelocity{T}, ::Nothing,
+@inline function _add_vel_diss_jvp!(
+        Jvn, JvS, JvwR, JvwZ, g::_VelGeom{T}, ::Nothing, pin_n::Bool,
         n_q, wR_q, wZ_q, wR_mat, wZ_mat,
         dn_q, dwR_q, dwZ_q, dwR_mat, dwZ_mat,
         scale::R, n_scale::R, w_scale::R, w::_VelMHDWorkspace{R}, ::Type{R}
@@ -2018,15 +2113,15 @@ function _add_vel_diss_jvp!(
     return nothing
 end
 
-function _add_vel_diss_jvp!(
-        Jvn, JvS, JvwR, JvwZ, model::MetriplecticMHDVelocity{T}, diss::NewtonianViscosity{T},
+@noinline function _add_vel_diss_jvp!(
+        Jvn, JvS, JvwR, JvwZ, g::_VelGeom{T}, diss::NewtonianViscosity{T}, pin_n::Bool,
         n_q, wR_q, wZ_q, wR_mat, wZ_mat,
         dn_q, dwR_q, dwZ_q, dwR_mat, dwZ_mat,
         scale::R, n_scale::R, w_scale::R, w::_VelMHDWorkspace{R}, ::Type{R}
 ) where {T, R}
-    fs_S = model.space.dynamical.S
-    _vel_eval_w_grads!(w.wR_R, w.wR_Z, w.wZ_R, w.wZ_Z, model, wR_mat, wZ_mat, w)
-    _vel_eval_w_grads!(w.dwR_R, w.dwR_Z, w.dwZ_R, w.dwZ_Z, model, dwR_mat, dwZ_mat, w)
+    fs_S = g.fs_S
+    _vel_eval_w_grads!(w.wR_R, w.wR_Z, w.wZ_R, w.wZ_Z, g, wR_mat, wZ_mat, w)
+    _vel_eval_w_grads!(w.dwR_R, w.dwR_Z, w.dwZ_R, w.dwZ_Z, g, dwR_mat, dwZ_mat, w)
     LinearAlgebra.mul!(w.tmp_qR_f, fs_S.X0T, w.T_hat)
     LinearAlgebra.mul!(w.Th_q, w.tmp_qR_f, fs_S.Y0)
     LinearAlgebra.mul!(w.tmp_qR_f, fs_S.X0T, w.dT_hat)
@@ -2040,8 +2135,8 @@ function _add_vel_diss_jvp!(
     q_wZZ = w.q_buf6
     q_heat = w.Hn_q
 
-    R_q = model.R_q
-    W_V = model.W_V
+    R_q = g.R_q
+    W_V = g.W_V
     eta_R = convert(R, diss.eta)
     zb_R = convert(R, diss.zeta_b)
     two = convert(R, 2)
@@ -2116,18 +2211,18 @@ function _add_vel_diss_jvp!(
     end
 
     _vel_assemble_newtonian_w!(
-        JvwR, JvwZ, q_wR0, q_wRR, q_wRZ, q_wZ0, q_wZR, q_wZZ, model, w)
+        JvwR, JvwZ, q_wR0, q_wRR, q_wRZ, q_wZ0, q_wZR, q_wZZ, g, w)
     _add_free_load_mu!(JvS, q_heat, w.tmp_qR_f, w.rS_buf, fs_S)
     return nothing
 end
 
-function _add_vel_diss_jvp!(
-        Jvn, JvS, JvwR, JvwZ, model::MetriplecticMHDVelocity{T}, diss::OnsagerDiffusion{T},
+@noinline function _add_vel_diss_jvp!(
+        Jvn, JvS, JvwR, JvwZ, g::_VelGeom{T}, diss::OnsagerDiffusion{T}, pin_n::Bool,
         n_q, wR_q, wZ_q, wR_mat, wZ_mat,
         dn_q, dwR_q, dwZ_q, dwR_mat, dwZ_mat,
         scale::R, n_scale::R, w_scale::R, w::_VelMHDWorkspace{R}, ::Type{R}
 ) where {T, R}
-    fs_n = model.space.dynamical.n
+    fs_n = g.fs_n
     is_type_a = diss.coupling === :type_a
     is_fickian = diss.cross_coupling === :fickian
     Hn_use = is_type_a ? w.Hn_A_hat : w.Hn_B_hat
@@ -2149,10 +2244,10 @@ function _add_vel_diss_jvp!(
     qm_Z = w.wR_Z
     qm_0 = w.wZ_R
 
-    W_V = model.W_V
+    W_V = g.W_V
     D_R = convert(R, diss.D)
     kap_R = convert(R, diss.kappa)
-    inv_gm1 = inv(convert(R, model.gamma) - one(R))
+    inv_gm1 = inv(convert(R, g.gamma) - one(R))
     nanR = convert(R, NaN)
     Q_R, Q_Z = size(n_q)
 
@@ -2242,22 +2337,22 @@ function _add_vel_diss_jvp!(
     # -scale * (M_{d(ndot_diff) R^3} * w + w_scale * M_{ndot_diff R^3} * dw)
     if is_type_a
         _onsager_assemble_free!(w.rn_diff, qm_R, qm_Z, qm_0, w.tmp_qR_f, fs_n)
-        _vel_solve_ndot!(w.ndot, model, w.rn_diff, w)
-        _vel_solve_ndot!(w.dndot, model, w.drn_diff, w)
+        _vel_solve_ndot!(w.ndot, g, pin_n, w.rn_diff, w)
+        _vel_solve_ndot!(w.dndot, g, pin_n, w.drn_diff, w)
         LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, w.ndot)
         LinearAlgebra.mul!(w.ndot_q, w.tmp_qR_f, fs_n.Y0)
         LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, w.dndot)
         LinearAlgebra.mul!(w.dndot_q, w.tmp_qR_f, fs_n.Y0)
 
-        R3W_u = model.R3W_u
+        R3W_u = g.R3W_u
         neg_scale = -scale
         @inbounds for idx in eachindex(w.q_buf1, w.dndot_q, w.ndot_q, wR_q, dwR_q, R3W_u)
             w.q_buf1[idx] = (neg_scale * convert(R, R3W_u[idx])) *
                             (w.dndot_q[idx] * wR_q[idx] +
                              w_scale * w.ndot_q[idx] * dwR_q[idx])
         end
-        LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, model.Y0T_1R)
-        LinearAlgebra.mul!(w.tmp_1R, model.X0_1R, w.tmp_qR_1R)
+        LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, g.Y0T_1R)
+        LinearAlgebra.mul!(w.tmp_1R, g.X0_1R, w.tmp_qR_1R)
         @inbounds for idx in eachindex(JvwR, w.tmp_1R)
             JvwR[idx] += w.tmp_1R[idx]
         end
@@ -2267,8 +2362,8 @@ function _add_vel_diss_jvp!(
                             (w.dndot_q[idx] * wZ_q[idx] +
                              w_scale * w.ndot_q[idx] * dwZ_q[idx])
         end
-        LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, model.Y0T_1Z)
-        LinearAlgebra.mul!(w.tmp_1Z, model.X0_1Z, w.tmp_qR_1Z)
+        LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, g.Y0T_1Z)
+        LinearAlgebra.mul!(w.tmp_1Z, g.X0_1Z, w.tmp_qR_1Z)
         @inbounds for idx in eachindex(JvwZ, w.tmp_1Z)
             JvwZ[idx] += w.tmp_1Z[idx]
         end
@@ -2277,7 +2372,7 @@ function _add_vel_diss_jvp!(
 end
 
 @inline function _apply_vel_comp_jvp!(
-        ::Tuple{}, Jvn, JvS, JvwR, JvwZ, model,
+        ::Tuple{}, Jvn, JvS, JvwR, JvwZ, g, pin_n::Bool,
         n_q, wR_q, wZ_q, wR_mat, wZ_mat,
         dn_q, dwR_q, dwZ_q, dwR_mat, dwZ_mat,
         scale::R, n_scale::R, w_scale::R, w::_VelMHDWorkspace{R}, ::Type{R}
@@ -2286,31 +2381,31 @@ end
 end
 
 @inline function _apply_vel_comp_jvp!(
-        ops::Tuple, Jvn, JvS, JvwR, JvwZ, model,
+        ops::Tuple, Jvn, JvS, JvwR, JvwZ, g, pin_n::Bool,
         n_q, wR_q, wZ_q, wR_mat, wZ_mat,
         dn_q, dwR_q, dwZ_q, dwR_mat, dwZ_mat,
         scale::R, n_scale::R, w_scale::R, w::_VelMHDWorkspace{R}, ::Type{R}
 ) where {R}
     _add_vel_diss_jvp!(
-        Jvn, JvS, JvwR, JvwZ, model, first(ops),
+        Jvn, JvS, JvwR, JvwZ, g, first(ops), pin_n,
         n_q, wR_q, wZ_q, wR_mat, wZ_mat,
         dn_q, dwR_q, dwZ_q, dwR_mat, dwZ_mat,
         scale, n_scale, w_scale, w, R)
     return _apply_vel_comp_jvp!(
-        Base.tail(ops), Jvn, JvS, JvwR, JvwZ, model,
+        Base.tail(ops), Jvn, JvS, JvwR, JvwZ, g, pin_n,
         n_q, wR_q, wZ_q, wR_mat, wZ_mat,
         dn_q, dwR_q, dwZ_q, dwR_mat, dwZ_mat,
         scale, n_scale, w_scale, w, R)
 end
 
 @inline function _add_vel_diss_jvp!(
-        Jvn, JvS, JvwR, JvwZ, model::MetriplecticMHDVelocity{T}, diss::CompositeDissipation,
+        Jvn, JvS, JvwR, JvwZ, g::_VelGeom{T}, diss::CompositeDissipation, pin_n::Bool,
         n_q, wR_q, wZ_q, wR_mat, wZ_mat,
         dn_q, dwR_q, dwZ_q, dwR_mat, dwZ_mat,
         scale::R, n_scale::R, w_scale::R, w::_VelMHDWorkspace{R}, ::Type{R}
 ) where {T, R}
     return _apply_vel_comp_jvp!(
-        diss.operators, Jvn, JvS, JvwR, JvwZ, model,
+        diss.operators, Jvn, JvS, JvwR, JvwZ, g, pin_n,
         n_q, wR_q, wZ_q, wR_mat, wZ_mat,
         dn_q, dwR_q, dwZ_q, dwR_mat, dwZ_mat,
         scale, n_scale, w_scale, w, R)
@@ -2321,18 +2416,15 @@ end
 # time_reversal!, project_constraints!, invariants
 # ---------------------------------------------------------------------------
 
-function mass_apply!(
-        out::AbstractVector, model::MetriplecticMHDVelocity{T}, u::AbstractVector
-) where {T}
-    n = state_length(model)
-    _check_mt_vec("mass_apply!", "u", u, n)
-    _check_mt_out("mass_apply!", "out", out, n, T, eltype(u))
-    _arrays_alias(out, u) && _throw_mt_alias("mass_apply!", "u")
-
-    R = _mt_work_eltype(T, eltype(out))
-    w = _get_vel_scratch(model, R)
-    u_w = _promote_mt_vec(u, R)
-    lay = model.layout
+@noinline function _vel_mass_apply!(
+        out::AbstractVector,
+        g::_VelGeom{T},
+        lay::FieldLayout{5, 4, 1},
+        u_w::AbstractVector,
+        w::_VelMHDWorkspace{R},
+        pin_n::Bool,
+        pin_S::Bool
+) where {T, R}
     nf = length(lay)
     uf = view(u_w, 1:nf)
     of = view(out, 1:nf)
@@ -2348,30 +2440,44 @@ function mass_apply!(
     wZ_out = field_view(of, lay, :wZ)
     lam_out = field_view(of, lay, :lambda)
 
-    _apply_mass!(n_out, w.tmp_f, model.M_R_V, model.M_Z_fT, n_in)
-    _apply_mass!(S_out, w.tmp_f, model.M_R_V, model.M_Z_fT, S_in)
-    _vel_pin_wall_n(model) && _mt_zero_boundary!(n_out)
-    _vel_pin_wall_S(model) && _mt_zero_boundary!(S_out)
-    _apply_mass!(wR_out, w.tmp_1R, model.M_1RR_R3, model.M_1RZ_T, wR_in)
-    _apply_mass!(wZ_out, w.tmp_1Z, model.M_1ZR_R3, model.M_1ZZ_T, wZ_in)
+    _apply_mass!(n_out, w.tmp_f, g.M_R_V, g.M_Z_fT, n_in)
+    _apply_mass!(S_out, w.tmp_f, g.M_R_V, g.M_Z_fT, S_in)
+    pin_n && _mt_zero_boundary!(n_out)
+    pin_S && _mt_zero_boundary!(S_out)
+    _apply_mass!(wR_out, w.tmp_1R, g.M_1RR_R3, g.M_1RZ_T, wR_in)
+    _apply_mass!(wZ_out, w.tmp_1Z, g.M_1ZR_R3, g.M_1ZZ_T, wZ_in)
     fill!(lam_out, zero(eltype(out)))
-    @inbounds out[n] = zero(eltype(out))
+    @inbounds out[nf + 1] = zero(eltype(out))
     return out
 end
 
-function residual!(
-        r::AbstractVector, model::MetriplecticMHDVelocity{T}, u::AbstractVector
+@noinline function mass_apply!(
+        out::AbstractVector, model::MetriplecticMHDVelocity{T}, u::AbstractVector
 ) where {T}
-    n_tot = state_length(model)
-    _check_mt_vec("residual!", "u", u, n_tot)
-    _check_mt_out("residual!", "r", r, n_tot, T, eltype(u))
-    _arrays_alias(r, u) && _throw_mt_alias("residual!", "u")
+    n = state_length(model)
+    _check_mt_vec("mass_apply!", "u", u, n)
+    _check_mt_out("mass_apply!", "out", out, n, T, eltype(u))
+    _arrays_alias(out, u) && _throw_mt_alias("mass_apply!", "u")
 
-    R = _mt_work_eltype(T, eltype(r))
+    R = _mt_work_eltype(T, eltype(out))
     w = _get_vel_scratch(model, R)
     u_w = _promote_mt_vec(u, R)
-    lay = model.layout
+    return _vel_mass_apply!(
+        out, model.geom, model.layout, u_w, w,
+        _vel_pin_wall_n(model), _vel_pin_wall_S(model))
+end
+
+@noinline function _vel_rev_residual!(
+        r::AbstractVector,
+        g::_VelGeom{T},
+        lay::FieldLayout{5, 4, 1},
+        u_w::AbstractVector,
+        w::_VelMHDWorkspace{R},
+        need_B::Bool,
+        pin_n::Bool
+) where {T, R}
     nf = length(lay)
+    n_tot = nf + 1
     uf = view(u_w, 1:nf)
     rf = view(r, 1:nf)
 
@@ -2388,15 +2494,15 @@ function residual!(
     rwZ = field_view(rf, lay, :wZ)
     rlam = field_view(rf, lay, :lambda)
 
-    fs_n = model.space.dynamical.n
-    _vel_compute_functional_derivs!(model, n_in, S_in, wR_in, wZ_in, w)
+    fs_n = g.fs_n
+    _vel_compute_functional_derivs!(g, n_in, S_in, wR_in, wZ_in, w; need_B = need_B)
     n_q = w.n1_q
     S_q = w.S1_q
     wR_q = w.wR1_q
     wZ_q = w.wZ1_q
-    R2W_u = model.R2W_u
-    R3W_u = model.R3W_u
-    W_u = model.W_u
+    R2W_u = g.R2W_u
+    R3W_u = g.R3W_u
+    W_u = g.W_u
 
     # Ideal scalar advection: r_n[psi] = +int n R^2 (wR psi_R + wZ psi_Z) dR dZ
     @inbounds for idx in eachindex(w.q_buf1, R2W_u, n_q, wR_q, wZ_q)
@@ -2422,12 +2528,12 @@ function residual!(
     copyto!(rS, w.rS_buf)
 
     # Ideal mass-rate projection ndot_ideal (interior-pinned when wall_bc = :dirichlet pins n)
-    _vel_solve_ndot!(w.ndot, model, w.rn_ideal, w)
+    _vel_solve_ndot!(w.ndot, g, pin_n, w.rn_ideal, w)
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, w.ndot)
     LinearAlgebra.mul!(w.ndot_q, w.tmp_qR_f, fs_n.Y0)
 
     # Weak canonical vorticity varpi = M_dir_mu^{-1} * dr.G' * M_{n R^3} * w
-    _vel_compute_varpi!(w.vp_hat, w.vp_q, model, n_q, wR_q, wZ_q, w)
+    _vel_compute_varpi!(w.vp_hat, w.vp_q, g, n_q, wR_q, wZ_q, w)
 
     # Gradients of Hn_A_hat and T_hat
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X1T, w.Hn_A_hat)
@@ -2450,22 +2556,22 @@ function residual!(
                         convert(R, R2W_u[idx]) *
                         (n_q[idx] * w.Hn_Z[idx] + S_q[idx] * w.Th_Z[idx])
     end
-    LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, model.Y0T_1R)
-    LinearAlgebra.mul!(w.tmp_1R, model.X0_1R, w.tmp_qR_1R)
-    LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, model.Y0T_1Z)
-    LinearAlgebra.mul!(w.tmp_1Z, model.X0_1Z, w.tmp_qR_1Z)
+    LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, g.Y0T_1R)
+    LinearAlgebra.mul!(w.tmp_1R, g.X0_1R, w.tmp_qR_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, g.Y0T_1Z)
+    LinearAlgebra.mul!(w.tmp_1Z, g.X0_1Z, w.tmp_qR_1Z)
 
-    _apply_mass!(w.tmp_2, w.tmp_2b, model.M_2R, model.M_2Z_T, lam_in)
-    LinearAlgebra.mul!(w.tmp_1R, model.DxT, w.tmp_2, one(R), one(R))
-    LinearAlgebra.mul!(w.tmp_1Z, w.tmp_2, model.Dy, one(R), one(R))
+    _apply_mass!(w.tmp_2, w.tmp_2b, g.M_2R, g.M_2Z_T, lam_in)
+    LinearAlgebra.mul!(w.tmp_1R, g.DxT, w.tmp_2, one(R), one(R))
+    LinearAlgebra.mul!(w.tmp_1Z, w.tmp_2, g.Dy, one(R), one(R))
     copyto!(rwR, w.tmp_1R)
     copyto!(rwZ, w.tmp_1Z)
 
     # Strong divergence constraint + constant-mode lambda gauge
-    LinearAlgebra.mul!(w.tmp_2, model.Dx, wR_in)
-    LinearAlgebra.mul!(w.tmp_2, wZ_in, model.DyT, one(R), one(R))
-    _apply_mass!(w.tmp_2b, w.tmp_2c, model.M_2R, model.M_2Z_T, w.tmp_2)
-    iota2 = model.iota2
+    LinearAlgebra.mul!(w.tmp_2, g.Dx, wR_in)
+    LinearAlgebra.mul!(w.tmp_2, wZ_in, g.DyT, one(R), one(R))
+    _apply_mass!(w.tmp_2b, w.tmp_2c, g.M_2R, g.M_2Z_T, w.tmp_2)
+    iota2 = g.iota2
     @inbounds for idx in eachindex(rlam, w.tmp_2b, iota2)
         rlam[idx] = w.tmp_2b[idx] + mug * convert(R, iota2[idx])
     end
@@ -2474,40 +2580,66 @@ function residual!(
         lam_mean += convert(R, iota2[idx]) * lam_in[idx]
     end
     @inbounds r[n_tot] = lam_mean
+    return nothing
+end
 
-    # Active velocity-variable dissipation brackets
-    _add_vel_diss_residual!(
-        rn, rS, rwR, rwZ, model, model.dissipation,
-        n_q, wR_q, wZ_q, wR_in, wZ_in, one(R), w, R)
+@noinline function residual!(
+        r::AbstractVector, model::MetriplecticMHDVelocity{T}, u::AbstractVector
+) where {T}
+    n_tot = state_length(model)
+    _check_mt_vec("residual!", "u", u, n_tot)
+    _check_mt_out("residual!", "r", r, n_tot, T, eltype(u))
+    _arrays_alias(r, u) && _throw_mt_alias("residual!", "u")
 
-    if _vel_pin_wall_n(model)
-        _mt_set_boundary_residual!(rn, n_in, model.space.dynamical.n.lift)
+    R = _mt_work_eltype(T, eltype(r))
+    w = _get_vel_scratch(model, R)
+    u_w = _promote_mt_vec(u, R)
+    lay = model.layout
+    g = model.geom
+    pin_n = _vel_pin_wall_n(model)
+    pin_S = _vel_pin_wall_S(model)
+
+    _vel_rev_residual!(r, g, lay, u_w, w, _vel_needs_type_b(model.dissipation), pin_n)
+
+    if model.dissipation !== nothing
+        nf = length(lay)
+        uf = view(u_w, 1:nf)
+        rf = view(r, 1:nf)
+        _add_vel_diss_residual!(
+            field_view(rf, lay, :n), field_view(rf, lay, :S),
+            field_view(rf, lay, :wR), field_view(rf, lay, :wZ),
+            g, model.dissipation, pin_n,
+            w.n1_q, w.wR1_q, w.wZ1_q,
+            field_view(uf, lay, :wR), field_view(uf, lay, :wZ), one(R), w, R)
     end
-    if _vel_pin_wall_S(model)
-        _mt_set_boundary_residual!(rS, S_in, model.space.dynamical.S.lift)
+
+    if pin_n
+        nf = length(lay)
+        _mt_set_boundary_residual!(
+            field_view(view(r, 1:nf), lay, :n),
+            field_view(view(u_w, 1:nf), lay, :n), g.n_lift)
+    end
+    if pin_S
+        nf = length(lay)
+        _mt_set_boundary_residual!(
+            field_view(view(r, 1:nf), lay, :S),
+            field_view(view(u_w, 1:nf), lay, :S), g.S_lift)
     end
     return r
 end
 
-function jvp!(
+@noinline function _vel_rev_jvp!(
         Jv::AbstractVector,
-        model::MetriplecticMHDVelocity{T},
-        u::AbstractVector,
-        v::AbstractVector
-) where {T}
-    n_tot = state_length(model)
-    _check_mt_vec("jvp!", "u", u, n_tot)
-    _check_mt_vec("jvp!", "v", v, n_tot)
-    _check_mt_out("jvp!", "Jv", Jv, n_tot, T, eltype(u), eltype(v))
-    _arrays_alias(Jv, u) && _throw_mt_alias("jvp!", "u")
-    _arrays_alias(Jv, v) && _throw_mt_alias("jvp!", "v")
-
-    R = _mt_work_eltype(T, eltype(Jv))
-    w = _get_vel_scratch(model, R)
-    u_w = _promote_mt_vec(u, R)
-    v_w = _promote_mt_vec(v, R)
-    lay = model.layout
+        g::_VelGeom{T},
+        lay::FieldLayout{5, 4, 1},
+        u_w::AbstractVector,
+        v_w::AbstractVector,
+        w::_VelMHDWorkspace{R},
+        need_B::Bool,
+        pin_n::Bool
+) where {T, R}
     nf = length(lay)
+    n_tot = nf + 1
     uf = view(u_w, 1:nf)
     vf = view(v_w, 1:nf)
     jf = view(Jv, 1:nf)
@@ -2530,9 +2662,9 @@ function jvp!(
     JvwZ = field_view(jf, lay, :wZ)
     Jvlam = field_view(jf, lay, :lambda)
 
-    fs_n = model.space.dynamical.n
+    fs_n = g.fs_n
     _vel_compute_functional_derivs_and_jvp!(
-        model, n_in, S_in, wR_in, wZ_in, dn_in, dS_in, dwR_in, dwZ_in, w)
+        g, n_in, S_in, wR_in, wZ_in, dn_in, dS_in, dwR_in, dwZ_in, w; need_B = need_B)
     n_q = w.n1_q
     S_q = w.S1_q
     dn_q = w.dn_q
@@ -2541,9 +2673,9 @@ function jvp!(
     wZ_q = w.wZ1_q
     dwR_q = w.dwR_q
     dwZ_q = w.dwZ_q
-    R2W_u = model.R2W_u
-    R3W_u = model.R3W_u
-    W_u = model.W_u
+    R2W_u = g.R2W_u
+    R3W_u = g.R3W_u
+    W_u = g.W_u
 
     # Primal and tangent ideal scalar advection
     @inbounds for idx in eachindex(w.q_buf1, R2W_u, n_q, dn_q, wR_q, wZ_q, dwR_q, dwZ_q)
@@ -2575,16 +2707,16 @@ function jvp!(
     LinearAlgebra.mul!(w.rS_buf, fs_n.X0, w.tmp_qR_f, one(R), one(R))
     copyto!(JvS, w.rS_buf)
 
-    _vel_solve_ndot!(w.ndot, model, w.rn_ideal, w)
-    _vel_solve_ndot!(w.dndot, model, w.drn_ideal, w)
+    _vel_solve_ndot!(w.ndot, g, pin_n, w.rn_ideal, w)
+    _vel_solve_ndot!(w.dndot, g, pin_n, w.drn_ideal, w)
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, w.ndot)
     LinearAlgebra.mul!(w.ndot_q, w.tmp_qR_f, fs_n.Y0)
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, w.dndot)
     LinearAlgebra.mul!(w.dndot_q, w.tmp_qR_f, fs_n.Y0)
 
-    _vel_compute_varpi!(w.vp_hat, w.vp_q, model, n_q, wR_q, wZ_q, w)
+    _vel_compute_varpi!(w.vp_hat, w.vp_q, g, n_q, wR_q, wZ_q, w)
     _vel_compute_dvarpi!(
-        w.dvp_hat, w.dvp_q, model, n_q, wR_q, wZ_q, dn_q, dwR_q, dwZ_q, one(R), w)
+        w.dvp_hat, w.dvp_q, g, n_q, wR_q, wZ_q, dn_q, dwR_q, dwZ_q, one(R), w)
 
     # Gradients of primal & tangent Hn_A_hat and T_hat
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X1T, w.Hn_A_hat)
@@ -2618,21 +2750,21 @@ function jvp!(
                         r2w * (dn_q[idx] * w.Hn_Z[idx] + n_q[idx] * w.dHn_Z[idx] +
                          dS_q[idx] * w.Th_Z[idx] + S_q[idx] * w.dTh_Z[idx])
     end
-    LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, model.Y0T_1R)
-    LinearAlgebra.mul!(w.tmp_1R, model.X0_1R, w.tmp_qR_1R)
-    LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, model.Y0T_1Z)
-    LinearAlgebra.mul!(w.tmp_1Z, model.X0_1Z, w.tmp_qR_1Z)
+    LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, g.Y0T_1R)
+    LinearAlgebra.mul!(w.tmp_1R, g.X0_1R, w.tmp_qR_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, g.Y0T_1Z)
+    LinearAlgebra.mul!(w.tmp_1Z, g.X0_1Z, w.tmp_qR_1Z)
 
-    _apply_mass!(w.tmp_2, w.tmp_2b, model.M_2R, model.M_2Z_T, dlam_in)
-    LinearAlgebra.mul!(w.tmp_1R, model.DxT, w.tmp_2, one(R), one(R))
-    LinearAlgebra.mul!(w.tmp_1Z, w.tmp_2, model.Dy, one(R), one(R))
+    _apply_mass!(w.tmp_2, w.tmp_2b, g.M_2R, g.M_2Z_T, dlam_in)
+    LinearAlgebra.mul!(w.tmp_1R, g.DxT, w.tmp_2, one(R), one(R))
+    LinearAlgebra.mul!(w.tmp_1Z, w.tmp_2, g.Dy, one(R), one(R))
     copyto!(JvwR, w.tmp_1R)
     copyto!(JvwZ, w.tmp_1Z)
 
-    LinearAlgebra.mul!(w.tmp_2, model.Dx, dwR_in)
-    LinearAlgebra.mul!(w.tmp_2, dwZ_in, model.DyT, one(R), one(R))
-    _apply_mass!(w.tmp_2b, w.tmp_2c, model.M_2R, model.M_2Z_T, w.tmp_2)
-    iota2 = model.iota2
+    LinearAlgebra.mul!(w.tmp_2, g.Dx, dwR_in)
+    LinearAlgebra.mul!(w.tmp_2, dwZ_in, g.DyT, one(R), one(R))
+    _apply_mass!(w.tmp_2b, w.tmp_2c, g.M_2R, g.M_2Z_T, w.tmp_2)
+    iota2 = g.iota2
     @inbounds for idx in eachindex(Jvlam, w.tmp_2b, iota2)
         Jvlam[idx] = w.tmp_2b[idx] + dmug * convert(R, iota2[idx])
     end
@@ -2641,44 +2773,77 @@ function jvp!(
         dlam_mean += convert(R, iota2[idx]) * dlam_in[idx]
     end
     @inbounds Jv[n_tot] = dlam_mean
+    return nothing
+end
 
-    _add_vel_diss_jvp!(
-        Jvn, JvS, JvwR, JvwZ, model, model.dissipation,
-        n_q, wR_q, wZ_q, wR_in, wZ_in,
-        dn_q, dwR_q, dwZ_q, dwR_in, dwZ_in,
-        one(R), one(R), one(R), w, R)
+@noinline function jvp!(
+        Jv::AbstractVector,
+        model::MetriplecticMHDVelocity{T},
+        u::AbstractVector,
+        v::AbstractVector
+) where {T}
+    n_tot = state_length(model)
+    _check_mt_vec("jvp!", "u", u, n_tot)
+    _check_mt_vec("jvp!", "v", v, n_tot)
+    _check_mt_out("jvp!", "Jv", Jv, n_tot, T, eltype(u), eltype(v))
+    _arrays_alias(Jv, u) && _throw_mt_alias("jvp!", "u")
+    _arrays_alias(Jv, v) && _throw_mt_alias("jvp!", "v")
 
-    _vel_pin_wall_n(model) && _mt_set_boundary_jvp!(Jvn, dn_in)
-    _vel_pin_wall_S(model) && _mt_set_boundary_jvp!(JvS, dS_in)
+    R = _mt_work_eltype(T, eltype(Jv))
+    w = _get_vel_scratch(model, R)
+    u_w = _promote_mt_vec(u, R)
+    v_w = _promote_mt_vec(v, R)
+    lay = model.layout
+    g = model.geom
+    pin_n = _vel_pin_wall_n(model)
+    pin_S = _vel_pin_wall_S(model)
+
+    _vel_rev_jvp!(Jv, g, lay, u_w, v_w, w, _vel_needs_type_b(model.dissipation), pin_n)
+
+    if model.dissipation !== nothing
+        nf = length(lay)
+        uf = view(u_w, 1:nf)
+        vf = view(v_w, 1:nf)
+        jf = view(Jv, 1:nf)
+        _add_vel_diss_jvp!(
+            field_view(jf, lay, :n), field_view(jf, lay, :S),
+            field_view(jf, lay, :wR), field_view(jf, lay, :wZ),
+            g, model.dissipation, pin_n,
+            w.n1_q, w.wR1_q, w.wZ1_q,
+            field_view(uf, lay, :wR), field_view(uf, lay, :wZ),
+            w.dn_q, w.dwR_q, w.dwZ_q,
+            field_view(vf, lay, :wR), field_view(vf, lay, :wZ),
+            one(R), one(R), one(R), w, R)
+    end
+
+    if pin_n
+        nf = length(lay)
+        _mt_set_boundary_jvp!(
+            field_view(view(Jv, 1:nf), lay, :n),
+            field_view(view(v_w, 1:nf), lay, :n))
+    end
+    if pin_S
+        nf = length(lay)
+        _mt_set_boundary_jvp!(
+            field_view(view(Jv, 1:nf), lay, :S),
+            field_view(view(v_w, 1:nf), lay, :S))
+    end
     return Jv
 end
 
-function dg_residual!(
+@noinline function _vel_rev_dg_residual!(
         F::AbstractVector,
-        model::MetriplecticMHDVelocity{T},
-        u_prev::AbstractVector,
-        u_next::AbstractVector,
-        dt::Real
-) where {T}
-    n_tot = state_length(model)
-    _check_mt_vec("dg_residual!", "u_prev", u_prev, n_tot)
-    _check_mt_vec("dg_residual!", "u_next", u_next, n_tot)
-    _check_dg_dt("dg_residual!", dt)
-    _check_mt_out(
-        "dg_residual!", "F", F, n_tot, T, eltype(u_prev), eltype(u_next), typeof(dt))
-    _arrays_alias(F, u_prev) && _throw_mt_alias("dg_residual!", "u_prev")
-    _arrays_alias(F, u_next) && _throw_mt_alias("dg_residual!", "u_next")
-
-    R = _mt_work_eltype(T, eltype(F))
-    w = _get_vel_scratch(model, R)
-    up_w = _promote_mt_vec(u_prev, R)
-    un_w = _promote_mt_vec(u_next, R)
-    lay = model.layout
+        g::_VelGeom{T},
+        lay::FieldLayout{5, 4, 1},
+        up_w::AbstractVector,
+        un_w::AbstractVector,
+        w::_VelMHDWorkspace{R},
+        dt_R::R,
+        need_B::Bool,
+        pin_n::Bool
+) where {T, R}
     nf = length(lay)
-    dt_R = convert(R, dt)
-    half = inv(convert(R, 2))
-    c_bc = half * dt_R
-
+    n_tot = nf + 1
     upf = view(up_w, 1:nf)
     unf = view(un_w, 1:nf)
     Ff = view(F, 1:nf)
@@ -2701,15 +2866,16 @@ function dg_residual!(
     FwZ = field_view(Ff, lay, :wZ)
     Flam = field_view(Ff, lay, :lambda)
 
-    fs_n = model.space.dynamical.n
-    _vel_compute_dg_functional_derivs!(model, n1, S1, wR1, wZ1, n2, S2, wR2, wZ2, w)
+    fs_n = g.fs_n
+    _vel_compute_dg_functional_derivs!(
+        g, n1, S1, wR1, wZ1, n2, S2, wR2, wZ2, w; need_B = need_B)
     nm_q = w.nm_q
     Sm_q = w.Sm_q
     wRm_q = w.wRm_q
     wZm_q = w.wZm_q
-    R2W_u = model.R2W_u
-    R3W_u = model.R3W_u
-    W_u = model.W_u
+    R2W_u = g.R2W_u
+    R3W_u = g.R3W_u
+    W_u = g.W_u
 
     # Ideal scalar advection at midpoint
     @inbounds for idx in eachindex(w.q_buf1, R2W_u, nm_q, wRm_q, wZm_q)
@@ -2725,7 +2891,7 @@ function dg_residual!(
     @inbounds for idx in eachindex(w.tmp_f, n1, n2)
         w.tmp_f[idx] = n2[idx] - n1[idx]
     end
-    _apply_mass!(Fn, w.tmp_f2, model.M_R_V, model.M_Z_fT, w.tmp_f)
+    _apply_mass!(Fn, w.tmp_f2, g.M_R_V, g.M_Z_fT, w.tmp_f)
     @inbounds for idx in eachindex(Fn, w.rn_ideal)
         Fn[idx] -= dt_R * w.rn_ideal[idx]
     end
@@ -2743,17 +2909,17 @@ function dg_residual!(
     @inbounds for idx in eachindex(w.tmp_f, S1, S2)
         w.tmp_f[idx] = S2[idx] - S1[idx]
     end
-    _apply_mass!(FS, w.tmp_f2, model.M_R_V, model.M_Z_fT, w.tmp_f)
+    _apply_mass!(FS, w.tmp_f2, g.M_R_V, g.M_Z_fT, w.tmp_f)
     @inbounds for idx in eachindex(FS, w.rS_buf)
         FS[idx] -= dt_R * w.rS_buf[idx]
     end
 
-    _vel_solve_ndot!(w.ndot, model, w.rn_ideal, w)
+    _vel_solve_ndot!(w.ndot, g, pin_n, w.rn_ideal, w)
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, w.ndot)
     LinearAlgebra.mul!(w.ndot_q, w.tmp_qR_f, fs_n.Y0)
 
     _vel_compute_varpi_mid!(
-        w.vp_hat, w.vp_q, model,
+        w.vp_hat, w.vp_q, g,
         w.n1_q, w.wR1_q, w.wZ1_q, w.n2_q, w.wR2_q, w.wZ2_q, w)
 
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X1T, w.Hn_A_hat)
@@ -2779,22 +2945,22 @@ function dg_residual!(
         w.q_buf1[idx] = nm_q[idx] * r3w * (w.wR2_q[idx] - w.wR1_q[idx]) - dt_R * rwR_q
         w.q_buf2[idx] = nm_q[idx] * r3w * (w.wZ2_q[idx] - w.wZ1_q[idx]) - dt_R * rwZ_q
     end
-    LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, model.Y0T_1R)
-    LinearAlgebra.mul!(w.tmp_1R, model.X0_1R, w.tmp_qR_1R)
-    LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, model.Y0T_1Z)
-    LinearAlgebra.mul!(w.tmp_1Z, model.X0_1Z, w.tmp_qR_1Z)
+    LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, g.Y0T_1R)
+    LinearAlgebra.mul!(w.tmp_1R, g.X0_1R, w.tmp_qR_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, g.Y0T_1Z)
+    LinearAlgebra.mul!(w.tmp_1Z, g.X0_1Z, w.tmp_qR_1Z)
 
-    _apply_mass!(w.tmp_2, w.tmp_2b, model.M_2R, model.M_2Z_T, lam2)
-    LinearAlgebra.mul!(w.tmp_1R, model.DxT, w.tmp_2, -dt_R, one(R))
-    LinearAlgebra.mul!(w.tmp_1Z, w.tmp_2, model.Dy, -dt_R, one(R))
+    _apply_mass!(w.tmp_2, w.tmp_2b, g.M_2R, g.M_2Z_T, lam2)
+    LinearAlgebra.mul!(w.tmp_1R, g.DxT, w.tmp_2, -dt_R, one(R))
+    LinearAlgebra.mul!(w.tmp_1Z, w.tmp_2, g.Dy, -dt_R, one(R))
     copyto!(FwR, w.tmp_1R)
     copyto!(FwZ, w.tmp_1Z)
 
     # Algebraic constraint and constant-mode lambda gauge at u_next
-    LinearAlgebra.mul!(w.tmp_2, model.Dx, wR2)
-    LinearAlgebra.mul!(w.tmp_2, wZ2, model.DyT, one(R), one(R))
-    _apply_mass!(w.tmp_2b, w.tmp_2c, model.M_2R, model.M_2Z_T, w.tmp_2)
-    iota2 = model.iota2
+    LinearAlgebra.mul!(w.tmp_2, g.Dx, wR2)
+    LinearAlgebra.mul!(w.tmp_2, wZ2, g.DyT, one(R), one(R))
+    _apply_mass!(w.tmp_2b, w.tmp_2c, g.M_2R, g.M_2Z_T, w.tmp_2)
+    iota2 = g.iota2
     @inbounds for idx in eachindex(Flam, w.tmp_2b, iota2)
         Flam[idx] = -dt_R * (w.tmp_2b[idx] + mug2 * convert(R, iota2[idx]))
     end
@@ -2803,8 +2969,49 @@ function dg_residual!(
         lam_mean += convert(R, iota2[idx]) * lam2[idx]
     end
     @inbounds F[n_tot] = -dt_R * lam_mean
+    return nothing
+end
+
+@noinline function dg_residual!(
+        F::AbstractVector,
+        model::MetriplecticMHDVelocity{T},
+        u_prev::AbstractVector,
+        u_next::AbstractVector,
+        dt::Real
+) where {T}
+    n_tot = state_length(model)
+    _check_mt_vec("dg_residual!", "u_prev", u_prev, n_tot)
+    _check_mt_vec("dg_residual!", "u_next", u_next, n_tot)
+    _check_dg_dt("dg_residual!", dt)
+    _check_mt_out(
+        "dg_residual!", "F", F, n_tot, T, eltype(u_prev), eltype(u_next), typeof(dt))
+    _arrays_alias(F, u_prev) && _throw_mt_alias("dg_residual!", "u_prev")
+    _arrays_alias(F, u_next) && _throw_mt_alias("dg_residual!", "u_next")
+
+    R = _mt_work_eltype(T, eltype(F))
+    w = _get_vel_scratch(model, R)
+    up_w = _promote_mt_vec(u_prev, R)
+    un_w = _promote_mt_vec(u_next, R)
+    lay = model.layout
+    g = model.geom
+    dt_R = convert(R, dt)
+    half = inv(convert(R, 2))
+    c_bc = half * dt_R
+    pin_n = _vel_pin_wall_n(model)
+    pin_S = _vel_pin_wall_S(model)
+
+    _vel_rev_dg_residual!(
+        F, g, lay, up_w, un_w, w, dt_R, _vel_needs_type_b(model.dissipation), pin_n)
 
     if model.dissipation !== nothing
+        nf = length(lay)
+        upf = view(up_w, 1:nf)
+        unf = view(un_w, 1:nf)
+        Ff = view(F, 1:nf)
+        wR1 = field_view(upf, lay, :wR)
+        wZ1 = field_view(upf, lay, :wZ)
+        wR2 = field_view(unf, lay, :wR)
+        wZ2 = field_view(unf, lay, :wZ)
         @inbounds for idx in eachindex(w.wR_mid, wR1, wR2)
             w.wR_mid[idx] = half * wR1[idx] + half * wR2[idx]
         end
@@ -2812,49 +3019,42 @@ function dg_residual!(
             w.wZ_mid[idx] = half * wZ1[idx] + half * wZ2[idx]
         end
         _add_vel_diss_residual!(
-            Fn, FS, FwR, FwZ, model, model.dissipation,
-            nm_q, wRm_q, wZm_q, w.wR_mid, w.wZ_mid, -dt_R, w, R)
+            field_view(Ff, lay, :n), field_view(Ff, lay, :S),
+            field_view(Ff, lay, :wR), field_view(Ff, lay, :wZ),
+            g, model.dissipation, pin_n,
+            w.nm_q, w.wRm_q, w.wZm_q, w.wR_mid, w.wZ_mid, -dt_R, w, R)
     end
 
-    if _vel_pin_wall_n(model)
-        _mt_set_boundary_dg_residual!(Fn, n2, model.space.dynamical.n.lift, c_bc)
+    if pin_n
+        nf = length(lay)
+        _mt_set_boundary_dg_residual!(
+            field_view(view(F, 1:nf), lay, :n),
+            field_view(view(un_w, 1:nf), lay, :n), g.n_lift, c_bc)
     end
-    if _vel_pin_wall_S(model)
-        _mt_set_boundary_dg_residual!(FS, S2, model.space.dynamical.S.lift, c_bc)
+    if pin_S
+        nf = length(lay)
+        _mt_set_boundary_dg_residual!(
+            field_view(view(F, 1:nf), lay, :S),
+            field_view(view(un_w, 1:nf), lay, :S), g.S_lift, c_bc)
     end
     return F
 end
 
-function dg_jvp!(
+@noinline function _vel_rev_dg_jvp!(
         Jv::AbstractVector,
-        model::MetriplecticMHDVelocity{T},
-        u_prev::AbstractVector,
-        u_next::AbstractVector,
-        v::AbstractVector,
-        dt::Real
-) where {T}
-    n_tot = state_length(model)
-    _check_mt_vec("dg_jvp!", "u_prev", u_prev, n_tot)
-    _check_mt_vec("dg_jvp!", "u_next", u_next, n_tot)
-    _check_mt_vec("dg_jvp!", "v", v, n_tot)
-    _check_dg_dt("dg_jvp!", dt)
-    _check_mt_out(
-        "dg_jvp!", "Jv", Jv, n_tot, T, eltype(u_prev), eltype(u_next), eltype(v), typeof(dt))
-    _arrays_alias(Jv, u_prev) && _throw_mt_alias("dg_jvp!", "u_prev")
-    _arrays_alias(Jv, u_next) && _throw_mt_alias("dg_jvp!", "u_next")
-    _arrays_alias(Jv, v) && _throw_mt_alias("dg_jvp!", "v")
-
-    R = _mt_work_eltype(T, eltype(Jv))
-    w = _get_vel_scratch(model, R)
-    up_w = _promote_mt_vec(u_prev, R)
-    un_w = _promote_mt_vec(u_next, R)
-    v_w = _promote_mt_vec(v, R)
-    lay = model.layout
+        g::_VelGeom{T},
+        lay::FieldLayout{5, 4, 1},
+        up_w::AbstractVector,
+        un_w::AbstractVector,
+        v_w::AbstractVector,
+        w::_VelMHDWorkspace{R},
+        dt_R::R,
+        need_B::Bool,
+        pin_n::Bool
+) where {T, R}
     nf = length(lay)
-    dt_R = convert(R, dt)
+    n_tot = nf + 1
     half = inv(convert(R, 2))
-    c_bc = half * dt_R
-
     upf = view(up_w, 1:nf)
     unf = view(un_w, 1:nf)
     vf = view(v_w, 1:nf)
@@ -2883,9 +3083,9 @@ function dg_jvp!(
     JvwZ = field_view(jf, lay, :wZ)
     Jvlam = field_view(jf, lay, :lambda)
 
-    fs_n = model.space.dynamical.n
+    fs_n = g.fs_n
     _vel_compute_dg_functional_derivs_and_jvp!(
-        model, n1, S1, wR1, wZ1, n2, S2, wR2, wZ2, dn, dS, dwR, dwZ, w)
+        g, n1, S1, wR1, wZ1, n2, S2, wR2, wZ2, dn, dS, dwR, dwZ, w; need_B = need_B)
     nm_q = w.nm_q
     Sm_q = w.Sm_q
     dn_q = w.dn_q
@@ -2894,9 +3094,9 @@ function dg_jvp!(
     wZm_q = w.wZm_q
     dwR_q = w.dwR_q
     dwZ_q = w.dwZ_q
-    R2W_u = model.R2W_u
-    R3W_u = model.R3W_u
-    W_u = model.W_u
+    R2W_u = g.R2W_u
+    R3W_u = g.R3W_u
+    W_u = g.W_u
 
     # Primal and tangent ideal scalar advection at midpoint (d(n_mid) = 0.5*dn, d(w_mid) = 0.5*dw)
     @inbounds for idx in eachindex(w.q_buf1, R2W_u, nm_q, dn_q, wRm_q, wZm_q, dwR_q, dwZ_q)
@@ -2916,7 +3116,7 @@ function dg_jvp!(
     LinearAlgebra.mul!(w.tmp_qR_f, w.q_buf4, fs_n.Y1T)
     LinearAlgebra.mul!(w.drn_ideal, fs_n.X0, w.tmp_qR_f, one(R), one(R))
 
-    _apply_mass!(Jvn, w.tmp_f, model.M_R_V, model.M_Z_fT, dn)
+    _apply_mass!(Jvn, w.tmp_f, g.M_R_V, g.M_Z_fT, dn)
     @inbounds for idx in eachindex(Jvn, w.drn_ideal)
         Jvn[idx] -= dt_R * w.drn_ideal[idx]
     end
@@ -2931,23 +3131,23 @@ function dg_jvp!(
     LinearAlgebra.mul!(w.tmp_qR_f, w.q_buf2, fs_n.Y1T)
     LinearAlgebra.mul!(w.rS_buf, fs_n.X0, w.tmp_qR_f, one(R), one(R))
 
-    _apply_mass!(JvS, w.tmp_f, model.M_R_V, model.M_Z_fT, dS)
+    _apply_mass!(JvS, w.tmp_f, g.M_R_V, g.M_Z_fT, dS)
     @inbounds for idx in eachindex(JvS, w.rS_buf)
         JvS[idx] -= dt_R * w.rS_buf[idx]
     end
 
-    _vel_solve_ndot!(w.ndot, model, w.rn_ideal, w)
-    _vel_solve_ndot!(w.dndot, model, w.drn_ideal, w)
+    _vel_solve_ndot!(w.ndot, g, pin_n, w.rn_ideal, w)
+    _vel_solve_ndot!(w.dndot, g, pin_n, w.drn_ideal, w)
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, w.ndot)
     LinearAlgebra.mul!(w.ndot_q, w.tmp_qR_f, fs_n.Y0)
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X0T, w.dndot)
     LinearAlgebra.mul!(w.dndot_q, w.tmp_qR_f, fs_n.Y0)
 
     _vel_compute_varpi_mid!(
-        w.vp_hat, w.vp_q, model,
+        w.vp_hat, w.vp_q, g,
         w.n1_q, w.wR1_q, w.wZ1_q, w.n2_q, w.wR2_q, w.wZ2_q, w)
     _vel_compute_dvarpi!(
-        w.dvp_hat, w.dvp_q, model,
+        w.dvp_hat, w.dvp_q, g,
         w.n2_q, w.wR2_q, w.wZ2_q, dn_q, dwR_q, dwZ_q, half, w)
 
     LinearAlgebra.mul!(w.tmp_qR_f, fs_n.X1T, w.Hn_A_hat)
@@ -2985,21 +3185,21 @@ function dg_jvp!(
         w.q_buf2[idx] = r3w * (half * dn_q[idx] * (w.wZ2_q[idx] - w.wZ1_q[idx]) +
                          nm_q[idx] * dwZ_q[idx]) - dt_R * drwZ_q
     end
-    LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, model.Y0T_1R)
-    LinearAlgebra.mul!(w.tmp_1R, model.X0_1R, w.tmp_qR_1R)
-    LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, model.Y0T_1Z)
-    LinearAlgebra.mul!(w.tmp_1Z, model.X0_1Z, w.tmp_qR_1Z)
+    LinearAlgebra.mul!(w.tmp_qR_1R, w.q_buf1, g.Y0T_1R)
+    LinearAlgebra.mul!(w.tmp_1R, g.X0_1R, w.tmp_qR_1R)
+    LinearAlgebra.mul!(w.tmp_qR_1Z, w.q_buf2, g.Y0T_1Z)
+    LinearAlgebra.mul!(w.tmp_1Z, g.X0_1Z, w.tmp_qR_1Z)
 
-    _apply_mass!(w.tmp_2, w.tmp_2b, model.M_2R, model.M_2Z_T, dlam)
-    LinearAlgebra.mul!(w.tmp_1R, model.DxT, w.tmp_2, -dt_R, one(R))
-    LinearAlgebra.mul!(w.tmp_1Z, w.tmp_2, model.Dy, -dt_R, one(R))
+    _apply_mass!(w.tmp_2, w.tmp_2b, g.M_2R, g.M_2Z_T, dlam)
+    LinearAlgebra.mul!(w.tmp_1R, g.DxT, w.tmp_2, -dt_R, one(R))
+    LinearAlgebra.mul!(w.tmp_1Z, w.tmp_2, g.Dy, -dt_R, one(R))
     copyto!(JvwR, w.tmp_1R)
     copyto!(JvwZ, w.tmp_1Z)
 
-    LinearAlgebra.mul!(w.tmp_2, model.Dx, dwR)
-    LinearAlgebra.mul!(w.tmp_2, dwZ, model.DyT, one(R), one(R))
-    _apply_mass!(w.tmp_2b, w.tmp_2c, model.M_2R, model.M_2Z_T, w.tmp_2)
-    iota2 = model.iota2
+    LinearAlgebra.mul!(w.tmp_2, g.Dx, dwR)
+    LinearAlgebra.mul!(w.tmp_2, dwZ, g.DyT, one(R), one(R))
+    _apply_mass!(w.tmp_2b, w.tmp_2c, g.M_2R, g.M_2Z_T, w.tmp_2)
+    iota2 = g.iota2
     @inbounds for idx in eachindex(Jvlam, w.tmp_2b, iota2)
         Jvlam[idx] = -dt_R * (w.tmp_2b[idx] + dmug * convert(R, iota2[idx]))
     end
@@ -3008,8 +3208,54 @@ function dg_jvp!(
         dlam_mean += convert(R, iota2[idx]) * dlam[idx]
     end
     @inbounds Jv[n_tot] = -dt_R * dlam_mean
+    return nothing
+end
+
+@noinline function dg_jvp!(
+        Jv::AbstractVector,
+        model::MetriplecticMHDVelocity{T},
+        u_prev::AbstractVector,
+        u_next::AbstractVector,
+        v::AbstractVector,
+        dt::Real
+) where {T}
+    n_tot = state_length(model)
+    _check_mt_vec("dg_jvp!", "u_prev", u_prev, n_tot)
+    _check_mt_vec("dg_jvp!", "u_next", u_next, n_tot)
+    _check_mt_vec("dg_jvp!", "v", v, n_tot)
+    _check_dg_dt("dg_jvp!", dt)
+    _check_mt_out(
+        "dg_jvp!", "Jv", Jv, n_tot, T, eltype(u_prev), eltype(u_next), eltype(v), typeof(dt))
+    _arrays_alias(Jv, u_prev) && _throw_mt_alias("dg_jvp!", "u_prev")
+    _arrays_alias(Jv, u_next) && _throw_mt_alias("dg_jvp!", "u_next")
+    _arrays_alias(Jv, v) && _throw_mt_alias("dg_jvp!", "v")
+
+    R = _mt_work_eltype(T, eltype(Jv))
+    w = _get_vel_scratch(model, R)
+    up_w = _promote_mt_vec(u_prev, R)
+    un_w = _promote_mt_vec(u_next, R)
+    v_w = _promote_mt_vec(v, R)
+    lay = model.layout
+    g = model.geom
+    dt_R = convert(R, dt)
+    half = inv(convert(R, 2))
+    c_bc = half * dt_R
+    pin_n = _vel_pin_wall_n(model)
+    pin_S = _vel_pin_wall_S(model)
+
+    _vel_rev_dg_jvp!(
+        Jv, g, lay, up_w, un_w, v_w, w, dt_R, _vel_needs_type_b(model.dissipation), pin_n)
 
     if model.dissipation !== nothing
+        nf = length(lay)
+        upf = view(up_w, 1:nf)
+        unf = view(un_w, 1:nf)
+        vf = view(v_w, 1:nf)
+        jf = view(Jv, 1:nf)
+        wR1 = field_view(upf, lay, :wR)
+        wZ1 = field_view(upf, lay, :wZ)
+        wR2 = field_view(unf, lay, :wR)
+        wZ2 = field_view(unf, lay, :wZ)
         @inbounds for idx in eachindex(w.wR_mid, wR1, wR2)
             w.wR_mid[idx] = half * wR1[idx] + half * wR2[idx]
         end
@@ -3017,14 +3263,27 @@ function dg_jvp!(
             w.wZ_mid[idx] = half * wZ1[idx] + half * wZ2[idx]
         end
         _add_vel_diss_jvp!(
-            Jvn, JvS, JvwR, JvwZ, model, model.dissipation,
-            nm_q, wRm_q, wZm_q, w.wR_mid, w.wZ_mid,
-            dn_q, dwR_q, dwZ_q, dwR, dwZ,
+            field_view(jf, lay, :n), field_view(jf, lay, :S),
+            field_view(jf, lay, :wR), field_view(jf, lay, :wZ),
+            g, model.dissipation, pin_n,
+            w.nm_q, w.wRm_q, w.wZm_q, w.wR_mid, w.wZ_mid,
+            w.dn_q, w.dwR_q, w.dwZ_q,
+            field_view(vf, lay, :wR), field_view(vf, lay, :wZ),
             -dt_R, half, half, w, R)
     end
 
-    _vel_pin_wall_n(model) && _mt_set_boundary_dg_jvp!(Jvn, dn, c_bc)
-    _vel_pin_wall_S(model) && _mt_set_boundary_dg_jvp!(JvS, dS, c_bc)
+    if pin_n
+        nf = length(lay)
+        _mt_set_boundary_dg_jvp!(
+            field_view(view(Jv, 1:nf), lay, :n),
+            field_view(view(v_w, 1:nf), lay, :n), c_bc)
+    end
+    if pin_S
+        nf = length(lay)
+        _mt_set_boundary_dg_jvp!(
+            field_view(view(Jv, 1:nf), lay, :S),
+            field_view(view(v_w, 1:nf), lay, :S), c_bc)
+    end
     return Jv
 end
 
@@ -3073,7 +3332,7 @@ function time_reversal!(
     return out
 end
 
-function project_constraints!(
+@noinline function project_constraints!(
         u::AbstractVector, model::MetriplecticMHDVelocity{T}
 ) where {T}
     n_tot = state_length(model)
@@ -3082,6 +3341,7 @@ function project_constraints!(
     eltype(u) === T || _throw_mt_state_eltype("project_constraints!", eltype(u), T)
 
     lay = model.layout
+    g = model.geom
     nf = length(lay)
     uf = view(u, 1:nf)
     n_c = field_view(uf, lay, :n)
@@ -3108,27 +3368,29 @@ function project_constraints!(
         end
         w = model.work
         copyto!(w.tmp_f, n_c)
-        _mt_pin_boundary!(w.tmp_f, model.space.dynamical.n.lift)
+        _mt_pin_boundary!(w.tmp_f, g.n_lift)
         _leray_project_matrices!(
-            wR_c, wZ_c, model, w.tmp_f, wR_c, wZ_c, "project_constraints!")
+            wR_c, wZ_c, g, model.work, model.pcg_work, w.tmp_f, wR_c, wZ_c,
+            "project_constraints!")
     else
         _leray_project_matrices!(
-            wR_c, wZ_c, model, n_c, wR_c, wZ_c, "project_constraints!")
+            wR_c, wZ_c, g, model.work, model.pcg_work, n_c, wR_c, wZ_c,
+            "project_constraints!")
     end
 
     # Enforce mean-zero lambda and zero gauge multiplier
-    mean_lam = convert(T, LinearAlgebra.dot(model.iota2, lam_c)) / model.area2
-    e2 = model.e2_const
+    mean_lam = convert(T, LinearAlgebra.dot(g.iota2, lam_c)) / g.area2
+    e2 = g.e2_const
     @inbounds for idx in eachindex(lam_c, e2)
         lam_c[idx] -= mean_lam * e2[idx]
     end
     @inbounds u[n_tot] = zero(T)
 
     if pin_n
-        _mt_pin_boundary!(n_c, model.space.dynamical.n.lift)
+        _mt_pin_boundary!(n_c, g.n_lift)
     end
     if _vel_pin_wall_S(model)
-        _mt_pin_boundary!(S_c, model.space.dynamical.S.lift)
+        _mt_pin_boundary!(S_c, g.S_lift)
     end
     return u
 end

@@ -1580,13 +1580,13 @@ struct _MDBWorkspace{T <: AbstractFloat}
 end
 
 @inline function _get_mdb_scratch(
-        dw::_MDBWorkspace{T}, fs_f::FieldSpace, fs_d::FieldSpace, ::Type{R}
+        dw::_MDBWorkspace{T}, fs_f::_ScalarOps{T}, fs_d::_ScalarOps{T}, ::Type{R}
 ) where {T, R}
     if R === T
         return dw.scratch
     else
-        nR_d, nZ_d = size(fs_d)
-        _, nZ_f = size(fs_f)
+        nR_d, nZ_d = fs_d.sz
+        _, nZ_f = fs_f.sz
         Q_R, Q_Z = size(dw.alpha_q)
         return _MDBScratch(R, nR_d, nZ_d, nZ_f, Q_R, Q_Z)
     end
@@ -1644,7 +1644,7 @@ function _build_metriplectic_workspace(d::MetriplecticDoubleBracket, model_data)
 end
 
 @noinline function _eval_mdb_tendency!(
-        out_stilde, out_varpi, fs_f::FieldSpace{T}, fs_d::FieldSpace{T}, R_q::Vector{T},
+        out_stilde, out_varpi, fs_f::_ScalarOps{T}, fs_d::_ScalarOps{T}, R_q::Vector{T},
         dw::_MDBWorkspace{T}, vp_mat, phi_mat, T_hat, scale_R::R, sc::_MDBScratch{R}
 ) where {T, R}
     LinearAlgebra.mul!(sc.tmp_qR_d, fs_d.X1T, vp_mat)
@@ -1696,7 +1696,7 @@ end
 end
 
 @noinline function _eval_mdb_jvp!(
-        out_stilde, out_varpi, fs_f::FieldSpace{T}, fs_d::FieldSpace{T}, R_q::Vector{T},
+        out_stilde, out_varpi, fs_f::_ScalarOps{T}, fs_d::_ScalarOps{T}, R_q::Vector{T},
         dw::_MDBWorkspace{T}, vp_mat, phi_mat, T_hat,
         dvp_mat, dphi_mat, dT_hat,
         vp_scale::R, scale_R::R, sc::_MDBScratch{R}
@@ -1773,52 +1773,49 @@ end
     return nothing
 end
 
-function _add_metriplectic_residual!(
+@inline function _add_metriplectic_residual!(
         r_m, r_stilde, r_varpi, model::MetriplecticMHDPotential{T},
         ::MetriplecticDoubleBracket, dw::_MDBWorkspace{T},
         m, stilde, varpi, phi, H_m_hat, T_hat, w, ::Type{R}
 ) where {T, R}
     dw.active || return nothing
-    fs_f = model.space.dynamical.m
-    fs_d = model.space.algebraic.phi
-    sc = _get_mdb_scratch(dw, fs_f, fs_d, R)
+    g = model.geom
+    sc = _get_mdb_scratch(dw, g.fs_m, g.fs_dir, R)
     return _eval_mdb_tendency!(
-        r_stilde, r_varpi, fs_f, fs_d, model.R_q, dw, varpi, phi, T_hat, one(R), sc)
+        r_stilde, r_varpi, g.fs_m, g.fs_dir, g.R_q, dw, varpi, phi, T_hat, one(R), sc)
 end
 
-function _add_metriplectic_jvp!(
+@inline function _add_metriplectic_jvp!(
         Jv_m, Jv_stilde, Jv_varpi, model::MetriplecticMHDPotential{T},
         ::MetriplecticDoubleBracket, dw::_MDBWorkspace{T},
         m, stilde, varpi, phi, H_m_hat, T_hat,
         dm, dstilde, dvarpi, dphi, dH_m_hat, dT_hat, w, ::Type{R}
 ) where {T, R}
     dw.active || return nothing
-    fs_f = model.space.dynamical.m
-    fs_d = model.space.algebraic.phi
-    sc = _get_mdb_scratch(dw, fs_f, fs_d, R)
+    g = model.geom
+    sc = _get_mdb_scratch(dw, g.fs_m, g.fs_dir, R)
     return _eval_mdb_jvp!(
-        Jv_stilde, Jv_varpi, fs_f, fs_d, model.R_q, dw, varpi, phi, T_hat,
+        Jv_stilde, Jv_varpi, g.fs_m, g.fs_dir, g.R_q, dw, varpi, phi, T_hat,
         dvarpi, dphi, dT_hat, one(R), one(R), sc)
 end
 
-function _add_metriplectic_dg_residual!(
+@inline function _add_metriplectic_dg_residual!(
         F_m, F_stilde, F_varpi, model::MetriplecticMHDPotential{T},
         ::MetriplecticDoubleBracket, dw::_MDBWorkspace{T},
         m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
         phi_mid_pad, H_m_bar_hat, T_bar_hat, dt_R, w, ::Type{R}
 ) where {T, R}
     dw.active || return nothing
-    fs_f = model.space.dynamical.m
-    fs_d = model.space.algebraic.phi
-    sc = _get_mdb_scratch(dw, fs_f, fs_d, R)
+    g = model.geom
+    sc = _get_mdb_scratch(dw, g.fs_m, g.fs_dir, R)
     half = inv(convert(R, 2))
     _mt_midpoint_pair!(sc.vp_mid, sc.phi_mid, vp_prev, vp_next, p_prev, p_next, half)
     return _eval_mdb_tendency!(
-        F_stilde, F_varpi, fs_f, fs_d, model.R_q, dw,
+        F_stilde, F_varpi, g.fs_m, g.fs_dir, g.R_q, dw,
         sc.vp_mid, sc.phi_mid, T_bar_hat, -dt_R, sc)
 end
 
-function _add_metriplectic_dg_jvp!(
+@inline function _add_metriplectic_dg_jvp!(
         Jv_m, Jv_stilde, Jv_varpi, model::MetriplecticMHDPotential{T},
         ::MetriplecticDoubleBracket, dw::_MDBWorkspace{T},
         m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
@@ -1826,13 +1823,12 @@ function _add_metriplectic_dg_jvp!(
         dm, dstilde, dvarpi, dphi, dH_m_bar_hat, dT_bar_hat, dt_R, w, ::Type{R}
 ) where {T, R}
     dw.active || return nothing
-    fs_f = model.space.dynamical.m
-    fs_d = model.space.algebraic.phi
-    sc = _get_mdb_scratch(dw, fs_f, fs_d, R)
+    g = model.geom
+    sc = _get_mdb_scratch(dw, g.fs_m, g.fs_dir, R)
     half = inv(convert(R, 2))
     _mt_midpoint_pair!(sc.vp_mid, sc.phi_mid, vp_prev, vp_next, p_prev, p_next, half)
     return _eval_mdb_jvp!(
-        Jv_stilde, Jv_varpi, fs_f, fs_d, model.R_q, dw,
+        Jv_stilde, Jv_varpi, g.fs_m, g.fs_dir, g.R_q, dw,
         sc.vp_mid, sc.phi_mid, T_bar_hat,
         dvarpi, dphi, dT_bar_hat, half, -dt_R, sc)
 end
@@ -1957,13 +1953,13 @@ struct _GlobalRelaxWorkspace{T <: AbstractFloat}
 end
 
 @inline function _get_global_scratch(
-        dw::_GlobalRelaxWorkspace{T}, model::MetriplecticMHDPotential{T}, ::Type{R}
+        dw::_GlobalRelaxWorkspace{T}, g::_MetriplecticPotentialGeom{T}, ::Type{R}
 ) where {T, R}
     if R === T
         return dw.scratch
     else
-        nR_f, nZ_f = size(model.space.dynamical.m)
-        nR_d, nZ_d = size(model.space.algebraic.phi)
+        nR_f, nZ_f = g.fs_m.sz
+        nR_d, nZ_d = g.fs_dir.sz
         return _GlobalRelaxScratch(R, nR_f, nZ_f, nR_d, nZ_d)
     end
 end
@@ -2107,35 +2103,35 @@ end
     return nothing
 end
 
-function _add_metriplectic_residual!(
+@inline function _add_metriplectic_residual!(
         r_m, r_stilde, r_varpi, model::MetriplecticMHDPotential{T},
         d::GlobalRelaxation{T}, dw::_GlobalRelaxWorkspace{T},
         m, stilde, varpi, phi, H_m_hat, T_hat, w, ::Type{R}
 ) where {T, R}
-    sc = _get_global_scratch(dw, model, R)
+    sc = _get_global_scratch(dw, model.geom, R)
     return _eval_global_relax_tendency!(
         r_m, r_stilde, r_varpi, dw, convert(R, d.gamma0), phi, H_m_hat, T_hat, one(R), sc)
 end
 
-function _add_metriplectic_jvp!(
+@inline function _add_metriplectic_jvp!(
         Jv_m, Jv_stilde, Jv_varpi, model::MetriplecticMHDPotential{T},
         d::GlobalRelaxation{T}, dw::_GlobalRelaxWorkspace{T},
         m, stilde, varpi, phi, H_m_hat, T_hat,
         dm, dstilde, dvarpi, dphi, dH_m_hat, dT_hat, w, ::Type{R}
 ) where {T, R}
-    sc = _get_global_scratch(dw, model, R)
+    sc = _get_global_scratch(dw, model.geom, R)
     return _eval_global_relax_jvp!(
         Jv_m, Jv_stilde, Jv_varpi, dw, convert(R, d.gamma0),
         phi, H_m_hat, T_hat, dphi, dH_m_hat, dT_hat, one(R), one(R), sc)
 end
 
-function _add_metriplectic_dg_residual!(
+@inline function _add_metriplectic_dg_residual!(
         F_m, F_stilde, F_varpi, model::MetriplecticMHDPotential{T},
         d::GlobalRelaxation{T}, dw::_GlobalRelaxWorkspace{T},
         m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
         phi_mid_pad, H_m_bar_hat, T_bar_hat, dt_R, w, ::Type{R}
 ) where {T, R}
-    sc = _get_global_scratch(dw, model, R)
+    sc = _get_global_scratch(dw, model.geom, R)
     half = inv(convert(R, 2))
     _mt_midpoint!(sc.phi_mid, p_prev, p_next, half)
     return _eval_global_relax_tendency!(
@@ -2143,14 +2139,14 @@ function _add_metriplectic_dg_residual!(
         sc.phi_mid, H_m_bar_hat, T_bar_hat, -dt_R, sc)
 end
 
-function _add_metriplectic_dg_jvp!(
+@inline function _add_metriplectic_dg_jvp!(
         Jv_m, Jv_stilde, Jv_varpi, model::MetriplecticMHDPotential{T},
         d::GlobalRelaxation{T}, dw::_GlobalRelaxWorkspace{T},
         m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
         phi_mid_pad, H_m_bar_hat, T_bar_hat,
         dm, dstilde, dvarpi, dphi, dH_m_bar_hat, dT_bar_hat, dt_R, w, ::Type{R}
 ) where {T, R}
-    sc = _get_global_scratch(dw, model, R)
+    sc = _get_global_scratch(dw, model.geom, R)
     half = inv(convert(R, 2))
     _mt_midpoint!(sc.phi_mid, p_prev, p_next, half)
     return _eval_global_relax_jvp!(
@@ -2449,14 +2445,14 @@ struct _StateDepWorkspace{T <: AbstractFloat}
 end
 
 @inline function _get_sdc_scratch(
-        dw::_StateDepWorkspace{T}, model::MetriplecticMHDPotential{T}, ::Type{R}
+        dw::_StateDepWorkspace{T}, g::_MetriplecticPotentialGeom{T}, ::Type{R}
 ) where {T, R}
     if R === T
         return dw.scratch
     else
-        nR_d, nZ_d = size(model.space.algebraic.phi)
-        _, nZ_f = size(model.space.dynamical.m)
-        Q_R, Q_Z = size(model.RW_u)
+        nR_d, nZ_d = g.fs_dir.sz
+        _, nZ_f = g.fs_m.sz
+        Q_R, Q_Z = size(g.RW_u)
         return _StateDepScratch(R, nR_d, nZ_d, nZ_f, Q_R, Q_Z)
     end
 end
@@ -2507,7 +2503,7 @@ function _build_metriplectic_workspace(d::StateDependentClosure, model_data)
 end
 
 function _eval_sdc_fields!(
-        sc::_StateDepScratch{R}, fs_f::FieldSpace, fs_d::FieldSpace,
+        sc::_StateDepScratch{R}, fs_f::_ScalarOps{T}, fs_d::_ScalarOps{T},
         dw::_StateDepWorkspace{T}, m_mat, st_mat, vp_mat, phi_mat, T_hat
 ) where {T, R}
     LinearAlgebra.mul!(sc.tmp_qR_f, fs_f.X0T, m_mat)
@@ -2540,7 +2536,7 @@ function _eval_sdc_fields!(
 end
 
 function _eval_sdc_dfields!(
-        sc::_StateDepScratch{R}, fs_f::FieldSpace, fs_d::FieldSpace,
+        sc::_StateDepScratch{R}, fs_f::_ScalarOps{T}, fs_d::_ScalarOps{T},
         dw::_StateDepWorkspace{T}, dm_mat, dst_mat, dvp_mat, dphi_mat, dT_hat
 ) where {T, R}
     LinearAlgebra.mul!(sc.tmp_qR_f, fs_f.X0T, dm_mat)
@@ -2573,7 +2569,7 @@ function _eval_sdc_dfields!(
 end
 
 function _assemble_sdc_tendency!(
-        out_stilde, out_varpi, fs_f::FieldSpace, fs_d::FieldSpace,
+        out_stilde, out_varpi, fs_f::_ScalarOps{T}, fs_d::_ScalarOps{T},
         dw::_StateDepWorkspace{T}, scale_R::R, sc::_StateDepScratch{R}
 ) where {T, R}
     LinearAlgebra.mul!(sc.tmp_qR_d, sc.G_R, fs_d.Y0T)
@@ -2594,7 +2590,7 @@ function _assemble_sdc_tendency!(
 end
 
 @noinline function _eval_sdc_tendency!(
-        out_stilde, out_varpi, fs_f::FieldSpace{T}, fs_d::FieldSpace{T},
+        out_stilde, out_varpi, fs_f::_ScalarOps{T}, fs_d::_ScalarOps{T},
         R_q::Vector{T}, Z_q::Vector{T}, inv_R2_q::Vector{T}, W_V::Matrix{T},
         d::StateDependentClosure, dw::_StateDepWorkspace{T},
         m_mat, st_mat, vp_mat, phi_mat, T_hat, scale_R::R, sc::_StateDepScratch{R}
@@ -2700,7 +2696,7 @@ end
 end
 
 @noinline function _eval_sdc_jvp!(
-        out_stilde, out_varpi, fs_f::FieldSpace{T}, fs_d::FieldSpace{T},
+        out_stilde, out_varpi, fs_f::_ScalarOps{T}, fs_d::_ScalarOps{T},
         R_q::Vector{T}, Z_q::Vector{T}, inv_R2_q::Vector{T}, W_V::Matrix{T},
         d::StateDependentClosure, dw::_StateDepWorkspace{T},
         m_mat, st_mat, vp_mat, phi_mat, T_hat,
@@ -2869,60 +2865,64 @@ end
     return _assemble_sdc_tendency!(out_stilde, out_varpi, fs_f, fs_d, dw, scale_R, sc)
 end
 
-function _add_metriplectic_residual!(
+@inline function _add_metriplectic_residual!(
         r_m, r_stilde, r_varpi, model::MetriplecticMHDPotential{T},
         d::StateDependentClosure, dw::_StateDepWorkspace{T},
         m, stilde, varpi, phi, H_m_hat, T_hat, w, ::Type{R}
 ) where {T, R}
-    sc = _get_sdc_scratch(dw, model, R)
+    g = model.geom
+    sc = _get_sdc_scratch(dw, g, R)
     return _eval_sdc_tendency!(
-        r_stilde, r_varpi, model.space.dynamical.m, model.space.algebraic.phi,
-        model.R_q, model.Z_q, model.inv_R2_q, model.RW_u,
+        r_stilde, r_varpi, g.fs_m, g.fs_dir,
+        g.R_q, g.Z_q, g.inv_R2_q, g.RW_u,
         d, dw, m, stilde, varpi, phi, T_hat, one(R), sc)
 end
 
-function _add_metriplectic_jvp!(
+@inline function _add_metriplectic_jvp!(
         Jv_m, Jv_stilde, Jv_varpi, model::MetriplecticMHDPotential{T},
         d::StateDependentClosure, dw::_StateDepWorkspace{T},
         m, stilde, varpi, phi, H_m_hat, T_hat,
         dm, dstilde, dvarpi, dphi, dH_m_hat, dT_hat, w, ::Type{R}
 ) where {T, R}
-    sc = _get_sdc_scratch(dw, model, R)
+    g = model.geom
+    sc = _get_sdc_scratch(dw, g, R)
     return _eval_sdc_jvp!(
-        Jv_stilde, Jv_varpi, model.space.dynamical.m, model.space.algebraic.phi,
-        model.R_q, model.Z_q, model.inv_R2_q, model.RW_u,
+        Jv_stilde, Jv_varpi, g.fs_m, g.fs_dir,
+        g.R_q, g.Z_q, g.inv_R2_q, g.RW_u,
         d, dw, m, stilde, varpi, phi, T_hat,
         dm, dstilde, dvarpi, dphi, dT_hat, one(R), one(R), sc)
 end
 
-function _add_metriplectic_dg_residual!(
+@inline function _add_metriplectic_dg_residual!(
         F_m, F_stilde, F_varpi, model::MetriplecticMHDPotential{T},
         d::StateDependentClosure, dw::_StateDepWorkspace{T},
         m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
         phi_mid_pad, H_m_bar_hat, T_bar_hat, dt_R, w, ::Type{R}
 ) where {T, R}
-    sc = _get_sdc_scratch(dw, model, R)
+    g = model.geom
+    sc = _get_sdc_scratch(dw, g, R)
     half = inv(convert(R, 2))
     _mt_midpoint_pair!(sc.vp_mid, sc.phi_mid, vp_prev, vp_next, p_prev, p_next, half)
     return _eval_sdc_tendency!(
-        F_stilde, F_varpi, model.space.dynamical.m, model.space.algebraic.phi,
-        model.R_q, model.Z_q, model.inv_R2_q, model.RW_u,
+        F_stilde, F_varpi, g.fs_m, g.fs_dir,
+        g.R_q, g.Z_q, g.inv_R2_q, g.RW_u,
         d, dw, w.m_mid, w.st_mid, sc.vp_mid, sc.phi_mid, T_bar_hat, -dt_R, sc)
 end
 
-function _add_metriplectic_dg_jvp!(
+@inline function _add_metriplectic_dg_jvp!(
         Jv_m, Jv_stilde, Jv_varpi, model::MetriplecticMHDPotential{T},
         d::StateDependentClosure, dw::_StateDepWorkspace{T},
         m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
         phi_mid_pad, H_m_bar_hat, T_bar_hat,
         dm, dstilde, dvarpi, dphi, dH_m_bar_hat, dT_bar_hat, dt_R, w, ::Type{R}
 ) where {T, R}
-    sc = _get_sdc_scratch(dw, model, R)
+    g = model.geom
+    sc = _get_sdc_scratch(dw, g, R)
     half = inv(convert(R, 2))
     _mt_midpoint_pair!(sc.vp_mid, sc.phi_mid, vp_prev, vp_next, p_prev, p_next, half)
     return _eval_sdc_jvp!(
-        Jv_stilde, Jv_varpi, model.space.dynamical.m, model.space.algebraic.phi,
-        model.R_q, model.Z_q, model.inv_R2_q, model.RW_u,
+        Jv_stilde, Jv_varpi, g.fs_m, g.fs_dir,
+        g.R_q, g.Z_q, g.inv_R2_q, g.RW_u,
         d, dw, w.m_mid, w.st_mid, sc.vp_mid, sc.phi_mid, T_bar_hat,
         dm, dstilde, dvarpi, dphi, dT_bar_hat, half, -dt_R, sc)
 end
@@ -3552,14 +3552,14 @@ struct _ConvexPotWorkspace{T <: AbstractFloat}
 end
 
 @inline function _get_cdp_scratch(
-        dw::_ConvexPotWorkspace{T}, model::MetriplecticMHDPotential{T}, ::Type{R}
+        dw::_ConvexPotWorkspace{T}, g::_MetriplecticPotentialGeom{T}, ::Type{R}
 ) where {T, R}
     if R === T
         return dw.scratch
     else
-        nR_d, nZ_d = size(model.space.algebraic.phi)
-        _, nZ_f = size(model.space.dynamical.m)
-        Q_R, Q_Z = size(model.RW_u)
+        nR_d, nZ_d = g.fs_dir.sz
+        _, nZ_f = g.fs_m.sz
+        Q_R, Q_Z = size(g.RW_u)
         return _ConvexPotScratch(R, nR_d, nZ_d, nZ_f, Q_R, Q_Z)
     end
 end
@@ -3669,7 +3669,7 @@ function _build_metriplectic_workspace(d::ConvexDissipationPotential, model_data
 end
 
 @noinline function _eval_cdp_tendency!(
-        out_stilde, fs_f::FieldSpace{T}, fs_d::FieldSpace{T},
+        out_stilde, fs_f::_ScalarOps{T}, fs_d::_ScalarOps{T},
         R_q::Vector{T}, Z_q::Vector{T}, inv_R2_q::Vector{T}, W_V::Matrix{T},
         d::ConvexDissipationPotential,
         m_mat, st_mat, vp_mat, phi_mat, T_hat, scale_R::R, sc::_ConvexPotScratch{R}
@@ -3726,7 +3726,7 @@ end
 end
 
 @noinline function _eval_cdp_jvp!(
-        out_stilde, fs_f::FieldSpace{T}, fs_d::FieldSpace{T},
+        out_stilde, fs_f::_ScalarOps{T}, fs_d::_ScalarOps{T},
         R_q::Vector{T}, Z_q::Vector{T}, inv_R2_q::Vector{T}, W_V::Matrix{T},
         d::ConvexDissipationPotential,
         m_mat, st_mat, vp_mat, phi_mat, T_hat,
@@ -3811,60 +3811,64 @@ end
     return nothing
 end
 
-function _add_metriplectic_residual!(
+@inline function _add_metriplectic_residual!(
         r_m, r_stilde, r_varpi, model::MetriplecticMHDPotential{T},
         d::ConvexDissipationPotential, dw::_ConvexPotWorkspace{T},
         m, stilde, varpi, phi, H_m_hat, T_hat, w, ::Type{R}
 ) where {T, R}
-    sc = _get_cdp_scratch(dw, model, R)
+    g = model.geom
+    sc = _get_cdp_scratch(dw, g, R)
     return _eval_cdp_tendency!(
-        r_stilde, model.space.dynamical.m, model.space.algebraic.phi,
-        model.R_q, model.Z_q, model.inv_R2_q, model.RW_u,
+        r_stilde, g.fs_m, g.fs_dir,
+        g.R_q, g.Z_q, g.inv_R2_q, g.RW_u,
         d, m, stilde, varpi, phi, T_hat, one(R), sc)
 end
 
-function _add_metriplectic_jvp!(
+@inline function _add_metriplectic_jvp!(
         Jv_m, Jv_stilde, Jv_varpi, model::MetriplecticMHDPotential{T},
         d::ConvexDissipationPotential, dw::_ConvexPotWorkspace{T},
         m, stilde, varpi, phi, H_m_hat, T_hat,
         dm, dstilde, dvarpi, dphi, dH_m_hat, dT_hat, w, ::Type{R}
 ) where {T, R}
-    sc = _get_cdp_scratch(dw, model, R)
+    g = model.geom
+    sc = _get_cdp_scratch(dw, g, R)
     return _eval_cdp_jvp!(
-        Jv_stilde, model.space.dynamical.m, model.space.algebraic.phi,
-        model.R_q, model.Z_q, model.inv_R2_q, model.RW_u,
+        Jv_stilde, g.fs_m, g.fs_dir,
+        g.R_q, g.Z_q, g.inv_R2_q, g.RW_u,
         d, m, stilde, varpi, phi, T_hat,
         dm, dstilde, dvarpi, dphi, dT_hat, one(R), one(R), sc)
 end
 
-function _add_metriplectic_dg_residual!(
+@inline function _add_metriplectic_dg_residual!(
         F_m, F_stilde, F_varpi, model::MetriplecticMHDPotential{T},
         d::ConvexDissipationPotential, dw::_ConvexPotWorkspace{T},
         m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
         phi_mid_pad, H_m_bar_hat, T_bar_hat, dt_R, w, ::Type{R}
 ) where {T, R}
-    sc = _get_cdp_scratch(dw, model, R)
+    g = model.geom
+    sc = _get_cdp_scratch(dw, g, R)
     half = inv(convert(R, 2))
     _mt_midpoint_pair!(sc.vp_mid, sc.phi_mid, vp_prev, vp_next, p_prev, p_next, half)
     return _eval_cdp_tendency!(
-        F_stilde, model.space.dynamical.m, model.space.algebraic.phi,
-        model.R_q, model.Z_q, model.inv_R2_q, model.RW_u,
+        F_stilde, g.fs_m, g.fs_dir,
+        g.R_q, g.Z_q, g.inv_R2_q, g.RW_u,
         d, w.m_mid, w.st_mid, sc.vp_mid, sc.phi_mid, T_bar_hat, -dt_R, sc)
 end
 
-function _add_metriplectic_dg_jvp!(
+@inline function _add_metriplectic_dg_jvp!(
         Jv_m, Jv_stilde, Jv_varpi, model::MetriplecticMHDPotential{T},
         d::ConvexDissipationPotential, dw::_ConvexPotWorkspace{T},
         m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
         phi_mid_pad, H_m_bar_hat, T_bar_hat,
         dm, dstilde, dvarpi, dphi, dH_m_bar_hat, dT_bar_hat, dt_R, w, ::Type{R}
 ) where {T, R}
-    sc = _get_cdp_scratch(dw, model, R)
+    g = model.geom
+    sc = _get_cdp_scratch(dw, g, R)
     half = inv(convert(R, 2))
     _mt_midpoint_pair!(sc.vp_mid, sc.phi_mid, vp_prev, vp_next, p_prev, p_next, half)
     return _eval_cdp_jvp!(
-        Jv_stilde, model.space.dynamical.m, model.space.algebraic.phi,
-        model.R_q, model.Z_q, model.inv_R2_q, model.RW_u,
+        Jv_stilde, g.fs_m, g.fs_dir,
+        g.R_q, g.Z_q, g.inv_R2_q, g.RW_u,
         d, w.m_mid, w.st_mid, sc.vp_mid, sc.phi_mid, T_bar_hat,
         dm, dstilde, dvarpi, dphi, dT_bar_hat, half, -dt_R, sc)
 end

@@ -15,173 +15,145 @@ Base.axes(v::ZeroBasedVec) = (0:(length(v.data) - 1),)
 Base.getindex(v::ZeroBasedVec, i::Int) = v.data[i + 1]
 Base.setindex!(v::ZeroBasedVec, x, i::Int) = (v.data[i + 1] = x)
 
-# Minimal non-MHD AbstractFieldModel implementing only the integrator contract:
+# Consolidated non-MHD AbstractFieldModel implementing only the integrator contract:
 # eltype, state_length, mass_apply!, residual!, jvp!, project_constraints!.
-# Models a 3D Euler rigid-body / skew-quadratic ODE M * du/dt = r(u) with
-# non-identity diagonal mass M = diag(1.7, 2.3, 0.9) and conserved H(u) = 0.5 * u' * M * u.
-struct _RigidBodyModel{T} <: AbstractFieldModel
-    m1::T
-    m2::T
-    m3::T
-    a1::T
-    a2::T
-    a3::T
+# Switching behavior via `mode::Symbol` compiles init_integrator/step! once per precision T
+# across all five test modes (:rigid_body, :linear_nonsym, :scale_linear, :nonlinear_scale,
+# :nan_project).
+struct _MockODEModel{T} <: AbstractFieldModel
+    mode::Symbol
+    n::Int
+    c1::T
+    c2::T
+    c3::T
+    c4::T
+    c5::T
+    c6::T
 end
 
 function _RigidBodyModel(::Type{T}) where {T}
-    # a1 + a2 + a3 = 0 guarantees u' * r(u) = (a1 + a2 + a3) * u1 * u2 * u3 == 0,
-    # so H(u) = 0.5 * (m1 * u1^2 + m2 * u2^2 + m3 * u3^2) is an exact quadratic invariant.
-    return _RigidBodyModel{T}(T(1.7), T(2.3), T(0.9), T(1.3), T(-0.5), T(-0.8))
+    # c4 + c5 + c6 = 0 guarantees u' * r(u) = (c4 + c5 + c6) * u1 * u2 * u3 == 0,
+    # so H(u) = 0.5 * (c1 * u1^2 + c2 * u2^2 + c3 * u3^2) is an exact quadratic invariant.
+    return _MockODEModel{T}(
+        :rigid_body, 3, T(1.7), T(2.3), T(0.9), T(1.3), T(-0.5), T(-0.8))
 end
 
-Base.eltype(::_RigidBodyModel{T}) where {T} = T
-Base.eltype(::Type{_RigidBodyModel{T}}) where {T} = T
-Magnetohydrodynamics.state_length(::_RigidBodyModel) = 3
+function _linear_nonsym_model(
+        m1::T, m2::T, a11::T, a12::T, a21::T, a22::T
+) where {T}
+    return _MockODEModel{T}(:linear_nonsym, 2, m1, m2, a11, a12, a21, a22)
+end
+
+function _ScaleLinearModel(λ::T) where {T}
+    z = zero(T)
+    return _MockODEModel{T}(:scale_linear, 1, λ, z, z, z, z, z)
+end
+
+function _NonlinearScaleModel(λ::T, scale::T) where {T}
+    z = zero(T)
+    return _MockODEModel{T}(:nonlinear_scale, 2, λ, scale, z, z, z, z)
+end
+
+function _nan_project_model(::Type{T}) where {T}
+    z = zero(T)
+    return _MockODEModel{T}(:nan_project, 2, z, z, z, z, z, z)
+end
+
+Base.eltype(::_MockODEModel{T}) where {T} = T
+Base.eltype(::Type{_MockODEModel{T}}) where {T} = T
+Magnetohydrodynamics.state_length(m::_MockODEModel) = m.n
 
 function Magnetohydrodynamics.mass_apply!(
-        out::AbstractVector, m::_RigidBodyModel, u::AbstractVector)
-    @inbounds begin
-        out[1] = m.m1 * u[1]
-        out[2] = m.m2 * u[2]
-        out[3] = m.m3 * u[3]
+        out::AbstractVector, m::_MockODEModel, u::AbstractVector)
+    mode = m.mode
+    if mode === :rigid_body
+        @inbounds begin
+            out[1] = m.c1 * u[1]
+            out[2] = m.c2 * u[2]
+            out[3] = m.c3 * u[3]
+        end
+    elseif mode === :linear_nonsym
+        @inbounds (out[1] = m.c1 * u[1]; out[2] = m.c2 * u[2])
+    elseif mode === :scale_linear
+        @inbounds out[1] = u[1]
+    elseif mode === :nonlinear_scale
+        @inbounds (out[1] = u[1]; out[2] = u[2])
+    else
+        copyto!(out, u)
     end
     return out
 end
 
 function Magnetohydrodynamics.residual!(
-        r::AbstractVector, m::_RigidBodyModel, u::AbstractVector)
-    @inbounds begin
-        r[1] = m.a1 * u[2] * u[3]
-        r[2] = m.a2 * u[3] * u[1]
-        r[3] = m.a3 * u[1] * u[2]
+        r::AbstractVector, m::_MockODEModel{T}, u::AbstractVector) where {T}
+    mode = m.mode
+    if mode === :rigid_body
+        @inbounds begin
+            r[1] = m.c4 * u[2] * u[3]
+            r[2] = m.c5 * u[3] * u[1]
+            r[3] = m.c6 * u[1] * u[2]
+        end
+    elseif mode === :linear_nonsym
+        @inbounds begin
+            r[1] = m.c3 * u[1] + m.c4 * u[2]
+            r[2] = m.c5 * u[1] + m.c6 * u[2]
+        end
+    elseif mode === :scale_linear
+        @inbounds r[1] = m.c1 * u[1]
+    elseif mode === :nonlinear_scale
+        @inbounds begin
+            u1 = u[1]
+            u2 = u[2]
+            r[1] = m.c1 * (u1 + T(0.25) * (u1 / m.c2) * u2)
+            r[2] = m.c1 * (u2 - T(0.5) * (u2 / m.c2) * u1)
+        end
+    else
+        @inbounds (r[1] = -u[2]; r[2] = u[1])
     end
     return r
 end
 
 function Magnetohydrodynamics.jvp!(
-        Jv::AbstractVector, m::_RigidBodyModel, u::AbstractVector, v::AbstractVector)
-    @inbounds begin
-        Jv[1] = m.a1 * (v[2] * u[3] + u[2] * v[3])
-        Jv[2] = m.a2 * (v[3] * u[1] + u[3] * v[1])
-        Jv[3] = m.a3 * (v[1] * u[2] + u[1] * v[2])
+        Jv::AbstractVector, m::_MockODEModel{T}, u::AbstractVector, v::AbstractVector
+) where {T}
+    mode = m.mode
+    if mode === :rigid_body
+        @inbounds begin
+            Jv[1] = m.c4 * (v[2] * u[3] + u[2] * v[3])
+            Jv[2] = m.c5 * (v[3] * u[1] + u[3] * v[1])
+            Jv[3] = m.c6 * (v[1] * u[2] + u[1] * v[2])
+        end
+    elseif mode === :linear_nonsym
+        @inbounds begin
+            Jv[1] = m.c3 * v[1] + m.c4 * v[2]
+            Jv[2] = m.c5 * v[1] + m.c6 * v[2]
+        end
+    elseif mode === :scale_linear
+        @inbounds Jv[1] = m.c1 * v[1]
+    elseif mode === :nonlinear_scale
+        @inbounds begin
+            u1s = u[1] / m.c2
+            u2s = u[2] / m.c2
+            Jv[1] = m.c1 * (v[1] * (one(T) + T(0.25) * u2s) + T(0.25) * u1s * v[2])
+            Jv[2] = m.c1 * (-T(0.5) * u2s * v[1] + v[2] * (one(T) - T(0.5) * u1s))
+        end
+    else
+        @inbounds (Jv[1] = -v[2]; Jv[2] = v[1])
     end
     return Jv
 end
 
-Magnetohydrodynamics.project_constraints!(u::AbstractVector, ::_RigidBodyModel) = u
-
-function _rigid_energy(m::_RigidBodyModel{T}, u::AbstractVector{T}) where {T}
-    half = inv(convert(T, 2))
-    return half * (m.m1 * u[1]^2 + m.m2 * u[2]^2 + m.m3 * u[3]^2)
-end
-
-# Non-symmetric 2D linear model for 1-iteration exact-Jacobian and predictor-overflow checks.
-struct _LinearNonSymModel{T} <: AbstractFieldModel
-    m1::T
-    m2::T
-    a11::T
-    a12::T
-    a21::T
-    a22::T
-end
-Base.eltype(::_LinearNonSymModel{T}) where {T} = T
-Magnetohydrodynamics.state_length(::_LinearNonSymModel) = 2
-function Magnetohydrodynamics.mass_apply!(
-        out::AbstractVector, m::_LinearNonSymModel, u::AbstractVector)
-    @inbounds (out[1] = m.m1 * u[1]; out[2] = m.m2 * u[2])
-    return out
-end
-function Magnetohydrodynamics.residual!(
-        r::AbstractVector, m::_LinearNonSymModel, u::AbstractVector)
-    @inbounds begin
-        r[1] = m.a11 * u[1] + m.a12 * u[2]
-        r[2] = m.a21 * u[1] + m.a22 * u[2]
+function Magnetohydrodynamics.project_constraints!(
+        u::AbstractVector{T}, m::_MockODEModel{T}) where {T}
+    if m.mode === :nan_project
+        u[1] = T(NaN)
     end
-    return r
-end
-function Magnetohydrodynamics.jvp!(
-        Jv::AbstractVector, m::_LinearNonSymModel, ::AbstractVector, v::AbstractVector)
-    @inbounds begin
-        Jv[1] = m.a11 * v[1] + m.a12 * v[2]
-        Jv[2] = m.a21 * v[1] + m.a22 * v[2]
-    end
-    return Jv
-end
-Magnetohydrodynamics.project_constraints!(u::AbstractVector, ::_LinearNonSymModel) = u
-
-# 1D linear decay model for extreme-magnitude midpoint-average overflow checks.
-struct _ScaleLinearModel{T} <: AbstractFieldModel
-    λ::T
-end
-Base.eltype(::_ScaleLinearModel{T}) where {T} = T
-Magnetohydrodynamics.state_length(::_ScaleLinearModel) = 1
-function Magnetohydrodynamics.mass_apply!(out::AbstractVector, ::_ScaleLinearModel, u::AbstractVector)
-    (out[1] = u[1]; out)
-end
-function Magnetohydrodynamics.residual!(r::AbstractVector, m::_ScaleLinearModel, u::AbstractVector)
-    (r[1] = m.λ * u[1]; r)
-end
-function Magnetohydrodynamics.jvp!(
-        Jv::AbstractVector, m::_ScaleLinearModel, ::AbstractVector, v::AbstractVector)
-    (Jv[1] = m.λ * v[1]; Jv)
-end
-Magnetohydrodynamics.project_constraints!(u::AbstractVector, ::_ScaleLinearModel) = u
-
-# 2D nonlinear decay model whose jvp! depends on u, for extreme-magnitude midpoint-average checks.
-struct _NonlinearScaleModel{T} <: AbstractFieldModel
-    λ::T
-    scale::T
-end
-Base.eltype(::_NonlinearScaleModel{T}) where {T} = T
-Magnetohydrodynamics.state_length(::_NonlinearScaleModel) = 2
-function Magnetohydrodynamics.mass_apply!(
-        out::AbstractVector, ::_NonlinearScaleModel, u::AbstractVector)
-    @inbounds (out[1] = u[1]; out[2] = u[2])
-    return out
-end
-function Magnetohydrodynamics.residual!(
-        r::AbstractVector, m::_NonlinearScaleModel{T}, u::AbstractVector) where {T}
-    @inbounds begin
-        u1 = u[1]
-        u2 = u[2]
-        r[1] = m.λ * (u1 + T(0.25) * (u1 / m.scale) * u2)
-        r[2] = m.λ * (u2 - T(0.5) * (u2 / m.scale) * u1)
-    end
-    return r
-end
-function Magnetohydrodynamics.jvp!(
-        Jv::AbstractVector,
-        m::_NonlinearScaleModel{T},
-        u::AbstractVector,
-        v::AbstractVector) where {T}
-    @inbounds begin
-        u1s = u[1] / m.scale
-        u2s = u[2] / m.scale
-        Jv[1] = m.λ * (v[1] * (one(T) + T(0.25) * u2s) + T(0.25) * u1s * v[2])
-        Jv[2] = m.λ * (-T(0.5) * u2s * v[1] + v[2] * (one(T) - T(0.5) * u1s))
-    end
-    return Jv
-end
-Magnetohydrodynamics.project_constraints!(u::AbstractVector, ::_NonlinearScaleModel) = u
-
-# Model whose project_constraints! injects NaN to verify step!'s post-projection nonfinite guard.
-struct _NaNProjectModel{T} <: AbstractFieldModel end
-Base.eltype(::_NaNProjectModel{T}) where {T} = T
-Magnetohydrodynamics.state_length(::_NaNProjectModel) = 2
-function Magnetohydrodynamics.mass_apply!(out::AbstractVector, ::_NaNProjectModel, u::AbstractVector)
-    (copyto!(out, u); out)
-end
-function Magnetohydrodynamics.residual!(r::AbstractVector, ::_NaNProjectModel, u::AbstractVector)
-    @inbounds (r[1] = -u[2]; r[2] = u[1])
-    return r
-end
-function Magnetohydrodynamics.jvp!(Jv::AbstractVector, ::_NaNProjectModel, ::AbstractVector, v::AbstractVector)
-    @inbounds (Jv[1] = -v[2]; Jv[2] = v[1])
-    return Jv
-end
-function Magnetohydrodynamics.project_constraints!(u::AbstractVector{T}, ::_NaNProjectModel{T}) where {T}
-    u[1] = T(NaN)
     return u
+end
+
+function _rigid_energy(m::_MockODEModel{T}, u::AbstractVector{T}) where {T}
+    half = inv(convert(T, 2))
+    return half * (m.c1 * u[1]^2 + m.c2 * u[2]^2 + m.c3 * u[3]^2)
 end
 
 # Recording preconditioner verifying that refresh!(pc, prob, x, Fx, p) sees (model, u_prev, dt).
@@ -648,7 +620,7 @@ end
             @test u_fail == u0
 
             # Post-projection non-finite guard leaves u, steps, and history untouched
-            m_nanp = _NaNProjectModel{T}()
+            m_nanp = _nan_project_model(T)
             u0_np = T[one(T), T(-0.5)]
             c_np = init_integrator(
                 m_nanp, method, u0_np, T(0.05); predictor = HermiteExtrapolation())
@@ -761,7 +733,7 @@ end
     end
 
     # Predictor overflow fallback on extreme Float32 states and dt jumps
-    m_rot = _LinearNonSymModel{Float32}(1.0f0, 1.0f0, 0.0f0, 1.0f0, -1.0f0, 0.0f0)
+    m_rot = _linear_nonsym_model(1.0f0, 1.0f0, 0.0f0, 1.0f0, -1.0f0, 0.0f0)
     u0_h = Float32[1.0f29, 0.0f0]
     tol_h = 1.0f23
     dt_s = 1.0f-5
@@ -924,7 +896,7 @@ end
             end
 
             # 1-iteration Newton convergence on a non-symmetric linear model at large dt
-            m_lin = _LinearNonSymModel{T}(
+            m_lin = _linear_nonsym_model(
                 T(1.3), T(0.7), T(0.4), T(-1.1), T(0.9), T(-0.3))
             u0_lin = T[T(1.2), T(-0.8)]
             dt_lin = T(5.0)
