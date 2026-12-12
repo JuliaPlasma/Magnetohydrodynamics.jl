@@ -45,13 +45,14 @@ so that a compat-only bump can be told apart from an interface change.
 ### Fixed
 
 - **The blob initial states of `MetriplecticMHDPotential`, `MetriplecticMHDClebsch` and
-  `MetriplecticMHDAugmentedClebsch` keep the requested temperature where the lumped-mass
-  fallback fires.** The fallback lumped `m` but kept the consistent projection of `stilde`, so
-  `stilde / m` no longer matched the requested specific entropy. For the default blob on an 8×8
-  `p = 2` mesh, `blob_metriplectic_mhd` returned temperatures up to 96 where at most 21 was
-  requested (up to 426 with `p = 3`). The fallback now lumps `stilde` with `m`, as the toroidal
-  and velocity models already do, so each nodal `stilde / m` is an `m`-weighted mean of the
-  requested specific entropy. `multi_blob_metriplectic_mhd` uses the same projection.
+  `MetriplecticMHDAugmentedClebsch` keep `stilde / m` in the requested specific-entropy range
+  where the lumped-mass fallback fires.** The fallback lumped `m` but kept the consistent
+  projection of `stilde`, so `stilde / m` no longer matched the requested specific entropy.
+  For the default blob on an 8×8 `p = 2` mesh, `blob_metriplectic_mhd` returned temperatures
+  up to 96 where at most 21 was requested (up to 426 with `p = 3`). The fallback now lumps
+  `stilde` with `m`, as the toroidal and velocity models already do, so each nodal
+  `stilde / m` is an `m`-weighted mean of the requested specific entropy.
+  `multi_blob_metriplectic_mhd` uses the same projection.
 
 - **`MetriplecticMHDVelocity` rejects `ImplicitMidpoint` and `GaussLegendreRK`.** Its residual
   is the force for the state-dependent velocity mass ``\mathbb{M}_{nR^3}``, while
