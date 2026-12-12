@@ -1297,6 +1297,33 @@ end
     end
 end
 
+@testset "MetriplecticMHDPotential constraint PCG reaches the true residual and reports non-convergence" begin
+    # A cold solve on 16x16, p = 3 with density contrast 1e6 leaves a true residual of
+    # S_m phi = b near 8e-12 after one PCG pass; the refinement pass brings it near 33 eps.
+    model = MetriplecticMHDPotential(
+        UniformMesh(16, 9.5 .. 10.5), UniformMesh(16, -0.5 .. 0.5), 3)
+    u = blob_metriplectic_mhd(model; blobs = ((9.85, 0.02, 0.15, 1e6, 2.0),), phi0 = 0.05)
+    phi = field_view(u, layout(model), :phi)
+    fill!(phi, 0.0)
+    project_constraints!(u, model)
+    pw = model.pcg_work
+    Ap = similar(pw.rhs)
+    Magnetohydrodynamics._mt_apply_S_m_precomputed_ops!(
+        Ap, model.geom.fs_dir, phi, model.work)
+    @test norm(Ap .- pw.rhs) / norm(pw.rhs) <= 100 * eps(Float64)
+
+    # A PCG capped at one iteration per pass cannot converge, and the solve says so.
+    for T in (Float64, Float32)
+        m = MetriplecticMHDPotential(
+            UniformMesh(8, T(9.5) .. T(10.5)), UniformMesh(8, T(-0.5) .. T(0.5)), 2)
+        u_T = blob_metriplectic_mhd(m; phi0 = T(0.05))
+        project_constraints!(u_T, m)
+        phi_T = zeros(T, size(field_view(u_T, layout(m), :phi)))
+        @test_throws r"^ArgumentError: project_constraints!: elliptic PCG did not converge" Magnetohydrodynamics._mt_pcg_solve_core!(
+            phi_T, m.geom.fs_dir, m.work, m.pcg_work; maxiter = 1)
+    end
+end
+
 @testset "DiscreteGradient conservation, temporal order, and controls" begin
     @testset "30-step exact conservation across p in 1:4, uniform/graded, Float64/Float32" begin
         for T in (Float64, Float32)

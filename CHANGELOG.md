@@ -44,6 +44,16 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Fixed
 
+- **`project_constraints!` of `MetriplecticMHDPotential`, `MetriplecticMHDClebsch`,
+  `MetriplecticMHDAugmentedClebsch` and `ToroidalMHDPotential` refines its elliptic solve and
+  reports non-convergence.** The preconditioned CG for ``S_m \phi = b`` left its loop without a
+  signal at the iteration limit or on a breakdown, and its recursive residual drifted from the true
+  one: on a 16×16 mesh with degree 3 or 4 and density contrast 1e6 the true relative residual was
+  near 1e-11, 1,100–2,800 times the solver tolerance. The solve now runs a second pass from the
+  first pass's result, which brings that case to about 2 times the tolerance and lowers the
+  residual 3–10 times on 32×32 to 128×128 meshes, and it throws an `ArgumentError` when the true
+  relative residual exceeds `sqrt(eps(T))`, as `MetriplecticMHDVelocity` does. The second pass
+  costs under 1 % of a `DiscreteGradient` step.
 - **`MetriplecticMHDVelocity` rejects `ImplicitMidpoint` and `GaussLegendreRK`.** Its residual
   is the force for the state-dependent velocity mass ``\mathbb{M}_{nR^3}``, while
   `mass_apply!` applies a constant mass, so these constant-mass integrators integrated a wrong

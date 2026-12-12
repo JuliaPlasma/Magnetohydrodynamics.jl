@@ -132,11 +132,12 @@ end
         model.work, model.pcg_work, m)
 end
 
-@noinline function _mt_pcg_solve_core!(
+@noinline function _mt_pcg_pass!(
         phi::AbstractMatrix{T},
         fs_d::_ScalarOps{T},
         w::_MetriplecticMHDWorkspace{T},
-        pw::_MetriplecticPCGWorkspace{T}
+        pw::_MetriplecticPCGWorkspace{T},
+        maxiter::Int
 ) where {T}
     b = pw.rhs
 
@@ -180,18 +181,27 @@ end
 
     use_phi = false
     if phi_finite
-        copyto!(x, phi)
-        _mt_apply_S_m_precomputed_ops!(Ap, fs_d, x, w)
+        # Scale the guess before applying S_m, so the residual is formed in the scaled system
+        # also where phi and b are subnormal.
         scaled_ok = true
-        @inbounds for idx in eachindex(r, b, Ap, x)
-            rv = (b[idx] - Ap[idx]) / b_max
-            xv = x[idx] / b_max
-            if !(isfinite(rv) && isfinite(xv))
+        @inbounds for idx in eachindex(x, phi)
+            xv = phi[idx] / b_max
+            if !isfinite(xv)
                 scaled_ok = false
                 break
             end
-            r[idx] = rv
             x[idx] = xv
+        end
+        if scaled_ok
+            _mt_apply_S_m_precomputed_ops!(Ap, fs_d, x, w)
+            @inbounds for idx in eachindex(r, b, Ap)
+                rv = b[idx] / b_max - Ap[idx]
+                if !isfinite(rv)
+                    scaled_ok = false
+                    break
+                end
+                r[idx] = rv
+            end
         end
         if scaled_ok
             r0_scaled = convert(T, LinearAlgebra.norm(r))
@@ -221,7 +231,6 @@ end
     end
     copyto!(p, z)
 
-    maxiter = max(200, 2 * length(b))
     for k in 1:maxiter
         _mt_apply_S_m_precomputed_ops!(Ap, fs_d, p, w)
         pAp = convert(T, LinearAlgebra.dot(p, Ap))
@@ -261,6 +270,24 @@ end
     @inbounds for idx in eachindex(phi, x)
         phi[idx] = x[idx] * b_max
     end
+    return nothing
+end
+
+# Two PCG passes: the second restarts from the true residual of the first, which removes the
+# drift between the recursive and the true residual on high-degree, high-contrast density
+# fields. Throws when the true relative residual still exceeds sqrt(eps(T)).
+@noinline function _mt_pcg_solve_core!(
+        phi::AbstractMatrix{T},
+        fs_d::_ScalarOps{T},
+        w::_MetriplecticMHDWorkspace{T},
+        pw::_MetriplecticPCGWorkspace{T};
+        maxiter::Int = max(200, 2 * length(pw.rhs))
+) where {T}
+    _mt_pcg_pass!(phi, fs_d, w, pw, maxiter)
+    _mt_pcg_pass!(phi, fs_d, w, pw, maxiter)
+    # pw.phi_sol holds the solution x of the scaled system S_m x = b / max|b|.
+    _mt_apply_S_m_precomputed_ops!(pw.Ap, fs_d, pw.phi_sol, w)
+    _check_constraint_residual(pw.rhs, pw.Ap)
     return nothing
 end
 

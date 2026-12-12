@@ -104,11 +104,12 @@ end
     return nothing
 end
 
-@noinline function _toroidal_pcg_solve!(
+@noinline function _toroidal_pcg_pass!(
         phi::AbstractMatrix{T},
         g::_ToroidalGeom{T},
         w::_ToroidalMHDWorkspace{T},
-        pw::_ToroidalPCGWorkspace{T}
+        pw::_ToroidalPCGWorkspace{T},
+        maxiter::Int
 ) where {T}
     b = pw.rhs
 
@@ -154,18 +155,27 @@ end
 
     use_phi = false
     if phi_finite
-        copyto!(x, phi)
-        _apply_S_m_precomputed!(Ap, g, x, w)
+        # Scale the guess before applying S_m, so the residual is formed in the scaled system
+        # also where phi and b are subnormal.
         scaled_ok = true
-        @inbounds for idx in eachindex(r, b, Ap, x)
-            rv = (b[idx] - Ap[idx]) / b_max
-            xv = x[idx] / b_max
-            if !(isfinite(rv) && isfinite(xv))
+        @inbounds for idx in eachindex(x, phi)
+            xv = phi[idx] / b_max
+            if !isfinite(xv)
                 scaled_ok = false
                 break
             end
-            r[idx] = rv
             x[idx] = xv
+        end
+        if scaled_ok
+            _apply_S_m_precomputed!(Ap, g, x, w)
+            @inbounds for idx in eachindex(r, b, Ap)
+                rv = b[idx] / b_max - Ap[idx]
+                if !isfinite(rv)
+                    scaled_ok = false
+                    break
+                end
+                r[idx] = rv
+            end
         end
         if scaled_ok
             r0_scaled = convert(T, LinearAlgebra.norm(r))
@@ -196,7 +206,6 @@ end
     end
     copyto!(p, z)
 
-    maxiter = max(200, 2 * length(b))
     for k in 1:maxiter
         _apply_S_m_precomputed!(Ap, g, p, w)
         pAp = convert(T, LinearAlgebra.dot(p, Ap))
@@ -236,6 +245,44 @@ end
     @inbounds for idx in eachindex(phi, x)
         phi[idx] = x[idx] * b_max
     end
+    return nothing
+end
+
+# Two PCG passes: the second restarts from the true residual of the first, which removes the
+# drift between the recursive and the true residual on high-degree, high-contrast density
+# fields. Throws when the true relative residual still exceeds sqrt(eps(T)).
+@noinline function _toroidal_pcg_solve!(
+        phi::AbstractMatrix{T},
+        g::_ToroidalGeom{T},
+        w::_ToroidalMHDWorkspace{T},
+        pw::_ToroidalPCGWorkspace{T};
+        maxiter::Int = max(200, 2 * length(pw.rhs))
+) where {T}
+    _toroidal_pcg_pass!(phi, g, w, pw, maxiter)
+    _toroidal_pcg_pass!(phi, g, w, pw, maxiter)
+    # pw.phi_sol holds the solution x of the scaled system S_m x = b / max|b|.
+    _apply_S_m_precomputed!(pw.Ap, g, pw.phi_sol, w)
+    _check_constraint_residual(pw.rhs, pw.Ap)
+    return nothing
+end
+
+# True relative residual norm(b / b_max - A x) / norm(b / b_max) of the scaled elliptic system
+# that the PCG passes solve, with b_max = max|b| and Ax = A x. The scaling keeps the check
+# meaningful for a right-hand side near floatmin(T), where the unscaled product is subnormal.
+function _check_constraint_residual(b::AbstractMatrix{T}, Ax::AbstractMatrix{T}) where {T}
+    b_max = maximum(abs, b)
+    iszero(b_max) && return nothing
+    s_b = zero(T)
+    s_r = zero(T)
+    @inbounds for idx in eachindex(b, Ax)
+        vb = b[idx] / b_max
+        vr = vb - Ax[idx]
+        s_b += vb * vb
+        s_r += vr * vr
+    end
+    rel = sqrt(s_r / s_b)
+    rel <= sqrt(eps(T)) || throw(ArgumentError(
+        "project_constraints!: elliptic PCG did not converge (relative residual = $rel)"))
     return nothing
 end
 

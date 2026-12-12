@@ -327,6 +327,31 @@ end
     end
 end
 
+@testset "ToroidalMHDPotential constraint PCG reaches the true residual and reports non-convergence" begin
+    # A cold solve on 16x16, p = 3 with density contrast 1e6 leaves a true residual of
+    # S_m phi = b near 1e-11 after one PCG pass; the refinement pass brings it near 34 eps.
+    m = ToroidalMHDPotential(UniformMesh(16, 9.5 .. 10.5), UniformMesh(16, -0.5 .. 0.5), 3)
+    u = blob_toroidal_mhd(m; blobs = ((9.85, 0.02, 0.15, 1e6, 2.0),), phi0 = 0.05)
+    phi = field_view(u, layout(m), :phi)
+    fill!(phi, 0.0)
+    project_constraints!(u, m)
+    pw = m.pcg_work
+    Ap = similar(pw.rhs)
+    Magnetohydrodynamics._apply_S_m_precomputed!(Ap, m.geom, phi, m.work)
+    @test norm(Ap .- pw.rhs) / norm(pw.rhs) <= 100 * eps(Float64)
+
+    # A PCG capped at one iteration per pass cannot converge, and the solve says so.
+    for T in (Float64, Float32)
+        m_T = ToroidalMHDPotential(
+            UniformMesh(8, T(9.5) .. T(10.5)), UniformMesh(8, T(-0.5) .. T(0.5)), 2)
+        u_T = blob_toroidal_mhd(m_T; phi0 = T(0.05))
+        project_constraints!(u_T, m_T)
+        phi_T = zeros(T, size(field_view(u_T, layout(m_T), :phi)))
+        @test_throws r"^ArgumentError: project_constraints!: elliptic PCG did not converge" Magnetohydrodynamics._toroidal_pcg_solve!(
+            phi_T, m_T.geom, m_T.work, m_T.pcg_work; maxiter = 1)
+    end
+end
+
 @testset "ToroidalMHDPotential analytic jvp! and dg_jvp! vs ForwardDiff" begin
     for T in (Float64, Float32)
         for graded in (false, true)
