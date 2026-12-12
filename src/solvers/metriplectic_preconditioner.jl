@@ -1,5 +1,5 @@
 # Coupled physics-based right preconditioner (MetriplecticMHDPreconditioner) backed by
-# PoissonSolvers.PoissonSolverSpline with overflow-safe congruent diagonal density scaling
+# a tensor-product spectral Dirichlet Poisson solver with overflow-safe congruent diagonal density scaling
 # and 1D R^3-weighted generalized-eigenpair viscous Schur preconditioning for JorekViscosity,
 # plus allocation-free matrix-free PCG helper for MetriplecticMHDPotential,
 # MetriplecticMHDClebsch, and MetriplecticMHDAugmentedClebsch project_constraints!.
@@ -22,7 +22,11 @@ end
     @inbounds for idx in eachindex(tmp_ps, D, rhs)
         tmp_ps[idx] = D[idx] * rhs[idx]
     end
-    PoissonSolvers.solve!(out, ps, tmp_ps)
+    if ps isa _DirichletPoisson2D
+        _solve_dirichlet_poisson!(out, ps, tmp_ps)
+    else
+        PoissonSolvers.solve!(out, ps, tmp_ps)
+    end
     @inbounds for idx in eachindex(out, D)
         out[idx] *= D[idx]
     end
@@ -69,28 +73,18 @@ end
 # Allocation-free matrix-free PCG core for metriplectic project_constraints!
 # ---------------------------------------------------------------------------
 
-@inline function _mt_apply_S_m_precomp_dispatch!(
-        Ap, model::MetriplecticMHDPotential, x, w
-)
-    return _mt_apply_S_m_precomputed!(Ap, model, x, w)
-end
-@inline function _mt_apply_S_m_precomp_dispatch!(
-        Ap, model::_MetriplecticClebschModel, x, w
-)
-    return _mt_clebsch_apply_S_m_precomputed!(Ap, model, x, w)
-end
-
-function _prepare_mt_elliptic!(
-        model::_MetriplecticMHDModel{T}, m::AbstractMatrix{T}
+@noinline function _prepare_mt_elliptic_core!(
+        fs_f::_ScalarOps{T},
+        RW_u::Matrix{T},
+        n_bg::T,
+        R0::T,
+        w::_MetriplecticMHDWorkspace{T},
+        pw::_MetriplecticPCGWorkspace{T},
+        m::AbstractMatrix{T}
 ) where {T}
-    w = model.work
-    pw = model.pcg_work
-    fs_f = model.space.dynamical.m
-
     LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m)
     LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
     m_q = w.m_q
-    RW_u = model.RW_u
     coeff_q = w.coeff_q
     @inbounds for idx in eachindex(m_q, RW_u, coeff_q)
         mv = m_q[idx]
@@ -101,20 +95,49 @@ function _prepare_mt_elliptic!(
         coeff_q[idx] = mv * RW_u[idx]
     end
 
-    inv_sqrt_nR3 = _mt_inv_sqrt_nR3(model.n_bg, model.R0)
+    inv_sqrt_nR3 = _mt_inv_sqrt_nR3(n_bg, R0)
     density_exp = convert(T, 0.15)
     _mt_eval_congruent_scaling!(
         pw.D, pw.tmp_nodes, pw.m_nodes, pw.E_R, pw.E_Z_T, pw.inv_R2_nodes,
-        m, model.n_bg, density_exp, inv_sqrt_nR3, "project_constraints!"
+        m, n_bg, density_exp, inv_sqrt_nR3, "project_constraints!"
     )
     return nothing
 end
 
-function _mt_pcg_solve!(
-        phi::AbstractMatrix{T}, model::_MetriplecticMHDModel{T}
+@inline function _prepare_mt_elliptic!(
+        g::_MetriplecticPotentialGeom{T},
+        w::_MetriplecticMHDWorkspace{T},
+        pw::_MetriplecticPCGWorkspace{T},
+        m::AbstractMatrix{T}
 ) where {T}
-    w = model.work
-    pw = model.pcg_work
+    return _prepare_mt_elliptic_core!(g.fs_m, g.RW_u, g.n_bg, g.R0, w, pw, m)
+end
+
+@inline function _prepare_mt_elliptic!(
+        g::_ClebschGeom{T},
+        n_bg::T,
+        R0::T,
+        w::_MetriplecticMHDWorkspace{T},
+        pw::_MetriplecticPCGWorkspace{T},
+        m::AbstractMatrix{T}
+) where {T}
+    return _prepare_mt_elliptic_core!(g.fs_m, g.RW_u, n_bg, R0, w, pw, m)
+end
+
+@inline function _prepare_mt_elliptic!(
+        model::_MetriplecticMHDModel{T}, m::AbstractMatrix{T}
+) where {T}
+    return _prepare_mt_elliptic_core!(
+        model.geom.fs_m, model.geom.RW_u, model.n_bg, model.R0,
+        model.work, model.pcg_work, m)
+end
+
+@noinline function _mt_pcg_solve_core!(
+        phi::AbstractMatrix{T},
+        fs_d::_ScalarOps{T},
+        w::_MetriplecticMHDWorkspace{T},
+        pw::_MetriplecticPCGWorkspace{T}
+) where {T}
     b = pw.rhs
 
     b_max = zero(T)
@@ -158,7 +181,7 @@ function _mt_pcg_solve!(
     use_phi = false
     if phi_finite
         copyto!(x, phi)
-        _mt_apply_S_m_precomp_dispatch!(Ap, model, x, w)
+        _mt_apply_S_m_precomputed_ops!(Ap, fs_d, x, w)
         scaled_ok = true
         @inbounds for idx in eachindex(r, b, Ap, x)
             rv = (b[idx] - Ap[idx]) / b_max
@@ -200,7 +223,7 @@ function _mt_pcg_solve!(
 
     maxiter = max(200, 2 * length(b))
     for k in 1:maxiter
-        _mt_apply_S_m_precomp_dispatch!(Ap, model, p, w)
+        _mt_apply_S_m_precomputed_ops!(Ap, fs_d, p, w)
         pAp = convert(T, LinearAlgebra.dot(p, Ap))
         if !(isfinite(pAp) && pAp > zero(T))
             throw(ArgumentError(
@@ -241,13 +264,30 @@ function _mt_pcg_solve!(
     return nothing
 end
 
-function _metriplectic_project_constraints!(
-        u::AbstractVector{T}, model::MetriplecticMHDPotential{T}
+@inline function _mt_pcg_solve!(
+        phi::AbstractMatrix{T},
+        g::Union{_MetriplecticPotentialGeom{T}, _ClebschGeom{T}},
+        w::_MetriplecticMHDWorkspace{T},
+        pw::_MetriplecticPCGWorkspace{T}
 ) where {T}
-    lay = model.layout
-    w = model.work
-    pw = model.pcg_work
+    return _mt_pcg_solve_core!(phi, g.fs_dir, w, pw)
+end
 
+@inline function _mt_pcg_solve!(
+        phi::AbstractMatrix{T}, model::_MetriplecticMHDModel{T}
+) where {T}
+    return _mt_pcg_solve_core!(phi, model.geom.fs_dir, model.work, model.pcg_work)
+end
+
+@noinline function _mt_pot_project_constraints!(
+        u::AbstractVector{T},
+        lay::FieldLayout{4, 3, 1},
+        g::_MetriplecticPotentialGeom{T},
+        w::_MetriplecticMHDWorkspace{T},
+        pw::_MetriplecticPCGWorkspace{T},
+        pin_m::Bool,
+        pin_st::Bool
+) where {T}
     m = field_view(u, lay, :m)
     stilde = field_view(u, lay, :stilde)
     varpi = field_view(u, lay, :varpi)
@@ -262,36 +302,43 @@ function _metriplectic_project_constraints!(
         isfinite(stilde[idx]) || throw(ArgumentError(
             "project_constraints!: stilde contains non-finite entries"))
     end
-    pin_m = _metriplectic_pin_wall_m(model)
-    pin_st = _metriplectic_pin_wall_stilde(model)
     if pin_m
         @inbounds for idx in eachindex(m)
             isfinite(m[idx]) || throw(ArgumentError(
                 "project_constraints!: density m contains non-finite entries"))
         end
         copyto!(w.tmp_f, m)
-        _mt_pin_boundary!(w.tmp_f, model.space.dynamical.m.lift)
-        _prepare_mt_elliptic!(model, w.tmp_f)
+        _mt_pin_boundary!(w.tmp_f, g.m_lift)
+        _prepare_mt_elliptic!(g, w, pw, w.tmp_f)
     else
-        _prepare_mt_elliptic!(model, m)
+        _prepare_mt_elliptic!(g, w, pw, m)
     end
 
     # Canonical vorticity RHS: S_m * phi = +M_dir_mu * varpi
-    _apply_mass!(pw.rhs, w.tmp_d, model.M_R_dir_mu, model.M_Z_dir_T, varpi)
-    _mt_pcg_solve!(phi, model)
-    pin_m && _mt_pin_boundary!(m, model.space.dynamical.m.lift)
-    pin_st && _mt_pin_boundary!(stilde, model.space.dynamical.stilde.lift)
+    _apply_mass!(pw.rhs, w.tmp_d, g.M_R_dir_mu, g.M_Z_dir_T, varpi)
+    _mt_pcg_solve!(phi, g, w, pw)
+    pin_m && _mt_pin_boundary!(m, g.m_lift)
+    pin_st && _mt_pin_boundary!(stilde, g.st_lift)
     return u
 end
 
 function _metriplectic_project_constraints!(
-        u::AbstractVector{T}, model::MetriplecticMHDClebsch{T}
+        u::AbstractVector{T}, model::MetriplecticMHDPotential{T}
 ) where {T}
-    lay = model.layout
-    w = model.work
-    pw = model.pcg_work
-    br = model.bracket
+    return _mt_pot_project_constraints!(
+        u, model.layout, model.geom, model.work, model.pcg_work,
+        _metriplectic_pin_wall_m(model), _metriplectic_pin_wall_stilde(model))
+end
 
+@noinline function _mt_clebsch_project_constraints!(
+        u::AbstractVector{T},
+        lay::FieldLayout{5, 4, 1},
+        g::_ClebschGeom{T},
+        n_bg::T,
+        R0::T,
+        w::_MetriplecticMHDWorkspace{T},
+        pw::_MetriplecticPCGWorkspace{T}
+) where {T}
     m = field_view(u, lay, :m)
     stilde = field_view(u, lay, :stilde)
     alpha = field_view(u, lay, :alpha)
@@ -305,27 +352,37 @@ function _metriplectic_project_constraints!(
                 "project_constraints!: $fname contains non-finite entries"))
         end
     end
-    _prepare_mt_elliptic!(model, m)
+    _prepare_mt_elliptic!(g, n_bg, R0, w, pw, m)
 
-    bracket!(w.br_acc, br, m, alpha)
-    bracket!(w.br_out, br, stilde, lambda)
+    _bracket_ops!(w.br_acc, g.br_ops, m, alpha)
+    _bracket_ops!(w.br_out, g.br_ops, stilde, lambda)
     nR_d, nZ_d = size(pw.rhs)
     @inbounds for j in 1:nZ_d, i in 1:nR_d
 
         pw.rhs[i, j] = w.br_acc[i + 1, j + 1] + w.br_out[i + 1, j + 1]
     end
-    _mt_pcg_solve!(phi, model)
+    _mt_pcg_solve!(phi, g, w, pw)
     return u
 end
 
 function _metriplectic_project_constraints!(
-        u::AbstractVector{T}, model::MetriplecticMHDAugmentedClebsch{T}
+        u::AbstractVector{T}, model::MetriplecticMHDClebsch{T}
 ) where {T}
-    lay = model.layout
-    w = model.work
-    pw = model.pcg_work
-    br = model.bracket
+    return _mt_clebsch_project_constraints!(
+        u, model.layout, model.geom, model.n_bg, model.R0, model.work, model.pcg_work)
+end
 
+@noinline function _mt_aug_project_constraints!(
+        u::AbstractVector{T},
+        lay::FieldLayout{9, 8, 1},
+        g::_ClebschGeom{T},
+        n_bg::T,
+        R0::T,
+        w::_MetriplecticMHDWorkspace{T},
+        pw::_MetriplecticPCGWorkspace{T},
+        pin_m::Bool,
+        pin_st::Bool
+) where {T}
     m = field_view(u, lay, :m)
     stilde = field_view(u, lay, :stilde)
     a = field_view(u, lay, :a)
@@ -344,36 +401,34 @@ function _metriplectic_project_constraints!(
                 "project_constraints!: $fname contains non-finite entries"))
         end
     end
-    pin_m = _metriplectic_pin_wall_m(model)
-    pin_st = _metriplectic_pin_wall_stilde(model)
     if pin_m
         @inbounds for idx in eachindex(m)
             isfinite(m[idx]) || throw(ArgumentError(
                 "project_constraints!: density m contains non-finite entries"))
         end
         copyto!(w.tmp_f, m)
-        _mt_pin_boundary!(w.tmp_f, model.space.dynamical.m.lift)
-        _prepare_mt_elliptic!(model, w.tmp_f)
-        bracket!(w.br_acc, br, w.tmp_f, alpha)
+        _mt_pin_boundary!(w.tmp_f, g.m_lift)
+        _prepare_mt_elliptic!(g, n_bg, R0, w, pw, w.tmp_f)
+        _bracket_ops!(w.br_acc, g.br_ops, w.tmp_f, alpha)
     else
-        _prepare_mt_elliptic!(model, m)
-        bracket!(w.br_acc, br, m, alpha)
+        _prepare_mt_elliptic!(g, n_bg, R0, w, pw, m)
+        _bracket_ops!(w.br_acc, g.br_ops, m, alpha)
     end
     if pin_st
         copyto!(w.tmp_f2, stilde)
-        _mt_pin_boundary!(w.tmp_f2, model.space.dynamical.stilde.lift)
-        bracket!(w.br_out, br, w.tmp_f2, lambda)
+        _mt_pin_boundary!(w.tmp_f2, g.st_lift)
+        _bracket_ops!(w.br_out, g.br_ops, w.tmp_f2, lambda)
     else
-        bracket!(w.br_out, br, stilde, lambda)
+        _bracket_ops!(w.br_out, g.br_ops, stilde, lambda)
     end
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
-    bracket!(w.br_out, br, a, pi_a)
+    _bracket_ops!(w.br_out, g.br_ops, a, pi_a)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
-    bracket!(w.br_out, br, b, pi_b)
+    _bracket_ops!(w.br_out, g.br_ops, b, pi_b)
     @inbounds for idx in eachindex(w.br_acc, w.br_out)
         w.br_acc[idx] += w.br_out[idx]
     end
@@ -382,10 +437,18 @@ function _metriplectic_project_constraints!(
 
         pw.rhs[i, j] = w.br_acc[i + 1, j + 1]
     end
-    _mt_pcg_solve!(phi, model)
-    pin_m && _mt_pin_boundary!(m, model.space.dynamical.m.lift)
-    pin_st && _mt_pin_boundary!(stilde, model.space.dynamical.stilde.lift)
+    _mt_pcg_solve!(phi, g, w, pw)
+    pin_m && _mt_pin_boundary!(m, g.m_lift)
+    pin_st && _mt_pin_boundary!(stilde, g.st_lift)
     return u
+end
+
+function _metriplectic_project_constraints!(
+        u::AbstractVector{T}, model::MetriplecticMHDAugmentedClebsch{T}
+) where {T}
+    return _mt_aug_project_constraints!(
+        u, model.layout, model.geom, model.n_bg, model.R0, model.work, model.pcg_work,
+        _metriplectic_pin_wall_m(model), _metriplectic_pin_wall_stilde(model))
 end
 
 # ---------------------------------------------------------------------------
@@ -589,7 +652,7 @@ P_\Phi = D\,\mathbb{K}_0^{-1}\,D, \qquad
 D_{ij} = \Bigl(\frac{n_{ij}}{n_{\mathrm{bg}}}\Bigr)^{-\gamma_p} (n_{\mathrm{bg}} R_0^3)^{-1/2},
 ```
 
-backed by `PoissonSolvers.PoissonSolverSpline` on `b_dir`, yielding
+backed by a tensor-product spectral Dirichlet Poisson solver on `b_dir`, yielding
 ``z_\Phi = P_\Phi (r_\varpi - r_\Phi / c)`` for [`MetriplecticMHDPotential`](@ref) and
 diagonal elliptic solve ``z_\Phi = -P_\Phi (r_\Phi / c)`` for [`MetriplecticMHDClebsch`](@ref)
 and [`MetriplecticMHDAugmentedClebsch`](@ref). When [`JorekViscosity`](@ref) is active on
@@ -615,7 +678,6 @@ mutable struct MetriplecticMHDPreconditioner{
     M <: _MetriplecticMHDModel{T},
     MF <: SimpleSplines.KroneckerMass{T, 2},
     MD <: SimpleSplines.KroneckerMass{T, 2},
-    PS,
     WK <: _MetriplecticPrecondWorkspace{T},
     VD <: Union{Nothing, _MetriplecticViscousSchurData{T}}
 }
@@ -624,7 +686,7 @@ mutable struct MetriplecticMHDPreconditioner{
     inv_sqrt_nR3::T
     M_free_mu::MF
     M_dir_mu::MD
-    poisson_solver::PS
+    poisson_solver::_DirichletPoisson2D{T}
     E_R::SparseArrays.SparseMatrixCSC{T, Int}
     E_Z_T::SparseArrays.SparseMatrixCSC{T, Int}
     inv_R2_nodes::Vector{T}
@@ -657,7 +719,7 @@ function MetriplecticMHDPreconditioner(
 
     M_free_mu = model.M_free_mu
     M_dir_mu = model.M_dir_mu
-    ps = PoissonSolvers.PoissonSolverSpline(b_dir)
+    ps = _build_dirichlet_poisson_2d(b_dir)
     E_R = model.pcg_work.E_R
     E_Z_T = model.pcg_work.E_Z_T
     inv_R2_nodes = model.pcg_work.inv_R2_nodes
@@ -697,7 +759,7 @@ function MetriplecticMHDPreconditioner(
     end
 
     return MetriplecticMHDPreconditioner{
-        T, typeof(model), typeof(M_free_mu), typeof(M_dir_mu), typeof(ps),
+        T, typeof(model), typeof(M_free_mu), typeof(M_dir_mu),
         typeof(work), typeof(visc_data)
     }(
         model, gamma_p, inv_sqrt_nR3, M_free_mu, M_dir_mu, ps,
@@ -718,7 +780,7 @@ end
     throw(ArgumentError("apply_preconditioner!: z must not alias r"))
 end
 
-function GeometricSolvers.refresh!(
+@noinline function GeometricSolvers.refresh!(
         pc::MetriplecticMHDPreconditioner{T}, u::AbstractVector, c
 ) where {T}
     n = state_length(pc.model)
@@ -744,7 +806,7 @@ function GeometricSolvers.refresh!(
     return nothing
 end
 
-function GeometricSolvers.refresh!(
+@noinline function GeometricSolvers.refresh!(
         pc::MetriplecticMHDPreconditioner{T}, prob, x::AbstractVector, Fx, p
 ) where {T}
     if !(hasproperty(p, :model) && hasproperty(p, :u_prev) && hasproperty(p, :dt))
@@ -796,15 +858,19 @@ function GeometricSolvers.refresh!(
     return nothing
 end
 
-function _apply_metriplectic_precond!(
+@noinline function _apply_mt_pot_precond_inviscid!(
         z::AbstractVector{T},
-        pc::MetriplecticMHDPreconditioner{T, <:MetriplecticMHDPotential{T}},
-        r::AbstractVector{T}
+        r::AbstractVector{T},
+        lay::FieldLayout{4, 3, 1},
+        g::_MetriplecticPotentialGeom{T},
+        ps::_DirichletPoisson2D{T},
+        D::Matrix{T},
+        c::T,
+        pin_wall_m::Bool,
+        pin_wall_stilde::Bool,
+        w::_MetriplecticPrecondWorkspace{T}
 ) where {T}
-    model = pc.model
-    lay = model.layout
-    w = pc.work
-    inv_c = inv(pc.c)
+    inv_c = inv(c)
 
     r_m = field_view(r, lay, :m)
     r_st = field_view(r, lay, :stilde)
@@ -816,87 +882,141 @@ function _apply_metriplectic_precond!(
     z_vp = field_view(z, lay, :varpi)
     z_p = field_view(z, lay, :phi)
 
-    if pc.pin_wall_m
+    if pin_wall_m
         _mt_solve_pinned_mass_block!(
-            z_m, r_m, inv_c, model.M_R_free_mu, model.M_Z_free_T, pc.M_dir_mu, w)
+            z_m, r_m, inv_c, g.M_R_free_mu, g.M_Z_free_T, g.M_dir_mu, w)
     else
-        SimpleSplines.mass_solve!(z_m, pc.M_free_mu, r_m, w.work_free)
+        SimpleSplines.mass_solve!(z_m, g.M_free_mu, r_m, w.work_free)
     end
-    if pc.pin_wall_stilde
+    if pin_wall_stilde
         _mt_solve_pinned_mass_block!(
-            z_st, r_st, inv_c, model.M_R_free_mu, model.M_Z_free_T, pc.M_dir_mu, w)
+            z_st, r_st, inv_c, g.M_R_free_mu, g.M_Z_free_T, g.M_dir_mu, w)
     else
-        SimpleSplines.mass_solve!(z_st, pc.M_free_mu, r_st, w.work_free)
+        SimpleSplines.mass_solve!(z_st, g.M_free_mu, r_st, w.work_free)
     end
 
-    D = pc.D
     tmp_d = w.tmp_d
     phi_sol = w.phi_sol
-    vd = pc.visc_data
-    if vd === nothing
-        SimpleSplines.mass_solve!(z_vp, pc.M_dir_mu, r_vp, w.work_dir)
+    SimpleSplines.mass_solve!(z_vp, g.M_dir_mu, r_vp, w.work_dir)
 
-        # Coupled (varpi, phi) block elimination with canonical sign:
-        # M_dir_mu * z_vp = r_vp,  -c * (S_m * z_phi - M_dir_mu * z_vp) = r_phi
-        # => S_m * z_phi = r_vp - r_phi / c => z_phi = D * K0^(-1) * D * (r_vp - r_phi / c).
-        @inbounds for idx in eachindex(tmp_d, D, r_vp, r_p)
-            tmp_d[idx] = D[idx] * (r_vp[idx] - inv_c * r_p[idx])
-        end
-        PoissonSolvers.solve!(phi_sol, pc.poisson_solver, tmp_d)
-        @inbounds for idx in eachindex(z_p, D, phi_sol)
-            z_p[idx] = D[idx] * phi_sol[idx]
-        end
-    else
-        # Viscous Schur block elimination for active JorekViscosity:
-        # (S_m + c * B_eta) * z_phi = r_vp - r_phi / c,
-        # z_vp = M_dir_mu^{-1} * (r_vp - c * B_eta * z_phi).
-        c = pc.c
-        @inbounds for idx in eachindex(tmp_d, D, r_vp, r_p)
-            tmp_d[idx] = D[idx] * (r_vp[idx] - inv_c * r_p[idx])
-        end
-        LinearAlgebra.mul!(vd.tmp_spec, vd.VRT, tmp_d)
-        LinearAlgebra.mul!(vd.hat, vd.tmp_spec, vd.VZ)
-
-        n_bg_64 = Float64(model.n_bg)
-        c_64 = Float64(c)
-        R0_2 = Float64(vd.R0) * Float64(vd.R0)
-        lamR = vd.lamR
-        lamZ = vd.lamZ
-        hat = vd.hat
-        terms = vd.jorek_terms
-        nR_d, nZ_d = size(hat)
-        @inbounds for j in 1:nZ_d
-            lz = Float64(lamZ[j])
-            for i in 1:nR_d
-                mu = Float64(lamR[i]) + lz
-                denom = n_bg_64 * mu
-                mu2 = mu * mu
-                r2_mu = R0_2 * mu
-                r4_mu2 = r2_mu * r2_mu
-                for (eta_m, k_m) in terms
-                    term = (c_64 * Float64(eta_m)) * mu2
-                    for _ in 2:k_m
-                        term *= r4_mu2
-                    end
-                    denom += term
-                end
-                hat[i, j] = convert(T, Float64(hat[i, j]) / denom)
-            end
-        end
-        LinearAlgebra.mul!(vd.tmp_spec, vd.VR, hat)
-        LinearAlgebra.mul!(phi_sol, vd.tmp_spec, vd.VZT)
-        @inbounds for idx in eachindex(z_p, D, phi_sol)
-            z_p[idx] = D[idx] * phi_sol[idx]
-        end
-
-        _mt_apply_viscous_schur_B!(
-            vd.B_phi, vd, model.M_R_dir_mu, model.M_Z_dir_T, z_p, c)
-        @inbounds for idx in eachindex(tmp_d, r_vp, vd.B_phi)
-            tmp_d[idx] = r_vp[idx] - vd.B_phi[idx]
-        end
-        SimpleSplines.mass_solve!(z_vp, pc.M_dir_mu, tmp_d, w.work_dir)
+    # Coupled (varpi, phi) block elimination with canonical sign:
+    # M_dir_mu * z_vp = r_vp,  -c * (S_m * z_phi - M_dir_mu * z_vp) = r_phi
+    # => S_m * z_phi = r_vp - r_phi / c => z_phi = D * K0^(-1) * D * (r_vp - r_phi / c).
+    @inbounds for idx in eachindex(tmp_d, D, r_vp, r_p)
+        tmp_d[idx] = D[idx] * (r_vp[idx] - inv_c * r_p[idx])
+    end
+    _solve_dirichlet_poisson!(phi_sol, ps, tmp_d)
+    @inbounds for idx in eachindex(z_p, D, phi_sol)
+        z_p[idx] = D[idx] * phi_sol[idx]
     end
     return z
+end
+
+@noinline function _apply_mt_pot_precond_viscous!(
+        z::AbstractVector{T},
+        r::AbstractVector{T},
+        lay::FieldLayout{4, 3, 1},
+        g::_MetriplecticPotentialGeom{T},
+        D::Matrix{T},
+        c::T,
+        pin_wall_m::Bool,
+        pin_wall_stilde::Bool,
+        w::_MetriplecticPrecondWorkspace{T},
+        vd::_MetriplecticViscousSchurData{T}
+) where {T}
+    inv_c = inv(c)
+
+    r_m = field_view(r, lay, :m)
+    r_st = field_view(r, lay, :stilde)
+    r_vp = field_view(r, lay, :varpi)
+    r_p = field_view(r, lay, :phi)
+
+    z_m = field_view(z, lay, :m)
+    z_st = field_view(z, lay, :stilde)
+    z_vp = field_view(z, lay, :varpi)
+    z_p = field_view(z, lay, :phi)
+
+    if pin_wall_m
+        _mt_solve_pinned_mass_block!(
+            z_m, r_m, inv_c, g.M_R_free_mu, g.M_Z_free_T, g.M_dir_mu, w)
+    else
+        SimpleSplines.mass_solve!(z_m, g.M_free_mu, r_m, w.work_free)
+    end
+    if pin_wall_stilde
+        _mt_solve_pinned_mass_block!(
+            z_st, r_st, inv_c, g.M_R_free_mu, g.M_Z_free_T, g.M_dir_mu, w)
+    else
+        SimpleSplines.mass_solve!(z_st, g.M_free_mu, r_st, w.work_free)
+    end
+
+    tmp_d = w.tmp_d
+    phi_sol = w.phi_sol
+    # Viscous Schur block elimination for active JorekViscosity:
+    # (S_m + c * B_eta) * z_phi = r_vp - r_phi / c,
+    # z_vp = M_dir_mu^{-1} * (r_vp - c * B_eta * z_phi).
+    @inbounds for idx in eachindex(tmp_d, D, r_vp, r_p)
+        tmp_d[idx] = D[idx] * (r_vp[idx] - inv_c * r_p[idx])
+    end
+    LinearAlgebra.mul!(vd.tmp_spec, vd.VRT, tmp_d)
+    LinearAlgebra.mul!(vd.hat, vd.tmp_spec, vd.VZ)
+
+    n_bg_64 = Float64(g.n_bg)
+    c_64 = Float64(c)
+    R0_2 = Float64(vd.R0) * Float64(vd.R0)
+    lamR = vd.lamR
+    lamZ = vd.lamZ
+    hat = vd.hat
+    terms = vd.jorek_terms
+    nR_d, nZ_d = size(hat)
+    @inbounds for j in 1:nZ_d
+        lz = Float64(lamZ[j])
+        for i in 1:nR_d
+            mu = Float64(lamR[i]) + lz
+            denom = n_bg_64 * mu
+            mu2 = mu * mu
+            r2_mu = R0_2 * mu
+            r4_mu2 = r2_mu * r2_mu
+            for (eta_m, k_m) in terms
+                term = (c_64 * Float64(eta_m)) * mu2
+                for _ in 2:k_m
+                    term *= r4_mu2
+                end
+                denom += term
+            end
+            hat[i, j] = convert(T, Float64(hat[i, j]) / denom)
+        end
+    end
+    LinearAlgebra.mul!(vd.tmp_spec, vd.VR, hat)
+    LinearAlgebra.mul!(phi_sol, vd.tmp_spec, vd.VZT)
+    @inbounds for idx in eachindex(z_p, D, phi_sol)
+        z_p[idx] = D[idx] * phi_sol[idx]
+    end
+
+    _mt_apply_viscous_schur_B!(
+        vd.B_phi, vd, g.M_R_dir_mu, g.M_Z_dir_T, z_p, c)
+    @inbounds for idx in eachindex(tmp_d, r_vp, vd.B_phi)
+        tmp_d[idx] = r_vp[idx] - vd.B_phi[idx]
+    end
+    SimpleSplines.mass_solve!(z_vp, g.M_dir_mu, tmp_d, w.work_dir)
+    return z
+end
+
+function _apply_metriplectic_precond!(
+        z::AbstractVector{T},
+        pc::MetriplecticMHDPreconditioner{T, <:MetriplecticMHDPotential{T}},
+        r::AbstractVector{T}
+) where {T}
+    model = pc.model
+    vd = pc.visc_data
+    if vd === nothing
+        return _apply_mt_pot_precond_inviscid!(
+            z, r, model.layout, model.geom, pc.poisson_solver,
+            pc.D, pc.c, pc.pin_wall_m, pc.pin_wall_stilde, pc.work)
+    else
+        return _apply_mt_pot_precond_viscous!(
+            z, r, model.layout, model.geom,
+            pc.D, pc.c, pc.pin_wall_m, pc.pin_wall_stilde, pc.work, vd)
+    end
 end
 
 # Diagonal congruent elliptic block for Clebsch models:
@@ -908,16 +1028,43 @@ end
         inv_c::T,
         tmp_d::Matrix{T},
         phi_sol::Matrix{T},
-        ps
+        ps::_DirichletPoisson2D{T}
 ) where {T}
     @inbounds for idx in eachindex(tmp_d, D, r_p)
         tmp_d[idx] = -D[idx] * (inv_c * r_p[idx])
     end
-    PoissonSolvers.solve!(phi_sol, ps, tmp_d)
+    _solve_dirichlet_poisson!(phi_sol, ps, tmp_d)
     @inbounds for idx in eachindex(z_p, D, phi_sol)
         z_p[idx] = D[idx] * phi_sol[idx]
     end
     return z_p
+end
+
+@noinline function _apply_mt_clebsch_precond_core!(
+        z::AbstractVector{T},
+        r::AbstractVector{T},
+        lay::FieldLayout{5, 4, 1},
+        M_free_mu::SimpleSplines.KroneckerMass{T, 2},
+        ps::_DirichletPoisson2D{T},
+        D::Matrix{T},
+        c::T,
+        w::_MetriplecticPrecondWorkspace{T}
+) where {T}
+    inv_c = inv(c)
+
+    SimpleSplines.mass_solve!(
+        field_view(z, lay, :m), M_free_mu, field_view(r, lay, :m), w.work_free)
+    SimpleSplines.mass_solve!(
+        field_view(z, lay, :stilde), M_free_mu, field_view(r, lay, :stilde), w.work_free)
+    SimpleSplines.mass_solve!(
+        field_view(z, lay, :alpha), M_free_mu, field_view(r, lay, :alpha), w.work_free)
+    SimpleSplines.mass_solve!(
+        field_view(z, lay, :lambda), M_free_mu, field_view(r, lay, :lambda), w.work_free)
+
+    _mt_apply_clebsch_elliptic_block!(
+        field_view(z, lay, :phi), field_view(r, lay, :phi),
+        D, inv_c, w.tmp_d, w.phi_sol, ps)
+    return z
 end
 
 function _apply_metriplectic_precond!(
@@ -925,22 +1072,60 @@ function _apply_metriplectic_precond!(
         pc::MetriplecticMHDPreconditioner{T, <:MetriplecticMHDClebsch{T}},
         r::AbstractVector{T}
 ) where {T}
-    lay = pc.model.layout
-    w = pc.work
-    inv_c = inv(pc.c)
+    return _apply_mt_clebsch_precond_core!(
+        z, r, pc.model.layout, pc.M_free_mu, pc.poisson_solver, pc.D, pc.c, pc.work)
+end
 
+@noinline function _apply_mt_aug_precond_core!(
+        z::AbstractVector{T},
+        r::AbstractVector{T},
+        lay::FieldLayout{9, 8, 1},
+        M_R_free_mu::SparseArrays.SparseMatrixCSC{T, Int},
+        M_Z_free_T::SparseArrays.SparseMatrixCSC{T, Int},
+        M_free_mu::SimpleSplines.KroneckerMass{T, 2},
+        M_dir_mu::SimpleSplines.KroneckerMass{T, 2},
+        ps::_DirichletPoisson2D{T},
+        D::Matrix{T},
+        c::T,
+        pin_wall_m::Bool,
+        pin_wall_stilde::Bool,
+        w::_MetriplecticPrecondWorkspace{T}
+) where {T}
+    inv_c = inv(c)
+
+    r_m = field_view(r, lay, :m)
+    r_st = field_view(r, lay, :stilde)
+    z_m = field_view(z, lay, :m)
+    z_st = field_view(z, lay, :stilde)
+
+    if pin_wall_m
+        _mt_solve_pinned_mass_block!(
+            z_m, r_m, inv_c, M_R_free_mu, M_Z_free_T, M_dir_mu, w)
+    else
+        SimpleSplines.mass_solve!(z_m, M_free_mu, r_m, w.work_free)
+    end
+    if pin_wall_stilde
+        _mt_solve_pinned_mass_block!(
+            z_st, r_st, inv_c, M_R_free_mu, M_Z_free_T, M_dir_mu, w)
+    else
+        SimpleSplines.mass_solve!(z_st, M_free_mu, r_st, w.work_free)
+    end
     SimpleSplines.mass_solve!(
-        field_view(z, lay, :m), pc.M_free_mu, field_view(r, lay, :m), w.work_free)
+        field_view(z, lay, :a), M_free_mu, field_view(r, lay, :a), w.work_free)
     SimpleSplines.mass_solve!(
-        field_view(z, lay, :stilde), pc.M_free_mu, field_view(r, lay, :stilde), w.work_free)
+        field_view(z, lay, :b), M_free_mu, field_view(r, lay, :b), w.work_free)
     SimpleSplines.mass_solve!(
-        field_view(z, lay, :alpha), pc.M_free_mu, field_view(r, lay, :alpha), w.work_free)
+        field_view(z, lay, :alpha), M_free_mu, field_view(r, lay, :alpha), w.work_free)
     SimpleSplines.mass_solve!(
-        field_view(z, lay, :lambda), pc.M_free_mu, field_view(r, lay, :lambda), w.work_free)
+        field_view(z, lay, :lambda), M_free_mu, field_view(r, lay, :lambda), w.work_free)
+    SimpleSplines.mass_solve!(
+        field_view(z, lay, :pi_a), M_free_mu, field_view(r, lay, :pi_a), w.work_free)
+    SimpleSplines.mass_solve!(
+        field_view(z, lay, :pi_b), M_free_mu, field_view(r, lay, :pi_b), w.work_free)
 
     _mt_apply_clebsch_elliptic_block!(
         field_view(z, lay, :phi), field_view(r, lay, :phi),
-        pc.D, inv_c, w.tmp_d, w.phi_sol, pc.poisson_solver)
+        D, inv_c, w.tmp_d, w.phi_sol, ps)
     return z
 end
 
@@ -950,47 +1135,13 @@ function _apply_metriplectic_precond!(
         r::AbstractVector{T}
 ) where {T}
     model = pc.model
-    lay = model.layout
-    w = pc.work
-    inv_c = inv(pc.c)
-
-    r_m = field_view(r, lay, :m)
-    r_st = field_view(r, lay, :stilde)
-    z_m = field_view(z, lay, :m)
-    z_st = field_view(z, lay, :stilde)
-
-    if pc.pin_wall_m
-        _mt_solve_pinned_mass_block!(
-            z_m, r_m, inv_c, model.M_R_free_mu, model.M_Z_free_T, pc.M_dir_mu, w)
-    else
-        SimpleSplines.mass_solve!(z_m, pc.M_free_mu, r_m, w.work_free)
-    end
-    if pc.pin_wall_stilde
-        _mt_solve_pinned_mass_block!(
-            z_st, r_st, inv_c, model.M_R_free_mu, model.M_Z_free_T, pc.M_dir_mu, w)
-    else
-        SimpleSplines.mass_solve!(z_st, pc.M_free_mu, r_st, w.work_free)
-    end
-    SimpleSplines.mass_solve!(
-        field_view(z, lay, :a), pc.M_free_mu, field_view(r, lay, :a), w.work_free)
-    SimpleSplines.mass_solve!(
-        field_view(z, lay, :b), pc.M_free_mu, field_view(r, lay, :b), w.work_free)
-    SimpleSplines.mass_solve!(
-        field_view(z, lay, :alpha), pc.M_free_mu, field_view(r, lay, :alpha), w.work_free)
-    SimpleSplines.mass_solve!(
-        field_view(z, lay, :lambda), pc.M_free_mu, field_view(r, lay, :lambda), w.work_free)
-    SimpleSplines.mass_solve!(
-        field_view(z, lay, :pi_a), pc.M_free_mu, field_view(r, lay, :pi_a), w.work_free)
-    SimpleSplines.mass_solve!(
-        field_view(z, lay, :pi_b), pc.M_free_mu, field_view(r, lay, :pi_b), w.work_free)
-
-    _mt_apply_clebsch_elliptic_block!(
-        field_view(z, lay, :phi), field_view(r, lay, :phi),
-        pc.D, inv_c, w.tmp_d, w.phi_sol, pc.poisson_solver)
-    return z
+    return _apply_mt_aug_precond_core!(
+        z, r, model.layout, model.M_R_free_mu, model.M_Z_free_T,
+        pc.M_free_mu, pc.M_dir_mu, pc.poisson_solver, pc.D, pc.c,
+        pc.pin_wall_m, pc.pin_wall_stilde, pc.work)
 end
 
-function GeometricSolvers.apply_preconditioner!(
+@noinline function GeometricSolvers.apply_preconditioner!(
         z::AbstractVector, pc::MetriplecticMHDPreconditioner{T}, r::AbstractVector
 ) where {T}
     pc.ready || _throw_pc_not_refreshed()

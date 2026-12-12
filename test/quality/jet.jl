@@ -9,6 +9,19 @@ using Magnetohydrodynamics
 using SimpleSplines
 using Test
 
+const _JET_SEEN = Set{Any}()
+
+function _test_jet_opt(@nospecialize(f), @nospecialize(argtypes))
+    sig = (f, argtypes)
+    if sig in _JET_SEEN
+        return nothing
+    end
+    push!(_JET_SEEN, sig)
+    r = JET.report_opt(f, argtypes; target_modules = (Magnetohydrodynamics,))
+    @test isempty(JET.get_reports(r))
+    return nothing
+end
+
 @testset "JET report_package" begin
     result = JET.report_package(
         Magnetohydrodynamics;
@@ -37,33 +50,19 @@ end
         bv = field_view(u, layout, :b)
         ov = field_view(u, layout, :out)
 
-        r_view = JET.report_opt(
-            field_view, (typeof(u), typeof(layout), Symbol);
-            target_modules = (Magnetohydrodynamics,))
-        @test isempty(JET.get_reports(r_view))
+        _test_jet_opt(field_view, (typeof(u), typeof(layout), Symbol))
 
         for br in (CyclicBracket(fs), RawBracket(fs))
-            r_br_mat = JET.report_opt(
-                bracket!, (typeof(out), typeof(br), typeof(a), typeof(b));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_br_mat))
-
-            r_br_view = JET.report_opt(
-                bracket!, (typeof(ov), typeof(br), typeof(av), typeof(bv));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_br_view))
-
-            r_jvp_mat = JET.report_opt(
+            _test_jet_opt(bracket!, (typeof(out), typeof(br), typeof(a), typeof(b)))
+            _test_jet_opt(bracket!, (typeof(ov), typeof(br), typeof(av), typeof(bv)))
+            _test_jet_opt(
                 bracket_jvp!,
-                (typeof(out), typeof(br), typeof(a), typeof(b), typeof(δa), typeof(δb));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_jvp_mat))
-
-            r_jvp_view = JET.report_opt(
+                (typeof(out), typeof(br), typeof(a), typeof(b), typeof(δa), typeof(δb))
+            )
+            _test_jet_opt(
                 bracket_jvp!,
-                (typeof(ov), typeof(br), typeof(av), typeof(bv), typeof(av), typeof(bv));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_jvp_view))
+                (typeof(ov), typeof(br), typeof(av), typeof(bv), typeof(av), typeof(bv))
+            )
         end
     end
 end
@@ -85,38 +84,16 @@ end
                 v = zeros(T, n)
                 out = zeros(T, n)
 
-                r_mass = JET.report_opt(
-                    mass_apply!, (typeof(out), typeof(m), typeof(u));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_mass))
-
-                r_res = JET.report_opt(
-                    residual!, (typeof(out), typeof(m), typeof(u));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_res))
-
-                r_jvp = JET.report_opt(
-                    jvp!, (typeof(out), typeof(m), typeof(u), typeof(v));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_jvp))
-
-                r_proj = JET.report_opt(
-                    project_constraints!, (typeof(u), typeof(m));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_proj))
+                _test_jet_opt(mass_apply!, (typeof(out), typeof(m), typeof(u)))
+                _test_jet_opt(residual!, (typeof(out), typeof(m), typeof(u)))
+                _test_jet_opt(jvp!, (typeof(out), typeof(m), typeof(u), typeof(v)))
+                _test_jet_opt(project_constraints!, (typeof(u), typeof(m)))
 
                 for nu in (zero(T), T(0.01))
                     m_db = ReducedMHD(fs; de = de, formulation = form,
                         dissipation = DoubleBracketDissipation(nu))
-                    r_res_db = JET.report_opt(
-                        residual!, (typeof(out), typeof(m_db), typeof(u));
-                        target_modules = (Magnetohydrodynamics,))
-                    @test isempty(JET.get_reports(r_res_db))
-
-                    r_jvp_db = JET.report_opt(
-                        jvp!, (typeof(out), typeof(m_db), typeof(u), typeof(v));
-                        target_modules = (Magnetohydrodynamics,))
-                    @test isempty(JET.get_reports(r_jvp_db))
+                    _test_jet_opt(residual!, (typeof(out), typeof(m_db), typeof(u)))
+                    _test_jet_opt(jvp!, (typeof(out), typeof(m_db), typeof(u), typeof(v)))
                 end
             end
         end
@@ -138,30 +115,11 @@ end
                 GaussLegendreRK(2), GaussLegendreRK(3))
                 for pred in (PreviousState(), LinearExtrapolation(), HermiteExtrapolation())
                     cache = init_integrator(m, method, u0, dt; predictor = pred)
-                    r_step2 = JET.report_opt(
-                        step!, (typeof(u0), typeof(cache));
-                        target_modules = (Magnetohydrodynamics,))
-                    @test isempty(JET.get_reports(r_step2))
-
-                    r_step1 = JET.report_opt(
-                        step!, (typeof(cache),);
-                        target_modules = (Magnetohydrodynamics,))
-                    @test isempty(JET.get_reports(r_step1))
-
-                    r_int3 = JET.report_opt(
-                        integrate!, (typeof(u0), typeof(cache), Int);
-                        target_modules = (Magnetohydrodynamics,))
-                    @test isempty(JET.get_reports(r_int3))
-
-                    r_int2 = JET.report_opt(
-                        integrate!, (typeof(cache), Int);
-                        target_modules = (Magnetohydrodynamics,))
-                    @test isempty(JET.get_reports(r_int2))
-
-                    r_reset = JET.report_opt(
-                        reset!, (typeof(cache), typeof(u0));
-                        target_modules = (Magnetohydrodynamics,))
-                    @test isempty(JET.get_reports(r_reset))
+                    _test_jet_opt(step!, (typeof(u0), typeof(cache)))
+                    _test_jet_opt(step!, (typeof(cache),))
+                    _test_jet_opt(integrate!, (typeof(u0), typeof(cache), Int))
+                    _test_jet_opt(integrate!, (typeof(cache), Int))
+                    _test_jet_opt(reset!, (typeof(cache), typeof(u0)))
                 end
             end
         end
@@ -191,23 +149,18 @@ end
                 p = cache.params
                 prob = cache.solver.prob
 
-                r_ref = JET.report_opt(
+                _test_jet_opt(
                     GeometricSolvers.refresh!,
-                    (typeof(pc), typeof(prob), typeof(u0), typeof(u0), typeof(p));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_ref))
-
-                r_app_vec = JET.report_opt(
+                    (typeof(pc), typeof(prob), typeof(u0), typeof(u0), typeof(p))
+                )
+                _test_jet_opt(
                     GeometricSolvers.apply_preconditioner!,
-                    (typeof(z), typeof(pc), typeof(v_vec));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_app_vec))
-
-                r_app_sub = JET.report_opt(
+                    (typeof(z), typeof(pc), typeof(v_vec))
+                )
+                _test_jet_opt(
                     GeometricSolvers.apply_preconditioner!,
-                    (typeof(z), typeof(pc), typeof(v_sub));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_app_sub))
+                    (typeof(z), typeof(pc), typeof(v_sub))
+                )
             end
         end
     end
@@ -230,37 +183,18 @@ end
             V = zeros(T, n, 2)
             v_sub = @view V[:, 2]
 
-            r_mass = JET.report_opt(
-                mass_apply!, (typeof(out), typeof(m), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_mass))
-
-            r_res = JET.report_opt(
-                residual!, (typeof(out), typeof(m), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_res))
-
-            r_jvp = JET.report_opt(
-                jvp!, (typeof(out), typeof(m), typeof(u), typeof(v));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_jvp))
-
-            r_proj = JET.report_opt(
-                project_constraints!, (typeof(u), typeof(m));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_proj))
-
-            r_app_vec = JET.report_opt(
+            _test_jet_opt(mass_apply!, (typeof(out), typeof(m), typeof(u)))
+            _test_jet_opt(residual!, (typeof(out), typeof(m), typeof(u)))
+            _test_jet_opt(jvp!, (typeof(out), typeof(m), typeof(u), typeof(v)))
+            _test_jet_opt(project_constraints!, (typeof(u), typeof(m)))
+            _test_jet_opt(
                 GeometricSolvers.apply_preconditioner!,
-                (typeof(out), typeof(pc), typeof(v));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_app_vec))
-
-            r_app_sub = JET.report_opt(
+                (typeof(out), typeof(pc), typeof(v))
+            )
+            _test_jet_opt(
                 GeometricSolvers.apply_preconditioner!,
-                (typeof(out), typeof(pc), typeof(v_sub));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_app_sub))
+                (typeof(out), typeof(pc), typeof(v_sub))
+            )
         end
     end
 end
@@ -283,50 +217,25 @@ end
                 V = zeros(T, n, 2)
                 v_sub = @view V[:, 2]
 
-                r_mass = JET.report_opt(
-                    mass_apply!, (typeof(out), typeof(m), typeof(u));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_mass))
-
-                r_res = JET.report_opt(
-                    residual!, (typeof(out), typeof(m), typeof(u));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_res))
-
-                r_jvp = JET.report_opt(
-                    jvp!, (typeof(out), typeof(m), typeof(u), typeof(v));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_jvp))
-
-                r_proj = JET.report_opt(
-                    project_constraints!, (typeof(u), typeof(m));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_proj))
-
-                r_app_vec = JET.report_opt(
+                _test_jet_opt(mass_apply!, (typeof(out), typeof(m), typeof(u)))
+                _test_jet_opt(residual!, (typeof(out), typeof(m), typeof(u)))
+                _test_jet_opt(jvp!, (typeof(out), typeof(m), typeof(u), typeof(v)))
+                _test_jet_opt(project_constraints!, (typeof(u), typeof(m)))
+                _test_jet_opt(
                     GeometricSolvers.apply_preconditioner!,
-                    (typeof(out), typeof(pc), typeof(v));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_app_vec))
-
-                r_app_sub = JET.report_opt(
+                    (typeof(out), typeof(pc), typeof(v))
+                )
+                _test_jet_opt(
                     GeometricSolvers.apply_preconditioner!,
-                    (typeof(out), typeof(pc), typeof(v_sub));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_app_sub))
+                    (typeof(out), typeof(pc), typeof(v_sub))
+                )
 
                 p_stage = (; model = m, u_prev = u, dt = T(0.1))
-                r_ref3 = JET.report_opt(
+                _test_jet_opt(GeometricSolvers.refresh!, (typeof(pc), typeof(u), T))
+                _test_jet_opt(
                     GeometricSolvers.refresh!,
-                    (typeof(pc), typeof(u), T);
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_ref3))
-
-                r_ref5 = JET.report_opt(
-                    GeometricSolvers.refresh!,
-                    (typeof(pc), Nothing, typeof(u), typeof(v), typeof(p_stage));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_ref5))
+                    (typeof(pc), Nothing, typeof(u), typeof(v), typeof(p_stage))
+                )
             end
         end
     end
@@ -350,67 +259,34 @@ end
             v_sub = @view V[:, 2]
             dt = convert(T, 0.05)
 
-            r_mass = JET.report_opt(
-                mass_apply!, (typeof(out), typeof(m), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_mass))
-
-            r_res = JET.report_opt(
-                residual!, (typeof(out), typeof(m), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_res))
-
-            r_jvp = JET.report_opt(
-                jvp!, (typeof(out), typeof(m), typeof(u), typeof(v));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_jvp))
-
-            r_dgr = JET.report_opt(
+            _test_jet_opt(mass_apply!, (typeof(out), typeof(m), typeof(u)))
+            _test_jet_opt(residual!, (typeof(out), typeof(m), typeof(u)))
+            _test_jet_opt(jvp!, (typeof(out), typeof(m), typeof(u), typeof(v)))
+            _test_jet_opt(
                 Magnetohydrodynamics.dg_residual!,
-                (typeof(out), typeof(m), typeof(u), typeof(u2), T);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_dgr))
-
-            r_dgj = JET.report_opt(
+                (typeof(out), typeof(m), typeof(u), typeof(u2), T)
+            )
+            _test_jet_opt(
                 Magnetohydrodynamics.dg_jvp!,
-                (typeof(out), typeof(m), typeof(u), typeof(u2), typeof(v), T);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_dgj))
-
-            r_proj = JET.report_opt(
-                project_constraints!, (typeof(u), typeof(m));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_proj))
-
-            r_app_vec = JET.report_opt(
+                (typeof(out), typeof(m), typeof(u), typeof(u2), typeof(v), T)
+            )
+            _test_jet_opt(project_constraints!, (typeof(u), typeof(m)))
+            _test_jet_opt(
                 GeometricSolvers.apply_preconditioner!,
-                (typeof(out), typeof(pc), typeof(v));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_app_vec))
-
-            r_app_sub = JET.report_opt(
+                (typeof(out), typeof(pc), typeof(v))
+            )
+            _test_jet_opt(
                 GeometricSolvers.apply_preconditioner!,
-                (typeof(out), typeof(pc), typeof(v_sub));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_app_sub))
-
-            r_ref3 = JET.report_opt(
-                GeometricSolvers.refresh!,
-                (typeof(pc), typeof(u), T);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_ref3))
+                (typeof(out), typeof(pc), typeof(v_sub))
+            )
+            _test_jet_opt(GeometricSolvers.refresh!, (typeof(pc), typeof(u), T))
 
             cache = init_integrator(m, DiscreteGradient(), u, dt)
-            r_ref5 = JET.report_opt(
+            _test_jet_opt(
                 GeometricSolvers.refresh!,
-                (typeof(pc), Nothing, typeof(u), typeof(v), typeof(cache.params));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_ref5))
-
-            r_step = JET.report_opt(
-                step!, (typeof(u), typeof(cache));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_step))
+                (typeof(pc), Nothing, typeof(u), typeof(v), typeof(cache.params))
+            )
+            _test_jet_opt(step!, (typeof(u), typeof(cache)))
         end
     end
 end
@@ -433,80 +309,40 @@ end
             v_sub = @view V[:, 2]
             dt = convert(T, 0.05)
 
-            r_mass = JET.report_opt(
-                mass_apply!, (typeof(out), typeof(m), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_mass))
-
-            r_res = JET.report_opt(
-                residual!, (typeof(out), typeof(m), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_res))
-
-            r_jvp = JET.report_opt(
-                jvp!, (typeof(out), typeof(m), typeof(u), typeof(v));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_jvp))
-
-            r_dgr = JET.report_opt(
+            _test_jet_opt(mass_apply!, (typeof(out), typeof(m), typeof(u)))
+            _test_jet_opt(residual!, (typeof(out), typeof(m), typeof(u)))
+            _test_jet_opt(jvp!, (typeof(out), typeof(m), typeof(u), typeof(v)))
+            _test_jet_opt(
                 Magnetohydrodynamics.dg_residual!,
-                (typeof(out), typeof(m), typeof(u), typeof(u2), T);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_dgr))
-
-            r_dgj = JET.report_opt(
+                (typeof(out), typeof(m), typeof(u), typeof(u2), T)
+            )
+            _test_jet_opt(
                 Magnetohydrodynamics.dg_jvp!,
-                (typeof(out), typeof(m), typeof(u), typeof(u2), typeof(v), T);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_dgj))
-
-            r_proj = JET.report_opt(
-                project_constraints!, (typeof(u), typeof(m));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_proj))
-
-            r_inv = JET.report_opt(
-                invariants, (typeof(m), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_inv))
-
-            r_mm = JET.report_opt(
-                momentum_map, (typeof(m), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_mm))
-
-            r_app_vec = JET.report_opt(
+                (typeof(out), typeof(m), typeof(u), typeof(u2), typeof(v), T)
+            )
+            _test_jet_opt(project_constraints!, (typeof(u), typeof(m)))
+            _test_jet_opt(invariants, (typeof(m), typeof(u)))
+            _test_jet_opt(momentum_map, (typeof(m), typeof(u)))
+            _test_jet_opt(
                 GeometricSolvers.apply_preconditioner!,
-                (typeof(out), typeof(pc), typeof(v));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_app_vec))
-
-            r_app_sub = JET.report_opt(
+                (typeof(out), typeof(pc), typeof(v))
+            )
+            _test_jet_opt(
                 GeometricSolvers.apply_preconditioner!,
-                (typeof(out), typeof(pc), typeof(v_sub));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_app_sub))
-
-            r_ref3 = JET.report_opt(
-                GeometricSolvers.refresh!,
-                (typeof(pc), typeof(u), T);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_ref3))
+                (typeof(out), typeof(pc), typeof(v_sub))
+            )
+            _test_jet_opt(GeometricSolvers.refresh!, (typeof(pc), typeof(u), T))
 
             for method in (DiscreteGradient(), ImplicitMidpoint(), GaussLegendreRK(1))
                 cache = init_integrator(m, method, u, dt)
-                r_ref5 = JET.report_opt(
+                _test_jet_opt(
                     GeometricSolvers.refresh!,
-                    (typeof(pc), Nothing, typeof(u), typeof(v), typeof(cache.params));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_ref5))
+                    (typeof(pc), Nothing, typeof(u), typeof(v), typeof(cache.params))
+                )
             end
 
             cache_dg = init_integrator(m, DiscreteGradient(), u, dt)
-            r_step = JET.report_opt(
-                step!, (typeof(u), typeof(cache_dg));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_step))
+            _test_jet_opt(step!, (typeof(u), typeof(cache_dg)))
         end
     end
 end
@@ -530,62 +366,33 @@ end
             v_sub = @view V[:, 2]
             dt = convert(T, 0.05)
 
-            r_mass = JET.report_opt(
-                mass_apply!, (typeof(out), typeof(m), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_mass))
-
-            r_res = JET.report_opt(
-                residual!, (typeof(out), typeof(m), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_res))
-
-            r_jvp = JET.report_opt(
-                jvp!, (typeof(out), typeof(m), typeof(u), typeof(v));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_jvp))
-
-            r_dgr = JET.report_opt(
+            _test_jet_opt(mass_apply!, (typeof(out), typeof(m), typeof(u)))
+            _test_jet_opt(residual!, (typeof(out), typeof(m), typeof(u)))
+            _test_jet_opt(jvp!, (typeof(out), typeof(m), typeof(u), typeof(v)))
+            _test_jet_opt(
                 Magnetohydrodynamics.dg_residual!,
-                (typeof(out), typeof(m), typeof(u), typeof(u2), T);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_dgr))
-
-            r_dgj = JET.report_opt(
+                (typeof(out), typeof(m), typeof(u), typeof(u2), T)
+            )
+            _test_jet_opt(
                 Magnetohydrodynamics.dg_jvp!,
-                (typeof(out), typeof(m), typeof(u), typeof(u2), typeof(v), T);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_dgj))
-
-            r_proj = JET.report_opt(
-                project_constraints!, (typeof(u), typeof(m));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_proj))
-
-            r_app_vec = JET.report_opt(
+                (typeof(out), typeof(m), typeof(u), typeof(u2), typeof(v), T)
+            )
+            _test_jet_opt(project_constraints!, (typeof(u), typeof(m)))
+            _test_jet_opt(
                 GeometricSolvers.apply_preconditioner!,
-                (typeof(out), typeof(pc), typeof(v));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_app_vec))
-
-            r_app_sub = JET.report_opt(
+                (typeof(out), typeof(pc), typeof(v))
+            )
+            _test_jet_opt(
                 GeometricSolvers.apply_preconditioner!,
-                (typeof(out), typeof(pc), typeof(v_sub));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_app_sub))
-
-            r_ref3 = JET.report_opt(
-                GeometricSolvers.refresh!,
-                (typeof(pc), typeof(u), T);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_ref3))
+                (typeof(out), typeof(pc), typeof(v_sub))
+            )
+            _test_jet_opt(GeometricSolvers.refresh!, (typeof(pc), typeof(u), T))
 
             cache = init_integrator(m, DiscreteGradient(), u, dt)
-            r_ref5 = JET.report_opt(
+            _test_jet_opt(
                 GeometricSolvers.refresh!,
-                (typeof(pc), Nothing, typeof(u), typeof(v), typeof(cache.params));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_ref5))
+                (typeof(pc), Nothing, typeof(u), typeof(v), typeof(cache.params))
+            )
         end
     end
 end
@@ -608,77 +415,36 @@ end
             v_sub = @view V[:, 2]
             dt = convert(T, 0.05)
 
-            r_mass = JET.report_opt(
-                mass_apply!, (typeof(out), typeof(m), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_mass))
-
-            r_res = JET.report_opt(
-                residual!, (typeof(out), typeof(m), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_res))
-
-            r_jvp = JET.report_opt(
-                jvp!, (typeof(out), typeof(m), typeof(u), typeof(v));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_jvp))
-
-            r_dgr = JET.report_opt(
+            _test_jet_opt(mass_apply!, (typeof(out), typeof(m), typeof(u)))
+            _test_jet_opt(residual!, (typeof(out), typeof(m), typeof(u)))
+            _test_jet_opt(jvp!, (typeof(out), typeof(m), typeof(u), typeof(v)))
+            _test_jet_opt(
                 Magnetohydrodynamics.dg_residual!,
-                (typeof(out), typeof(m), typeof(u), typeof(u2), T);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_dgr))
-
-            r_dgj = JET.report_opt(
+                (typeof(out), typeof(m), typeof(u), typeof(u2), T)
+            )
+            _test_jet_opt(
                 Magnetohydrodynamics.dg_jvp!,
-                (typeof(out), typeof(m), typeof(u), typeof(u2), typeof(v), T);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_dgj))
-
-            r_proj = JET.report_opt(
-                project_constraints!, (typeof(u), typeof(m));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_proj))
-
-            r_tr = JET.report_opt(
-                time_reversal!, (typeof(out), typeof(m), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_tr))
-
-            r_inv = JET.report_opt(
-                invariants, (typeof(m), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_inv))
-
-            r_app_vec = JET.report_opt(
+                (typeof(out), typeof(m), typeof(u), typeof(u2), typeof(v), T)
+            )
+            _test_jet_opt(project_constraints!, (typeof(u), typeof(m)))
+            _test_jet_opt(time_reversal!, (typeof(out), typeof(m), typeof(u)))
+            _test_jet_opt(invariants, (typeof(m), typeof(u)))
+            _test_jet_opt(
                 GeometricSolvers.apply_preconditioner!,
-                (typeof(out), typeof(pc), typeof(v));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_app_vec))
-
-            r_app_sub = JET.report_opt(
+                (typeof(out), typeof(pc), typeof(v))
+            )
+            _test_jet_opt(
                 GeometricSolvers.apply_preconditioner!,
-                (typeof(out), typeof(pc), typeof(v_sub));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_app_sub))
-
-            r_ref3 = JET.report_opt(
-                GeometricSolvers.refresh!,
-                (typeof(pc), typeof(u), T);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_ref3))
+                (typeof(out), typeof(pc), typeof(v_sub))
+            )
+            _test_jet_opt(GeometricSolvers.refresh!, (typeof(pc), typeof(u), T))
 
             cache = init_integrator(m, DiscreteGradient(), u, dt)
-            r_ref5 = JET.report_opt(
+            _test_jet_opt(
                 GeometricSolvers.refresh!,
-                (typeof(pc), Nothing, typeof(u), typeof(v), typeof(cache.params));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_ref5))
-
-            r_step = JET.report_opt(
-                step!, (typeof(u), typeof(cache));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_step))
+                (typeof(pc), Nothing, typeof(u), typeof(v), typeof(cache.params))
+            )
+            _test_jet_opt(step!, (typeof(u), typeof(cache)))
         end
     end
 end
@@ -708,62 +474,33 @@ end
             V = zeros(T, n, 2)
             v_sub = @view V[:, 2]
 
-            r_mass = JET.report_opt(
-                mass_apply!, (typeof(out), typeof(m), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_mass))
-
-            r_res = JET.report_opt(
-                residual!, (typeof(out), typeof(m), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_res))
-
-            r_jvp = JET.report_opt(
-                jvp!, (typeof(out), typeof(m), typeof(u), typeof(v));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_jvp))
-
-            r_dgr = JET.report_opt(
+            _test_jet_opt(mass_apply!, (typeof(out), typeof(m), typeof(u)))
+            _test_jet_opt(residual!, (typeof(out), typeof(m), typeof(u)))
+            _test_jet_opt(jvp!, (typeof(out), typeof(m), typeof(u), typeof(v)))
+            _test_jet_opt(
                 Magnetohydrodynamics.dg_residual!,
-                (typeof(out), typeof(m), typeof(u), typeof(u2), T);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_dgr))
-
-            r_dgj = JET.report_opt(
+                (typeof(out), typeof(m), typeof(u), typeof(u2), T)
+            )
+            _test_jet_opt(
                 Magnetohydrodynamics.dg_jvp!,
-                (typeof(out), typeof(m), typeof(u), typeof(u2), typeof(v), T);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_dgj))
-
-            r_app_vec = JET.report_opt(
+                (typeof(out), typeof(m), typeof(u), typeof(u2), typeof(v), T)
+            )
+            _test_jet_opt(
                 GeometricSolvers.apply_preconditioner!,
-                (typeof(out), typeof(pc), typeof(v));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_app_vec))
-
-            r_app_sub = JET.report_opt(
+                (typeof(out), typeof(pc), typeof(v))
+            )
+            _test_jet_opt(
                 GeometricSolvers.apply_preconditioner!,
-                (typeof(out), typeof(pc), typeof(v_sub));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_app_sub))
-
-            r_ref3 = JET.report_opt(
-                GeometricSolvers.refresh!,
-                (typeof(pc), typeof(u), T);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_ref3))
+                (typeof(out), typeof(pc), typeof(v_sub))
+            )
+            _test_jet_opt(GeometricSolvers.refresh!, (typeof(pc), typeof(u), T))
 
             cache = init_integrator(m, DiscreteGradient(), u, dt)
-            r_ref5 = JET.report_opt(
+            _test_jet_opt(
                 GeometricSolvers.refresh!,
-                (typeof(pc), Nothing, typeof(u), typeof(v), typeof(cache.params));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_ref5))
-
-            r_step = JET.report_opt(
-                step!, (typeof(u), typeof(cache));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_step))
+                (typeof(pc), Nothing, typeof(u), typeof(v), typeof(cache.params))
+            )
+            _test_jet_opt(step!, (typeof(u), typeof(cache)))
         end
     end
 end
@@ -779,10 +516,7 @@ end
         u = zeros(T, state_length(mod_j))
         u_next = zeros(T, state_length(mod_j))
 
-        r_visc = JET.report_opt(
-            viscous_substep!, (typeof(u_next), typeof(mod_j), typeof(u), T);
-            target_modules = (Magnetohydrodynamics,))
-        @test isempty(JET.get_reports(r_visc))
+        _test_jet_opt(viscous_substep!, (typeof(u_next), typeof(mod_j), typeof(u), T))
 
         n = 6
         T_vec = ones(T, n)
@@ -793,19 +527,17 @@ end
         ws_lm = LogMeanHeatWorkspace(n, T)
         ws_dm = DualMassHeatWorkspace(n, T)
 
-        r_lm = JET.report_opt(
+        _test_jet_opt(
             (to, tp, mv, Lm, d, w) -> logmean_heat_step!(to, tp, mv, Lm, d; workspace = w),
-            (typeof(T_out), typeof(T_vec), typeof(m_vec), typeof(L), T, typeof(ws_lm));
-            target_modules = (Magnetohydrodynamics,))
-        @test isempty(JET.get_reports(r_lm))
+            (typeof(T_out), typeof(T_vec), typeof(m_vec), typeof(L), T, typeof(ws_lm))
+        )
 
-        r_dm = JET.report_opt(
+        _test_jet_opt(
             (mo, to, mp, tp, Lm, d, w) -> dual_mass_heat_step!(
                 mo, to, mp, tp, Lm, d; workspace = w),
             (typeof(m_out), typeof(T_out), typeof(m_vec), typeof(T_vec),
-                typeof(L), T, typeof(ws_dm));
-            target_modules = (Magnetohydrodynamics,))
-        @test isempty(JET.get_reports(r_dm))
+                typeof(L), T, typeof(ws_dm))
+        )
 
         pc_j = MetriplecticMHDPreconditioner(mod_j)
         ls_j = GMRES(; maxiter = 50, restart = 25, flexible = true, preconditioner = pc_j)
@@ -814,20 +546,9 @@ end
                 mod_j,
                 MetriplecticStrangSplitting(; viscous_substep = use_vs, cg_maxiter = 4),
                 u, dt; linsolve = ls_j)
-            r_step = JET.report_opt(
-                step!, (typeof(u), typeof(cache));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_step))
-
-            r_int = JET.report_opt(
-                integrate!, (typeof(u), typeof(cache), Int);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_int))
-
-            r_rst = JET.report_opt(
-                reset!, (typeof(cache), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_rst))
+            _test_jet_opt(step!, (typeof(u), typeof(cache)))
+            _test_jet_opt(integrate!, (typeof(u), typeof(cache), Int))
+            _test_jet_opt(reset!, (typeof(cache), typeof(u)))
         end
     end
 end
@@ -868,27 +589,16 @@ end
             v = zeros(T, n)
             out = zeros(T, n)
 
-            r_res = JET.report_opt(
-                residual!, (typeof(out), typeof(m), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_res))
-
-            r_jvp = JET.report_opt(
-                jvp!, (typeof(out), typeof(m), typeof(u), typeof(v));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_jvp))
-
-            r_dgr = JET.report_opt(
+            _test_jet_opt(residual!, (typeof(out), typeof(m), typeof(u)))
+            _test_jet_opt(jvp!, (typeof(out), typeof(m), typeof(u), typeof(v)))
+            _test_jet_opt(
                 Magnetohydrodynamics.dg_residual!,
-                (typeof(out), typeof(m), typeof(u), typeof(u2), T);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_dgr))
-
-            r_dgj = JET.report_opt(
+                (typeof(out), typeof(m), typeof(u), typeof(u2), T)
+            )
+            _test_jet_opt(
                 Magnetohydrodynamics.dg_jvp!,
-                (typeof(out), typeof(m), typeof(u), typeof(u2), typeof(v), T);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_dgj))
+                (typeof(out), typeof(m), typeof(u), typeof(u2), typeof(v), T)
+            )
         end
 
         for cdp_op in (
@@ -903,32 +613,17 @@ end
             v = zeros(T, n)
             out = zeros(T, n)
 
-            r_mass = JET.report_opt(
-                mass_apply!, (typeof(out), typeof(m_dir), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_mass))
-
-            r_res = JET.report_opt(
-                residual!, (typeof(out), typeof(m_dir), typeof(u));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_res))
-
-            r_jvp = JET.report_opt(
-                jvp!, (typeof(out), typeof(m_dir), typeof(u), typeof(v));
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_jvp))
-
-            r_dgr = JET.report_opt(
+            _test_jet_opt(mass_apply!, (typeof(out), typeof(m_dir), typeof(u)))
+            _test_jet_opt(residual!, (typeof(out), typeof(m_dir), typeof(u)))
+            _test_jet_opt(jvp!, (typeof(out), typeof(m_dir), typeof(u), typeof(v)))
+            _test_jet_opt(
                 Magnetohydrodynamics.dg_residual!,
-                (typeof(out), typeof(m_dir), typeof(u), typeof(u2), T);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_dgr))
-
-            r_dgj = JET.report_opt(
+                (typeof(out), typeof(m_dir), typeof(u), typeof(u2), T)
+            )
+            _test_jet_opt(
                 Magnetohydrodynamics.dg_jvp!,
-                (typeof(out), typeof(m_dir), typeof(u), typeof(u2), typeof(v), T);
-                target_modules = (Magnetohydrodynamics,))
-            @test isempty(JET.get_reports(r_dgj))
+                (typeof(out), typeof(m_dir), typeof(u), typeof(u2), typeof(v), T)
+            )
         end
     end
 end
@@ -964,63 +659,31 @@ end
                 w_in = zeros(T, nw)
                 w_out = zeros(T, nw)
 
-                r_mass = JET.report_opt(
-                    mass_apply!, (typeof(out), typeof(m), typeof(u));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_mass))
-
-                r_res = JET.report_opt(
-                    residual!, (typeof(out), typeof(m), typeof(u));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_res))
-
-                r_jvp = JET.report_opt(
-                    jvp!, (typeof(out), typeof(m), typeof(u), typeof(v));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_jvp))
-
-                r_dgr = JET.report_opt(
+                _test_jet_opt(mass_apply!, (typeof(out), typeof(m), typeof(u)))
+                _test_jet_opt(residual!, (typeof(out), typeof(m), typeof(u)))
+                _test_jet_opt(jvp!, (typeof(out), typeof(m), typeof(u), typeof(v)))
+                _test_jet_opt(
                     Magnetohydrodynamics.dg_residual!,
-                    (typeof(out), typeof(m), typeof(u), typeof(u2), T);
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_dgr))
-
-                r_dgj = JET.report_opt(
+                    (typeof(out), typeof(m), typeof(u), typeof(u2), T)
+                )
+                _test_jet_opt(
                     Magnetohydrodynamics.dg_jvp!,
-                    (typeof(out), typeof(m), typeof(u), typeof(u2), typeof(v), T);
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_dgj))
-
-                r_proj = JET.report_opt(
-                    project_constraints!, (typeof(u), typeof(m));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_proj))
-
-                r_leray = JET.report_opt(
-                    leray_project!, (typeof(w_out), typeof(m), typeof(n_mat), typeof(w_in));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_leray))
-
-                r_leray_vec = JET.report_opt(
-                    leray_project!, (typeof(w_out), typeof(m), typeof(n_vec), typeof(w_in));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_leray_vec))
-
-                r_tr = JET.report_opt(
-                    time_reversal!, (typeof(out), typeof(m), typeof(u));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_tr))
-
-                r_inv = JET.report_opt(
-                    invariants, (typeof(m), typeof(u));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_inv))
+                    (typeof(out), typeof(m), typeof(u), typeof(u2), typeof(v), T)
+                )
+                _test_jet_opt(project_constraints!, (typeof(u), typeof(m)))
+                _test_jet_opt(
+                    leray_project!,
+                    (typeof(w_out), typeof(m), typeof(n_mat), typeof(w_in))
+                )
+                _test_jet_opt(
+                    leray_project!,
+                    (typeof(w_out), typeof(m), typeof(n_vec), typeof(w_in))
+                )
+                _test_jet_opt(time_reversal!, (typeof(out), typeof(m), typeof(u)))
+                _test_jet_opt(invariants, (typeof(m), typeof(u)))
 
                 cache = init_integrator(m, DiscreteGradient(), u, dt)
-                r_step = JET.report_opt(
-                    step!, (typeof(u), typeof(cache));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_step))
+                _test_jet_opt(step!, (typeof(u), typeof(cache)))
             end
         end
     end
@@ -1058,82 +721,37 @@ end
                 V = zeros(T, n, 2)
                 v_sub = @view V[:, 2]
 
-                r_mass = JET.report_opt(
-                    mass_apply!, (typeof(out), typeof(m), typeof(u));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_mass))
-
-                r_res = JET.report_opt(
-                    residual!, (typeof(out), typeof(m), typeof(u));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_res))
-
-                r_jvp = JET.report_opt(
-                    jvp!, (typeof(out), typeof(m), typeof(u), typeof(v));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_jvp))
-
-                r_dgr = JET.report_opt(
+                _test_jet_opt(mass_apply!, (typeof(out), typeof(m), typeof(u)))
+                _test_jet_opt(residual!, (typeof(out), typeof(m), typeof(u)))
+                _test_jet_opt(jvp!, (typeof(out), typeof(m), typeof(u), typeof(v)))
+                _test_jet_opt(
                     Magnetohydrodynamics.dg_residual!,
-                    (typeof(out), typeof(m), typeof(u), typeof(u2), T);
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_dgr))
-
-                r_dgj = JET.report_opt(
+                    (typeof(out), typeof(m), typeof(u), typeof(u2), T)
+                )
+                _test_jet_opt(
                     Magnetohydrodynamics.dg_jvp!,
-                    (typeof(out), typeof(m), typeof(u), typeof(u2), typeof(v), T);
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_dgj))
-
-                r_proj = JET.report_opt(
-                    project_constraints!, (typeof(u), typeof(m));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_proj))
-
-                r_tr = JET.report_opt(
-                    time_reversal!, (typeof(out), typeof(m), typeof(u));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_tr))
-
-                r_inv = JET.report_opt(
-                    invariants, (typeof(m), typeof(u));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_inv))
-
-                r_mm = JET.report_opt(
-                    momentum_map, (typeof(m), typeof(u));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_mm))
-
-                r_app_vec = JET.report_opt(
+                    (typeof(out), typeof(m), typeof(u), typeof(u2), typeof(v), T)
+                )
+                _test_jet_opt(project_constraints!, (typeof(u), typeof(m)))
+                _test_jet_opt(time_reversal!, (typeof(out), typeof(m), typeof(u)))
+                _test_jet_opt(invariants, (typeof(m), typeof(u)))
+                _test_jet_opt(momentum_map, (typeof(m), typeof(u)))
+                _test_jet_opt(
                     GeometricSolvers.apply_preconditioner!,
-                    (typeof(out), typeof(pc), typeof(v));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_app_vec))
-
-                r_app_sub = JET.report_opt(
+                    (typeof(out), typeof(pc), typeof(v))
+                )
+                _test_jet_opt(
                     GeometricSolvers.apply_preconditioner!,
-                    (typeof(out), typeof(pc), typeof(v_sub));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_app_sub))
-
-                r_ref3 = JET.report_opt(
-                    GeometricSolvers.refresh!,
-                    (typeof(pc), typeof(u), T);
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_ref3))
+                    (typeof(out), typeof(pc), typeof(v_sub))
+                )
+                _test_jet_opt(GeometricSolvers.refresh!, (typeof(pc), typeof(u), T))
 
                 cache = init_integrator(m, DiscreteGradient(), u, dt)
-                r_ref5 = JET.report_opt(
+                _test_jet_opt(
                     GeometricSolvers.refresh!,
-                    (typeof(pc), Nothing, typeof(u), typeof(v), typeof(cache.params));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_ref5))
-
-                r_step = JET.report_opt(
-                    step!, (typeof(u), typeof(cache));
-                    target_modules = (Magnetohydrodynamics,))
-                @test isempty(JET.get_reports(r_step))
+                    (typeof(pc), Nothing, typeof(u), typeof(v), typeof(cache.params))
+                )
+                _test_jet_opt(step!, (typeof(u), typeof(cache)))
             end
         end
     end

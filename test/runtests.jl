@@ -1,7 +1,8 @@
 using SafeTestsets
 
 const GROUPS = isempty(ARGS) ?
-               ["core", "quality", "rmhd", "slow", "integrators", "metriplectic"] : ARGS
+               ["core", "quality", "rmhd", "slow", "integrators", "metriplectic",
+    "metriplectic2"] : ARGS
 
 if "core" in GROUPS
     @safetestset "FieldSpace and MultiFieldSpace" include("fields/field_space.jl")
@@ -34,15 +35,18 @@ if "integrators" in GROUPS
     @safetestset "Integrator Convergence" include("integrators/convergence.jl")
     @safetestset "DiscreteGradient" include("integrators/discrete_gradient.jl")
     @safetestset "ChaconPreconditioner" include("solvers/chacon_preconditioner.jl")
+    @safetestset "Metriplectic Splitting and Positivity Solvers" include("integrators/metriplectic_splitting.jl")
 end
 
 if "metriplectic" in GROUPS
     @safetestset "MetriplecticMHDPotential" include("models/metriplectic_mhd.jl")
     @safetestset "Metriplectic Dissipation" include("models/metriplectic_dissipation.jl")
     @safetestset "Metriplectic Relaxation Brackets" include("models/metriplectic_relaxation.jl")
+end
+
+if "metriplectic2" in GROUPS
     @safetestset "MetriplecticMHDVelocity" include("models/metriplectic_velocity_mhd.jl")
     @safetestset "Metriplectic Clebsch" include("models/metriplectic_clebsch_mhd.jl")
-    @safetestset "Metriplectic Splitting and Positivity Solvers" include("integrators/metriplectic_splitting.jl")
 end
 
 if "doctests" in GROUPS

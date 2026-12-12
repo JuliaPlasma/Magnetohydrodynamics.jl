@@ -18,22 +18,22 @@ Base.setindex!(v::_MT4OffsetVec, x, i::Int) = (v.data[i + 1] = x)
 
 struct _MT4DualTag end
 
-function _mt4_alloc1(f::F, a::A) where {F, A}
+@noinline function _mt4_alloc1(f::F, a::A) where {F, A}
     f(a)
     return @allocated f(a)
 end
 
-function _mt4_alloc2(f::F, a::A, b::B) where {F, A, B}
+@noinline function _mt4_alloc2(f::F, a::A, b::B) where {F, A, B}
     f(a, b)
     return @allocated f(a, b)
 end
 
-function _mt4_alloc4(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D}
+@noinline function _mt4_alloc4(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D}
     f(a, b, c, d)
     return @allocated f(a, b, c, d)
 end
 
-function _mt4_alloc6(
+@noinline function _mt4_alloc6(
         f::F, a::A, b::B, c::C, d::D, e::E, g::G) where {F, A, B, C, D, E, G}
     f(a, b, c, d, e, g)
     return @allocated f(a, b, c, d, e, g)
@@ -1334,19 +1334,24 @@ end
         @test_throws r"^ArgumentError: init_integrator: dt" init_integrator(
             mod_conv, MetriplecticStrangSplitting(), u0_c, nextfloat(zero(T)))
 
-        # Verify predictor = LinearExtrapolation() reduces JVP calls vs PreviousState()
+        # Verify predictor = LinearExtrapolation() reduces JVP calls vs PreviousState().
+        # Use fixed linear forcing so the comparison isolates the initial-guess quality
+        # without adaptive Eisenstat-Walker forcing-ratio feedback.
+        ls_pred = GMRES(; maxiter = 100, restart = 50, flexible = true,
+            preconditioner = pc_id, forcing = FixedForcing(convert(T, 1e-3)))
         c_p_prev = init_integrator(
             mod_id, MetriplecticStrangSplitting(), u0_id, convert(T, 0.05);
-            linsolve = ls_id, predictor = PreviousState(), f_abstol = tol_conv)
+            linsolve = ls_pred, predictor = PreviousState(), f_abstol = tol_conv)
         c_p_lin = init_integrator(
             mod_id, MetriplecticStrangSplitting(), u0_id, convert(T, 0.05);
-            linsolve = ls_id, predictor = LinearExtrapolation(), f_abstol = tol_conv)
+            linsolve = ls_pred, predictor = LinearExtrapolation(), f_abstol = tol_conv)
         u_p_prev = copy(u0_id)
         u_p_lin = copy(u0_id)
         r_p_prev = integrate!(u_p_prev, c_p_prev, 4)
         r_p_lin = integrate!(u_p_lin, c_p_lin, 4)
         @test r_p_prev.converged && r_p_lin.converged
         @test r_p_lin.total_jvp_calls < r_p_prev.total_jvp_calls
+        @test r_p_lin.total_iterations < r_p_prev.total_iterations
         @test norm(u_p_lin .- u_p_prev) / norm(u_p_prev) <
               (T === Float64 ? 1e-11 : convert(T, 5e-4))
 
@@ -3919,8 +3924,14 @@ end
         r32_18 = dual_mass_heat_step!(
             mo32_18, To32_18, ones(Float32, 4), Float32[1, 1, 2, 2], L32_18, 1.0f0;
             D = 0.0f0, kappa = 1.0f0, gamma = 2.0f0)
-        @test (!r32_18.converged && r32_18.status == GeometricSolvers.LINESEARCH_FAILED) ||
-              (r32_18.iterations >= 1 && To32_18[1] < 1.4f0 && To32_18[4] > 1.6f0)
+        if r32_18.converged
+            @test r32_18.status == GeometricSolvers.SUCCESS
+            @test r32_18.iterations >= 1 && To32_18[1] < 1.4f0 && To32_18[4] > 1.6f0
+        else
+            @test r32_18.status == GeometricSolvers.LINESEARCH_FAILED
+            @test mo32_18 == fill(-5.0f0, 4)
+            @test To32_18 == fill(-7.0f0, 4)
+        end
 
         # Iter-0 BE weak-cut D = 0 with rejected y_trial restores ws.Tb across Float16, Float32, Float64
         for (T, ws_val, ww_val, Tp_val) in (

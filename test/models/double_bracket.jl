@@ -231,7 +231,7 @@ const _DB_SPACES = (
 
 # Tag-preserving linear solve for ForwardDiff.Dual matrices using PoissonSolvers.
 function _db_solve_linear_dual(
-        solver, rhs::AbstractMatrix{ForwardDiff.Dual{Tag, T, N}}
+        @nospecialize(solver), rhs::AbstractMatrix{ForwardDiff.Dual{Tag, T, N}}
 ) where {Tag, T, N}
     sz = size(rhs)
     val_in = Matrix{T}(undef, sz)
@@ -259,94 +259,97 @@ function _db_solve_linear_dual(
     return out
 end
 
-function _db_residual_dual(model::ReducedMHD{T, :reduced}, u::AbstractVector) where {T}
-    lay = layout(model)
-    ω = field_view(u, lay, :omega)
-    ψ̄ = field_view(u, lay, :psi_bar)
+function _db_residual_dual(@nospecialize(model), u::AbstractVector)
+    if model.formulation === :reduced
+        lay = layout(model)
+        ω = field_view(u, lay, :omega)
+        ψ̄ = field_view(u, lay, :psi_bar)
 
-    M1, K1 = model.M1, model.K1
-    M2T, K2T = model.M2T, model.K2T
-    Mω = M1 * ω * M2T
-    φ = _db_solve_linear_dual(model.poisson_solver, Mω)
-    if model.helmholtz_solver === nothing
-        ψ = ψ̄
-        Kψ = K1 * ψ * M2T + M1 * ψ * K2T
-    elseif model.periodic
-        ψ_mean = sum(model.iota .* ψ̄) / model.area
-        ψ_osc_in = ψ̄ .- ψ_mean
-        Mψ̄ = M1 * ψ_osc_in * M2T
-        ψ_osc = _db_solve_linear_dual(model.helmholtz_solver, Mψ̄)
-        Kψ = K1 * ψ_osc * M2T + M1 * ψ_osc * K2T
-        ψ = ψ_osc .+ ψ_mean
+        M1, K1 = model.M1, model.K1
+        M2T, K2T = model.M2T, model.K2T
+        Mω = M1 * ω * M2T
+        φ = _db_solve_linear_dual(model.poisson_solver, Mω)
+        if model.helmholtz_solver === nothing
+            ψ = ψ̄
+            Kψ = K1 * ψ * M2T + M1 * ψ * K2T
+        elseif model.periodic
+            ψ_mean = sum(model.iota .* ψ̄) / model.area
+            ψ_osc_in = ψ̄ .- ψ_mean
+            Mψ̄ = M1 * ψ_osc_in * M2T
+            ψ_osc = _db_solve_linear_dual(model.helmholtz_solver, Mψ̄)
+            Kψ = K1 * ψ_osc * M2T + M1 * ψ_osc * K2T
+            ψ = ψ_osc .+ ψ_mean
+        else
+            Mψ̄ = M1 * ψ̄ * M2T
+            ψ = _db_solve_linear_dual(model.helmholtz_solver, Mψ̄)
+            Kψ = K1 * ψ * M2T + M1 * ψ * K2T
+        end
+        j = _db_solve_linear_dual(model.mass_solver, Kψ)
+
+        r_ω = bracket(model.bracket, ω, φ) .+ bracket(model.bracket, ψ, j)
+        r_ψ̄ = bracket(model.bracket, ψ̄, φ)
+
+        diss = model.dissipation
+        if diss isa DoubleBracketDissipation && !iszero(diss.nu)
+            nu = diss.nu
+            Z1 = _db_solve_linear_dual(model.mass_solver, r_ω)
+            Z2 = _db_solve_linear_dual(model.mass_solver, r_ψ̄)
+            r_ω = r_ω .+
+                  nu .* (bracket(model.bracket, ω, Z1) .+ bracket(model.bracket, ψ̄, Z2))
+            r_ψ̄ = r_ψ̄ .+ nu .* bracket(model.bracket, ψ̄, Z1)
+        end
+        return vcat(vec(r_ω), vec(r_ψ̄))
     else
-        Mψ̄ = M1 * ψ̄ * M2T
-        ψ = _db_solve_linear_dual(model.helmholtz_solver, Mψ̄)
-        Kψ = K1 * ψ * M2T + M1 * ψ * K2T
-    end
-    j = _db_solve_linear_dual(model.mass_solver, Kψ)
+        n = state_length(model)
+        lay = layout(model)
+        nf = length(lay)
+        uf = view(u, 1:nf)
+        ω = field_view(uf, lay, :omega)
+        ψ = field_view(uf, lay, :psi)
+        φ = field_view(uf, lay, :phi)
+        j = field_view(uf, lay, :j)
+        de2 = model.de * model.de
+        ψ̄ = iszero(model.de) ? ψ : (ψ .+ de2 .* j)
 
-    r_ω = bracket(model.bracket, ω, φ) .+ bracket(model.bracket, ψ, j)
-    r_ψ̄ = bracket(model.bracket, ψ̄, φ)
+        r_ω = bracket(model.bracket, ω, φ) .+ bracket(model.bracket, ψ, j)
+        r_ψ = bracket(model.bracket, ψ̄, φ)
 
-    diss = model.dissipation
-    if diss isa DoubleBracketDissipation && !iszero(diss.nu)
-        nu = diss.nu
-        Z1 = _db_solve_linear_dual(model.mass_solver, r_ω)
-        Z2 = _db_solve_linear_dual(model.mass_solver, r_ψ̄)
-        r_ω = r_ω .+ nu .* (bracket(model.bracket, ω, Z1) .+ bracket(model.bracket, ψ̄, Z2))
-        r_ψ̄ = r_ψ̄ .+ nu .* bracket(model.bracket, ψ̄, Z1)
-    end
-    return vcat(vec(r_ω), vec(r_ψ̄))
-end
+        diss = model.dissipation
+        if diss isa DoubleBracketDissipation && !iszero(diss.nu)
+            nu = diss.nu
+            Z1 = _db_solve_linear_dual(model.mass_solver, r_ω)
+            Z2 = _db_solve_linear_dual(model.mass_solver, r_ψ)
+            r_ω = r_ω .+
+                  nu .* (bracket(model.bracket, ω, Z1) .+ bracket(model.bracket, ψ̄, Z2))
+            r_ψ = r_ψ .+ nu .* bracket(model.bracket, ψ̄, Z1)
+        end
 
-function _db_residual_dual(model::ReducedMHD{T, :coupled}, u::AbstractVector) where {T}
-    n = state_length(model)
-    lay = layout(model)
-    nf = length(lay)
-    uf = view(u, 1:nf)
-    ω = field_view(uf, lay, :omega)
-    ψ = field_view(uf, lay, :psi)
-    φ = field_view(uf, lay, :phi)
-    j = field_view(uf, lay, :j)
-    de2 = model.de * model.de
-    ψ̄ = iszero(model.de) ? ψ : (ψ .+ de2 .* j)
+        M1, K1 = model.M1, model.K1
+        M2T, K2T = model.M2T, model.K2T
+        Kφ = K1 * φ * M2T + M1 * φ * K2T
+        Mω = M1 * ω * M2T
+        r_φ = model.gauge ? (Kφ .+ u[n] .* model.iota .- Mω) : (Kφ .- Mω)
+        r_j = M1 * j * M2T .- (K1 * ψ * M2T + M1 * ψ * K2T)
 
-    r_ω = bracket(model.bracket, ω, φ) .+ bracket(model.bracket, ψ, j)
-    r_ψ = bracket(model.bracket, ψ̄, φ)
-
-    diss = model.dissipation
-    if diss isa DoubleBracketDissipation && !iszero(diss.nu)
-        nu = diss.nu
-        Z1 = _db_solve_linear_dual(model.mass_solver, r_ω)
-        Z2 = _db_solve_linear_dual(model.mass_solver, r_ψ)
-        r_ω = r_ω .+ nu .* (bracket(model.bracket, ω, Z1) .+ bracket(model.bracket, ψ̄, Z2))
-        r_ψ = r_ψ .+ nu .* bracket(model.bracket, ψ̄, Z1)
-    end
-
-    M1, K1 = model.M1, model.K1
-    M2T, K2T = model.M2T, model.K2T
-    Kφ = K1 * φ * M2T + M1 * φ * K2T
-    Mω = M1 * ω * M2T
-    r_φ = model.gauge ? (Kφ .+ u[n] .* model.iota .- Mω) : (Kφ .- Mω)
-    r_j = M1 * j * M2T .- (K1 * ψ * M2T + M1 * ψ * K2T)
-
-    if model.gauge
-        r_λ = sum(model.iota .* φ)
-        return vcat(vec(r_ω), vec(r_ψ), vec(r_φ), vec(r_j), [r_λ])
-    else
-        return vcat(vec(r_ω), vec(r_ψ), vec(r_φ), vec(r_j))
+        if model.gauge
+            r_λ = sum(model.iota .* φ)
+            return vcat(vec(r_ω), vec(r_ψ), vec(r_φ), vec(r_j), [r_λ])
+        else
+            return vcat(vec(r_ω), vec(r_ψ), vec(r_φ), vec(r_j))
+        end
     end
 end
 
 struct _DBJVPTag end
 
-function _db_ad_jvp(model::ReducedMHD{T}, u::Vector{T}, v::Vector{T}) where {T}
+function _db_ad_jvp(@nospecialize(model), u::Vector{T}, v::Vector{T}) where {T}
     u_dual = [ForwardDiff.Dual{_DBJVPTag}(u[i], v[i]) for i in eachindex(u, v)]
     r_dual = _db_residual_dual(model, u_dual)
     return T[ForwardDiff.partials(r_dual[i], 1) for i in eachindex(r_dual)]
 end
 
-function _make_smooth_state(model::ReducedMHD{T}) where {T}
+function _make_smooth_state(@nospecialize(model))
+    T = eltype(model)
     fs = field_space(model)[:omega]
     nx, ny = size(fs)
     u = zeros(T, state_length(model))
@@ -382,7 +385,7 @@ function _make_smooth_state(model::ReducedMHD{T}) where {T}
 end
 
 # Exact semi-discrete double-bracket energy rate dE/dt = -nu * (Z1' M Z1 + Z2' M Z2) at state u.
-function _exact_db_energy_rate(model::ReducedMHD{T}, u::Vector{T}) where {T}
+function _exact_db_energy_rate(@nospecialize(model), u::Vector{T}) where {T}
     diss = model.dissipation
     (diss === nothing || iszero(diss.nu)) && return zero(T)
     nu = diss.nu

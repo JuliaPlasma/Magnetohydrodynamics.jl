@@ -81,6 +81,7 @@ struct ReducedMHD{
     space::MFS
     layout::LAY
     bracket::BR
+    br_ops::_BracketOps{T}
     de::T
     formulation::Symbol
     periodic::Bool
@@ -182,7 +183,7 @@ function ReducedMHD(
         typeof(mass_solver),
         typeof(diss)
     }(
-        mfs, lay, bracket, de_T, formulation, periodic, gauge,
+        mfs, lay, bracket, bracket.ops, de_T, formulation, periodic, gauge,
         M1, K1, M2T, K2T, iota, area,
         poisson_solver, helmholtz_solver, mass_solver, work,
         diss, db_work
@@ -366,30 +367,47 @@ end
 # mass_apply!
 # ---------------------------------------------------------------------------
 
-function mass_apply!(
-        out::AbstractVector, model::ReducedMHD{T, :reduced}, u::AbstractVector
-) where {T}
-    R = _check_unary_op("mass_apply!", "out", out, model, u)
-
-    lay = model.layout
+@noinline function _rmhd_reduced_mass_apply!(
+        out::AbstractVector,
+        u::AbstractVector,
+        lay::FieldLayout{2, 2, 0},
+        M1::SparseArrays.SparseMatrixCSC{T, Int},
+        M2T::SparseArrays.SparseMatrixCSC{T, Int},
+        sz::Tuple{Int, Int},
+        work::_RMHDWorkspace{T},
+        ::Type{R}
+) where {T, R}
     ω = field_view(u, lay, :omega)
     ψ̄ = field_view(u, lay, :psi_bar)
     out_ω = field_view(out, lay, :omega)
     out_ψ̄ = field_view(out, lay, :psi_bar)
-    tmp = R === T ? model.work.tmp : Matrix{R}(undef, size(_scalar_space(model))...)
+    tmp = R === T ? work.tmp : Matrix{R}(undef, sz...)
 
-    _apply_mass!(out_ω, tmp, model.M1, model.M2T, ω)
-    _apply_mass!(out_ψ̄, tmp, model.M1, model.M2T, ψ̄)
+    _apply_mass!(out_ω, tmp, M1, M2T, ω)
+    _apply_mass!(out_ψ̄, tmp, M1, M2T, ψ̄)
     return out
 end
 
-function mass_apply!(
-        out::AbstractVector, model::ReducedMHD{T, :coupled}, u::AbstractVector
+@noinline function mass_apply!(
+        out::AbstractVector, model::ReducedMHD{T, :reduced}, u::AbstractVector
 ) where {T}
     R = _check_unary_op("mass_apply!", "out", out, model, u)
-    n = state_length(model)
+    return _rmhd_reduced_mass_apply!(
+        out, u, model.layout, model.M1, model.M2T, model.br_ops.ops.sz, model.work, R)
+end
 
-    lay = model.layout
+@noinline function _rmhd_coupled_mass_apply!(
+        out::AbstractVector,
+        u::AbstractVector,
+        lay::FieldLayout{4, 2, 2},
+        gauge::Bool,
+        M1::SparseArrays.SparseMatrixCSC{T, Int},
+        M2T::SparseArrays.SparseMatrixCSC{T, Int},
+        de::T,
+        sz::Tuple{Int, Int},
+        work::_RMHDWorkspace{T},
+        ::Type{R}
+) where {T, R}
     n_fields = length(lay)
     uf = view(u, 1:n_fields)
     of = view(out, 1:n_fields)
@@ -401,32 +419,40 @@ function mass_apply!(
     out_φ = field_view(of, lay, :phi)
     out_j = field_view(of, lay, :j)
 
-    sz = size(_scalar_space(model))
-    tmp = R === T ? model.work.tmp : Matrix{R}(undef, sz...)
-    _apply_mass!(out_ω, tmp, model.M1, model.M2T, ω)
+    tmp = R === T ? work.tmp : Matrix{R}(undef, sz...)
+    _apply_mass!(out_ω, tmp, M1, M2T, ω)
 
-    if iszero(model.de)
-        _apply_mass!(out_ψ, tmp, model.M1, model.M2T, ψ)
+    if iszero(de)
+        _apply_mass!(out_ψ, tmp, M1, M2T, ψ)
     else
-        de2 = model.de * model.de
-        psi_bar = R === T ? model.work.psi_bar : Matrix{R}(undef, sz...)
+        de2 = de * de
+        psi_bar = R === T ? work.psi_bar : Matrix{R}(undef, sz...)
         @. psi_bar = ψ + de2 * j
-        _apply_mass!(out_ψ, tmp, model.M1, model.M2T, psi_bar)
+        _apply_mass!(out_ψ, tmp, M1, M2T, psi_bar)
     end
 
     fill!(out_φ, zero(eltype(out)))
     fill!(out_j, zero(eltype(out)))
-    if model.gauge
-        @inbounds out[n] = zero(eltype(out))
+    if gauge
+        @inbounds out[n_fields + 1] = zero(eltype(out))
     end
     return out
+end
+
+@noinline function mass_apply!(
+        out::AbstractVector, model::ReducedMHD{T, :coupled}, u::AbstractVector
+) where {T}
+    R = _check_unary_op("mass_apply!", "out", out, model, u)
+    return _rmhd_coupled_mass_apply!(
+        out, u, model.layout, model.gauge, model.M1, model.M2T, model.de,
+        model.br_ops.ops.sz, model.work, R)
 end
 
 # ---------------------------------------------------------------------------
 # residual!
 # ---------------------------------------------------------------------------
 
-function residual!(
+@noinline function residual!(
         r::AbstractVector, model::ReducedMHD{T, :reduced}, u::AbstractVector
 ) where {T}
     n = state_length(model)
@@ -444,33 +470,41 @@ function residual!(
     r_ψ̄ = field_view(r, lay, :psi_bar)
     w = model.work
     hs = model.helmholtz_solver
+    br_ops = model.br_ops
 
     if hs === nothing
         _solve_reduced_phi_j_ideal!(w.phi, w.j, w.rhs, w.tmp, model, ω, ψ̄)
-        bracket!(r_ω, model.bracket, ω, w.phi)
-        bracket!(w.br_tmp, model.bracket, ψ̄, w.j)
+        _bracket_ops!(r_ω, br_ops, ω, w.phi)
+        _bracket_ops!(w.br_tmp, br_ops, ψ̄, w.j)
     else
         _solve_reduced_phi_psi_j_inertial!(
             w.phi, w.psi, w.j, w.rhs, w.tmp, model, hs, ω, ψ̄, true)
-        bracket!(r_ω, model.bracket, ω, w.phi)
-        bracket!(w.br_tmp, model.bracket, w.psi, w.j)
+        _bracket_ops!(r_ω, br_ops, ω, w.phi)
+        _bracket_ops!(w.br_tmp, br_ops, w.psi, w.j)
     end
     r_ω .+= w.br_tmp
-    bracket!(r_ψ̄, model.bracket, ψ̄, w.phi)
+    _bracket_ops!(r_ψ̄, br_ops, ψ̄, w.phi)
     _add_double_bracket_residual!(
-        model.dissipation, model.db_work, model.bracket, model.mass_solver,
+        model.dissipation, model.db_work, br_ops, model.mass_solver,
         r_ω, r_ψ̄, ω, ψ̄)
     return r
 end
 
-function residual!(
-        r::AbstractVector, model::ReducedMHD{T, :coupled}, u::AbstractVector
-) where {T}
-    R = _check_unary_op("residual!", "r", r, model, u;
-        check_precision = _has_active_dissipation(model.dissipation))
-    n = state_length(model)
-
-    lay = model.layout
+@noinline function _rmhd_coupled_rev_residual!(
+        r::AbstractVector,
+        u::AbstractVector,
+        lay::FieldLayout{4, 2, 2},
+        gauge::Bool,
+        M1::SparseArrays.SparseMatrixCSC{T, Int},
+        K1::SparseArrays.SparseMatrixCSC{T, Int},
+        M2T::SparseArrays.SparseMatrixCSC{T, Int},
+        K2T::SparseArrays.SparseMatrixCSC{T, Int},
+        iota::Matrix{T},
+        br_ops::_BracketOps{T},
+        de::T,
+        work::_RMHDWorkspace{T},
+        ::Type{R}
+) where {T, R}
     n_fields = length(lay)
     uf = view(u, 1:n_fields)
     rf = view(r, 1:n_fields)
@@ -483,53 +517,73 @@ function residual!(
     r_φ = field_view(rf, lay, :phi)
     r_j = field_view(rf, lay, :j)
 
-    sz = size(_scalar_space(model))
-    tmp = R === T ? model.work.tmp : Matrix{R}(undef, sz...)
-    br_tmp = R === T ? model.work.br_tmp : Matrix{R}(undef, sz...)
+    sz = br_ops.ops.sz
+    tmp = R === T ? work.tmp : Matrix{R}(undef, sz...)
+    br_tmp = R === T ? work.br_tmp : Matrix{R}(undef, sz...)
 
     # Vorticity residual: R(ω, φ) + R(ψ, j)
-    bracket!(r_ω, model.bracket, ω, φ)
-    bracket!(br_tmp, model.bracket, ψ, j)
+    _bracket_ops!(r_ω, br_ops, ω, φ)
+    _bracket_ops!(br_tmp, br_ops, ψ, j)
     r_ω .+= br_tmp
 
-    # Ohm's law residual: R(ψ + d_e^2 * j, φ) plus optional double-bracket dissipation
-    if iszero(model.de)
-        bracket!(r_ψ, model.bracket, ψ, φ)
-        if _has_active_dissipation(model.dissipation)
-            _add_double_bracket_residual!(
-                model.dissipation, model.db_work, model.bracket, model.mass_solver,
-                r_ω, r_ψ, ω, ψ)
-        end
+    # Ohm's law residual: R(ψ + d_e^2 * j, φ)
+    if iszero(de)
+        _bracket_ops!(r_ψ, br_ops, ψ, φ)
     else
-        de2 = model.de * model.de
-        psi_bar = R === T ? model.work.psi_bar : Matrix{R}(undef, sz...)
+        de2 = de * de
+        psi_bar = R === T ? work.psi_bar : Matrix{R}(undef, sz...)
         @. psi_bar = ψ + de2 * j
-        bracket!(r_ψ, model.bracket, psi_bar, φ)
-        if _has_active_dissipation(model.dissipation)
-            _add_double_bracket_residual!(
-                model.dissipation, model.db_work, model.bracket, model.mass_solver,
-                r_ω, r_ψ, ω, psi_bar)
-        end
+        _bracket_ops!(r_ψ, br_ops, psi_bar, φ)
     end
 
     # Poisson constraint: K * φ + λ * ι - M * ω (omitting λ * ι when !has_gauge)
-    _apply_stiffness!(r_φ, tmp, model.M1, model.K1, model.M2T, model.K2T, φ)
-    _apply_mass!(br_tmp, tmp, model.M1, model.M2T, ω)
-    if model.gauge
-        λ = @inbounds u[n]
-        @. r_φ = r_φ + λ * model.iota - br_tmp
+    _apply_stiffness!(r_φ, tmp, M1, K1, M2T, K2T, φ)
+    _apply_mass!(br_tmp, tmp, M1, M2T, ω)
+    if gauge
+        λ = @inbounds u[n_fields + 1]
+        @. r_φ = r_φ + λ * iota - br_tmp
     else
         @. r_φ = r_φ - br_tmp
     end
 
     # Current constraint: M * j - K * ψ
-    _apply_mass!(r_j, tmp, model.M1, model.M2T, j)
-    _apply_stiffness!(br_tmp, tmp, model.M1, model.K1, model.M2T, model.K2T, ψ)
+    _apply_mass!(r_j, tmp, M1, M2T, j)
+    _apply_stiffness!(br_tmp, tmp, M1, K1, M2T, K2T, ψ)
     @. r_j = r_j - br_tmp
 
     # Gauge constraint: dot(ι, φ)
-    if model.gauge
-        @inbounds r[n] = LinearAlgebra.dot(model.iota, φ)
+    if gauge
+        @inbounds r[n_fields + 1] = LinearAlgebra.dot(iota, φ)
+    end
+    return r
+end
+
+@noinline function residual!(
+        r::AbstractVector, model::ReducedMHD{T, :coupled}, u::AbstractVector
+) where {T}
+    R = _check_unary_op("residual!", "r", r, model, u;
+        check_precision = _has_active_dissipation(model.dissipation))
+    lay = model.layout
+    _rmhd_coupled_rev_residual!(
+        r, u, lay, model.gauge, model.M1, model.K1, model.M2T, model.K2T,
+        model.iota, model.br_ops, model.de, model.work, R)
+    if _has_active_dissipation(model.dissipation)
+        n_fields = length(lay)
+        uf = view(u, 1:n_fields)
+        rf = view(r, 1:n_fields)
+        ω = field_view(uf, lay, :omega)
+        r_ω = field_view(rf, lay, :omega)
+        r_ψ = field_view(rf, lay, :psi)
+        if iszero(model.de)
+            ψ = field_view(uf, lay, :psi)
+            _add_double_bracket_residual!(
+                model.dissipation, model.db_work, model.br_ops, model.mass_solver,
+                r_ω, r_ψ, ω, ψ)
+        else
+            _add_double_bracket_residual!(
+                model.dissipation, model.db_work, model.br_ops, model.mass_solver,
+                r_ω, r_ψ, ω, model.work.psi_bar)
+        end
     end
     return r
 end
@@ -538,7 +592,7 @@ end
 # jvp!
 # ---------------------------------------------------------------------------
 
-function jvp!(
+@noinline function jvp!(
         Jv::AbstractVector,
         model::ReducedMHD{T, :reduced},
         u::AbstractVector,
@@ -564,44 +618,50 @@ function jvp!(
     Jv_ψ̄ = field_view(Jv, lay, :psi_bar)
     w = model.work
     hs = model.helmholtz_solver
+    br_ops = model.br_ops
 
     if hs === nothing
         _solve_reduced_phi_j_ideal!(w.phi, w.j, w.rhs, w.tmp, model, ω, ψ̄)
         _solve_reduced_phi_j_ideal!(w.dphi, w.dj, w.rhs, w.tmp, model, δω, δψ̄)
-        bracket_jvp!(Jv_ω, model.bracket, ω, w.phi, δω, w.dphi)
-        bracket_jvp!(w.br_tmp, model.bracket, ψ̄, w.j, δψ̄, w.dj)
+        _bracket_jvp_ops!(Jv_ω, br_ops, ω, w.phi, δω, w.dphi)
+        _bracket_jvp_ops!(w.br_tmp, br_ops, ψ̄, w.j, δψ̄, w.dj)
         Jv_ω .+= w.br_tmp
-        bracket_jvp!(Jv_ψ̄, model.bracket, ψ̄, w.phi, δψ̄, w.dphi)
+        _bracket_jvp_ops!(Jv_ψ̄, br_ops, ψ̄, w.phi, δψ̄, w.dphi)
         _add_double_bracket_jvp!(
-            model.dissipation, model.db_work, model.bracket, model.mass_solver,
+            model.dissipation, model.db_work, br_ops, model.mass_solver,
             Jv_ω, Jv_ψ̄, ω, ψ̄, ψ̄, w.phi, w.j, δω, δψ̄)
     else
         _solve_reduced_phi_psi_j_inertial!(
             w.phi, w.psi, w.j, w.rhs, w.tmp, model, hs, ω, ψ̄, true)
         _solve_reduced_phi_psi_j_inertial!(
             w.dphi, w.dpsi, w.dj, w.rhs, w.tmp, model, hs, δω, δψ̄, true)
-        bracket_jvp!(Jv_ω, model.bracket, ω, w.phi, δω, w.dphi)
-        bracket_jvp!(w.br_tmp, model.bracket, w.psi, w.j, w.dpsi, w.dj)
+        _bracket_jvp_ops!(Jv_ω, br_ops, ω, w.phi, δω, w.dphi)
+        _bracket_jvp_ops!(w.br_tmp, br_ops, w.psi, w.j, w.dpsi, w.dj)
         Jv_ω .+= w.br_tmp
-        bracket_jvp!(Jv_ψ̄, model.bracket, ψ̄, w.phi, δψ̄, w.dphi)
+        _bracket_jvp_ops!(Jv_ψ̄, br_ops, ψ̄, w.phi, δψ̄, w.dphi)
         _add_double_bracket_jvp!(
-            model.dissipation, model.db_work, model.bracket, model.mass_solver,
+            model.dissipation, model.db_work, br_ops, model.mass_solver,
             Jv_ω, Jv_ψ̄, ω, w.psi, ψ̄, w.phi, w.j, δω, δψ̄)
     end
     return Jv
 end
 
-function jvp!(
+@noinline function _rmhd_coupled_rev_jvp!(
         Jv::AbstractVector,
-        model::ReducedMHD{T, :coupled},
         u::AbstractVector,
-        v::AbstractVector
-) where {T}
-    R = _check_jvp_op(Jv, model, u, v;
-        check_precision = _has_active_dissipation(model.dissipation))
-    n = state_length(model)
-
-    lay = model.layout
+        v::AbstractVector,
+        lay::FieldLayout{4, 2, 2},
+        gauge::Bool,
+        M1::SparseArrays.SparseMatrixCSC{T, Int},
+        K1::SparseArrays.SparseMatrixCSC{T, Int},
+        M2T::SparseArrays.SparseMatrixCSC{T, Int},
+        K2T::SparseArrays.SparseMatrixCSC{T, Int},
+        iota::Matrix{T},
+        br_ops::_BracketOps{T},
+        de::T,
+        work::_RMHDWorkspace{T},
+        ::Type{R}
+) where {T, R}
     n_fields = length(lay)
     uf = view(u, 1:n_fields)
     vf = view(v, 1:n_fields)
@@ -622,55 +682,83 @@ function jvp!(
     Jv_φ = field_view(jf, lay, :phi)
     Jv_j = field_view(jf, lay, :j)
 
-    sz = size(_scalar_space(model))
-    tmp = R === T ? model.work.tmp : Matrix{R}(undef, sz...)
-    br_tmp = R === T ? model.work.br_tmp : Matrix{R}(undef, sz...)
+    sz = br_ops.ops.sz
+    tmp = R === T ? work.tmp : Matrix{R}(undef, sz...)
+    br_tmp = R === T ? work.br_tmp : Matrix{R}(undef, sz...)
 
     # Vorticity JVP
-    bracket_jvp!(Jv_ω, model.bracket, ω, φ, δω, δφ)
-    bracket_jvp!(br_tmp, model.bracket, ψ, j, δψ, δj)
+    _bracket_jvp_ops!(Jv_ω, br_ops, ω, φ, δω, δφ)
+    _bracket_jvp_ops!(br_tmp, br_ops, ψ, j, δψ, δj)
     Jv_ω .+= br_tmp
 
-    # Ohm's law JVP plus optional double-bracket dissipation JVP
-    if iszero(model.de)
-        bracket_jvp!(Jv_ψ, model.bracket, ψ, φ, δψ, δφ)
-        if _has_active_dissipation(model.dissipation)
-            _add_double_bracket_jvp!(
-                model.dissipation, model.db_work, model.bracket, model.mass_solver,
-                Jv_ω, Jv_ψ, ω, ψ, ψ, φ, j, δω, δψ)
-        end
+    # Ohm's law JVP
+    if iszero(de)
+        _bracket_jvp_ops!(Jv_ψ, br_ops, ψ, φ, δψ, δφ)
     else
-        de2 = model.de * model.de
-        psi_bar = R === T ? model.work.psi_bar : Matrix{R}(undef, sz...)
-        dpsi_bar = R === T ? model.work.dpsi_bar : Matrix{R}(undef, sz...)
+        de2 = de * de
+        psi_bar = R === T ? work.psi_bar : Matrix{R}(undef, sz...)
+        dpsi_bar = R === T ? work.dpsi_bar : Matrix{R}(undef, sz...)
         @. psi_bar = ψ + de2 * j
         @. dpsi_bar = δψ + de2 * δj
-        bracket_jvp!(Jv_ψ, model.bracket, psi_bar, φ, dpsi_bar, δφ)
-        if _has_active_dissipation(model.dissipation)
-            _add_double_bracket_jvp!(
-                model.dissipation, model.db_work, model.bracket, model.mass_solver,
-                Jv_ω, Jv_ψ, ω, ψ, psi_bar, φ, j, δω, dpsi_bar)
-        end
+        _bracket_jvp_ops!(Jv_ψ, br_ops, psi_bar, φ, dpsi_bar, δφ)
     end
 
     # Linearized Poisson constraint
-    _apply_stiffness!(Jv_φ, tmp, model.M1, model.K1, model.M2T, model.K2T, δφ)
-    _apply_mass!(br_tmp, tmp, model.M1, model.M2T, δω)
-    if model.gauge
-        δλ = @inbounds v[n]
-        @. Jv_φ = Jv_φ + δλ * model.iota - br_tmp
+    _apply_stiffness!(Jv_φ, tmp, M1, K1, M2T, K2T, δφ)
+    _apply_mass!(br_tmp, tmp, M1, M2T, δω)
+    if gauge
+        δλ = @inbounds v[n_fields + 1]
+        @. Jv_φ = Jv_φ + δλ * iota - br_tmp
     else
         @. Jv_φ = Jv_φ - br_tmp
     end
 
     # Linearized current constraint
-    _apply_mass!(Jv_j, tmp, model.M1, model.M2T, δj)
-    _apply_stiffness!(br_tmp, tmp, model.M1, model.K1, model.M2T, model.K2T, δψ)
+    _apply_mass!(Jv_j, tmp, M1, M2T, δj)
+    _apply_stiffness!(br_tmp, tmp, M1, K1, M2T, K2T, δψ)
     @. Jv_j = Jv_j - br_tmp
 
     # Linearized gauge constraint
-    if model.gauge
-        @inbounds Jv[n] = LinearAlgebra.dot(model.iota, δφ)
+    if gauge
+        @inbounds Jv[n_fields + 1] = LinearAlgebra.dot(iota, δφ)
+    end
+    return Jv
+end
+
+@noinline function jvp!(
+        Jv::AbstractVector,
+        model::ReducedMHD{T, :coupled},
+        u::AbstractVector,
+        v::AbstractVector
+) where {T}
+    R = _check_jvp_op(Jv, model, u, v;
+        check_precision = _has_active_dissipation(model.dissipation))
+    lay = model.layout
+    _rmhd_coupled_rev_jvp!(
+        Jv, u, v, lay, model.gauge, model.M1, model.K1, model.M2T, model.K2T,
+        model.iota, model.br_ops, model.de, model.work, R)
+    if _has_active_dissipation(model.dissipation)
+        n_fields = length(lay)
+        uf = view(u, 1:n_fields)
+        vf = view(v, 1:n_fields)
+        jf = view(Jv, 1:n_fields)
+        ω = field_view(uf, lay, :omega)
+        ψ = field_view(uf, lay, :psi)
+        φ = field_view(uf, lay, :phi)
+        j = field_view(uf, lay, :j)
+        δω = field_view(vf, lay, :omega)
+        Jv_ω = field_view(jf, lay, :omega)
+        Jv_ψ = field_view(jf, lay, :psi)
+        if iszero(model.de)
+            δψ = field_view(vf, lay, :psi)
+            _add_double_bracket_jvp!(
+                model.dissipation, model.db_work, model.br_ops, model.mass_solver,
+                Jv_ω, Jv_ψ, ω, ψ, ψ, φ, j, δω, δψ)
+        else
+            _add_double_bracket_jvp!(
+                model.dissipation, model.db_work, model.br_ops, model.mass_solver,
+                Jv_ω, Jv_ψ, ω, ψ, model.work.psi_bar, φ, j, δω, model.work.dpsi_bar)
+        end
     end
     return Jv
 end

@@ -17,18 +17,19 @@ Base.setindex!(v::_VelOffsetVec, x, i::Int) = (v.data[i + 1] = x)
 
 const _VEL_ALLOC_ENABLED = Base.JLOptions().check_bounds != 1
 
-_vel_alloc(f::F, a::A) where {F, A} = (f(a); @allocated f(a))
-_vel_alloc(f::F, a::A, b::B) where {F, A, B} = (f(a, b); @allocated f(a, b))
-_vel_alloc(f::F, a::A, b::B, c::C) where {F, A, B, C} = (f(a, b, c); @allocated f(a, b, c))
-function _vel_alloc(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D}
+@noinline _vel_alloc(f::F, a::A) where {F, A} = (f(a); @allocated f(a))
+@noinline _vel_alloc(f::F, a::A, b::B) where {F, A, B} = (f(a, b); @allocated f(a, b))
+@noinline _vel_alloc(f::F, a::A, b::B, c::C) where {F, A, B, C} = (
+    f(a, b, c); @allocated f(a, b, c))
+@noinline function _vel_alloc(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D}
     f(a, b, c, d)
     return @allocated f(a, b, c, d)
 end
-function _vel_alloc(f::F, a::A, b::B, c::C, d::D, e::E) where {F, A, B, C, D, E}
+@noinline function _vel_alloc(f::F, a::A, b::B, c::C, d::D, e::E) where {F, A, B, C, D, E}
     f(a, b, c, d, e)
     return @allocated f(a, b, c, d, e)
 end
-function _vel_alloc(
+@noinline function _vel_alloc(
         f::F, a::A, b::B, c::C, d::D, e::E, g::G
 ) where {F, A, B, C, D, E, G}
     f(a, b, c, d, e, g)
@@ -98,6 +99,218 @@ function _vel_dense_dg_jacobian(
         J[:, k] .= col
     end
     return J
+end
+
+@noinline function _vel_check_regime(
+        @nospecialize(m), @nospecialize(m_ideal), label::Symbol, @nospecialize(diss),
+        u0_ref::Vector{T}, ::Type{T}, dt::T, f_tol::T, law_tol::T
+) where {T}
+    u0 = copy(u0_ref)
+    inv0 = invariants(m, u0)
+
+    # T-parity check: T(n, S, w, lambda) = (n, S, -w, lambda)
+    u_rev = time_reversal(m, u0)
+    @test eltype(u_rev) === T
+    @test time_reversal(m, u_rev) == u0
+    @test _vel_fv(u_rev, layout(m), :n) == _vel_fv(u0, layout(m), :n)
+    @test _vel_fv(u_rev, layout(m), :S) == _vel_fv(u0, layout(m), :S)
+    @test _vel_fv(u_rev, layout(m), :wR) == -_vel_fv(u0, layout(m), :wR)
+    @test _vel_fv(u_rev, layout(m), :wZ) == -_vel_fv(u0, layout(m), :wZ)
+    @test _vel_fv(u_rev, layout(m), :lambda) == _vel_fv(u0, layout(m), :lambda)
+    @test u_rev[end] == u0[end]
+
+    # Reversible residual is T-odd; dissipative tendency is T-even
+    r_tot = Vector{T}(undef, state_length(m))
+    r_tot_rev = Vector{T}(undef, state_length(m))
+    r_id = Vector{T}(undef, state_length(m))
+    r_id_rev = Vector{T}(undef, state_length(m))
+    residual!(r_tot, m, u0)
+    residual!(r_tot_rev, m, u_rev)
+    residual!(r_id, m_ideal, u0)
+    residual!(r_id_rev, m_ideal, u_rev)
+
+    n_dyn = length(_vel_fv(u0, layout(m), :n)) +
+            length(_vel_fv(u0, layout(m), :S)) +
+            length(_vel_fv(u0, layout(m), :wR)) +
+            length(_vel_fv(u0, layout(m), :wZ))
+    Tr_id = time_reversal(m_ideal, r_id)
+    @test norm(view(Tr_id, 1:n_dyn) .+ view(r_id_rev, 1:n_dyn)) <=
+          64 * eps(T) * max(norm(view(r_id, 1:n_dyn)), one(T))
+
+    if diss !== nothing
+        r_diss = r_tot .- r_id
+        r_diss_rev = r_tot_rev .- r_id_rev
+        Tr_diss = time_reversal(m, r_diss)
+        @test norm(view(Tr_diss, 1:n_dyn) .- view(r_diss_rev, 1:n_dyn)) <=
+              128 * eps(T) * max(norm(view(r_diss, 1:n_dyn)), one(T))
+
+        # Must-fail control: wrong sign of w in T breaks T-parity
+        u_bad_rev = copy(u_rev)
+        _vel_fv(u_bad_rev, layout(m), :wR) .= _vel_fv(u0, layout(m), :wR)
+        _vel_fv(u_bad_rev, layout(m), :wZ) .= _vel_fv(u0, layout(m), :wZ)
+        r_bad_rev = Vector{T}(undef, state_length(m))
+        residual!(r_bad_rev, m_ideal, u_bad_rev)
+        Tr_bad = copy(r_id)
+        @test norm(view(Tr_bad, 1:n_dyn) .+ view(r_bad_rev, 1:n_dyn)) >
+              convert(T, 1e-2) * norm(view(r_id, 1:n_dyn))
+    end
+
+    # DiscreteGradient integration: UMFPACKFactorization (Float64) / LUFactorization (Float32)
+    linsolve_direct = T === Float64 ? UMFPACKFactorization() : LUFactorization()
+    cache = init_integrator(
+        m, DiscreteGradient(), u0, dt;
+        linsolve = linsolve_direct, f_abstol = f_tol, f_reltol = f_tol
+    )
+    u = copy(u0)
+    S_prev = inv0.entropy
+    for _ in 1:4
+        st = step!(u, cache)
+        @test st.code == GeometricSolvers.SUCCESS
+        inv_k = invariants(m, u)
+        @test abs(inv_k.energy - inv0.energy) <= law_tol * abs(inv0.energy)
+        @test abs(inv_k.mass - inv0.mass) <= law_tol * abs(inv0.mass)
+        if diss === nothing
+            @test abs(inv_k.entropy - inv0.entropy) <=
+                  law_tol * max(abs(inv0.entropy), one(T))
+        else
+            @test inv_k.entropy >= S_prev - law_tol * max(abs(S_prev), one(T))
+        end
+        @test inv_k.div_w_norm <=
+              32 * eps(T) * max(norm(_vel_w_slice(u, m)), one(T))
+        @test abs(inv_k.lambda_mean) <=
+              64 * eps(T) * max(norm(_vel_fv(u, layout(m), :lambda)), one(T))
+        S_prev = inv_k.entropy
+    end
+    @test norm(u .- u0) > zero(T)
+    if diss !== nothing
+        @test S_prev > inv0.entropy + convert(T, 1e-6)
+    end
+
+    # Also verify GMRES converges nonsingularly on ideal and composite_a
+    if label === :ideal || label === :composite_a
+        gmres_solver = GMRES(; maxiter = 400, restart = 200)
+        cache_g = init_integrator(
+            m, DiscreteGradient(), u0, dt;
+            linsolve = gmres_solver, f_abstol = f_tol, f_reltol = f_tol
+        )
+        u_g = copy(u0)
+        st_g = step!(u_g, cache_g)
+        @test st_g.code == GeometricSolvers.SUCCESS
+        inv_g = invariants(m, u_g)
+        @test abs(inv_g.energy - inv0.energy) <= law_tol * abs(inv0.energy)
+        @test abs(inv_g.mass - inv0.mass) <= law_tol * abs(inv0.mass)
+    end
+    return nothing
+end
+
+@noinline function _vel_check_forwarddiff(@nospecialize(m), ::Type{T}, dt::T) where {T}
+    u1 = blob_metriplectic_mhd(
+        m;
+        blobs = ((convert(T, 9.9), convert(T, 0.05), convert(T, 0.2),
+            convert(T, 0.5), convert(T, 3.0)),),
+        phi0 = convert(T, 0.04)
+    )
+    # Add non-trivial lambda and gauge values
+    lay = layout(m)
+    n_tot = state_length(m)
+    lam_v = _vel_fv(u1, lay, :lambda)
+    lam_v .= reshape(_vel_rand_vec(T, length(lam_v), 501), size(lam_v))
+    u1[end] = convert(T, 0.13)
+
+    u2 = copy(u1)
+    u2 .+= convert(T, 0.01) .* _vel_rand_vec(T, n_tot, 502)
+    # Keep density strictly positive
+    n2 = _vel_fv(u2, lay, :n)
+    n2 .= max.(n2, convert(T, 0.05))
+    v = _vel_rand_vec(T, n_tot, 503)
+
+    # 1. residual! vs jvp!
+    jv = Vector{T}(undef, n_tot)
+    jvp!(jv, m, u1, v)
+    @test eltype(jv) === T
+    f_res(x) = begin
+        out = Vector{eltype(x)}(undef, n_tot)
+        residual!(out, m, x)
+        return out
+    end
+    jv_ad = ForwardDiff.derivative(t -> f_res(u1 .+ t .* v), zero(T))
+    scale_r = max(norm(jv_ad), norm(jv), one(T))
+    # Estimate ||J(u1)||_2 from v and single-field directions so high-order
+    # (p = 4) banded Cholesky solves match ForwardDiff to 8 * eps(T) * ||J|| * ||v||.
+    op_est = norm(jv) / max(norm(v), one(T))
+    w_probe = zeros(T, n_tot)
+    jw_probe = Vector{T}(undef, n_tot)
+    for fn in (:n, :S, :wR, :wZ, :lambda)
+        fill!(w_probe, zero(T))
+        fp = _vel_fv(w_probe, lay, fn)
+        fp .= reshape(_vel_rand_vec(T, length(fp), 700), size(fp))
+        jvp!(jw_probe, m, u1, w_probe)
+        op_est = max(op_est, norm(jw_probe) / norm(w_probe))
+    end
+    @test norm(jv .- jv_ad) <= 16 * eps(T) * scale_r
+    @test norm(jv .- jv_ad) <= 8 * eps(T) * max(op_est * norm(v), scale_r)
+
+    # 2. dg_residual! vs dg_jvp!
+    dgjv = Vector{T}(undef, n_tot)
+    Magnetohydrodynamics.dg_jvp!(dgjv, m, u1, u2, v, dt)
+    @test eltype(dgjv) === T
+    f_dg(x) = begin
+        out = Vector{eltype(x)}(undef, n_tot)
+        Magnetohydrodynamics.dg_residual!(out, m, u1, x, dt)
+        return out
+    end
+    dgjv_ad = ForwardDiff.derivative(t -> f_dg(u2 .+ t .* v), zero(T))
+    scale_dg = max(norm(dgjv_ad), norm(dgjv), one(T))
+    @test norm(dgjv .- dgjv_ad) <= 8 * eps(T) * scale_dg
+    return nothing
+end
+
+@noinline function _vel_check_allocs(@nospecialize(m), ::Type{T}, nR::Int) where {T}
+    u1 = blob_metriplectic_mhd(
+        m;
+        blobs = ((convert(T, 9.95), zero(T), convert(T, 0.2),
+            convert(T, 0.4), convert(T, 3.0)),),
+        phi0 = convert(T, 0.03)
+    )
+    u2 = copy(u1)
+    v = _vel_rand_vec(T, state_length(m), 601)
+    out = Vector{T}(undef, state_length(m))
+    dt = convert(T, 0.01)
+
+    n_mat = _vel_fv(u1, layout(m), :n)
+    n_vec = collect(T, vec(n_mat))
+    w_in = collect(T, _vel_w_slice(u1, m))
+    w_out = similar(w_in)
+
+    if _VEL_ALLOC_ENABLED
+        # Skipped where a run forces --check-bounds=yes
+        @test _vel_alloc(mass_apply!, out, m, u1) == 0
+        @test _vel_alloc(residual!, out, m, u1) == 0
+        @test _vel_alloc(jvp!, out, m, u1, v) == 0
+        @test _vel_alloc(
+            Magnetohydrodynamics.dg_residual!, out, m, u1, u2, dt) == 0
+        @test _vel_alloc(
+            Magnetohydrodynamics.dg_jvp!, out, m, u1, u2, v, dt) == 0
+        @test _vel_alloc(time_reversal!, out, m, u1) == 0
+        @test _vel_alloc(leray_project!, w_out, m, n_mat, w_in) == 0
+        @test _vel_alloc(leray_project!, w_out, m, n_vec, w_in) == 0
+        @test _vel_alloc(project_constraints!, u2, m) == 0
+
+        # Warm DiscreteGradient GMRES step allocates 0 bytes
+        if nR == 4
+            gmres_s = GMRES(; maxiter = 300, restart = 150)
+            cache = init_integrator(
+                m, DiscreteGradient(), u1, dt;
+                linsolve = gmres_s,
+                f_abstol = T === Float64 ? 1e-12 : 2.0f-5,
+                f_reltol = T === Float64 ? 1e-12 : 2.0f-5)
+            u_step = copy(u1)
+            st1 = step!(u_step, cache)
+            @test st1.code == GeometricSolvers.SUCCESS
+            @test _vel_alloc(step!, u_step, cache) == 0
+        end
+    end
+    return nothing
 end
 
 @testset "MetriplecticMHDVelocity" begin
@@ -527,101 +740,7 @@ end
 
             for (label, diss) in regimes
                 m = MetriplecticMHDVelocity(mR, mZ, 2; dissipation = diss)
-                u0 = copy(u0_ref)
-                inv0 = invariants(m, u0)
-
-                # T-parity check: T(n, S, w, lambda) = (n, S, -w, lambda)
-                u_rev = time_reversal(m, u0)
-                @test eltype(u_rev) === T
-                @test time_reversal(m, u_rev) == u0
-                @test _vel_fv(u_rev, layout(m), :n) == _vel_fv(u0, layout(m), :n)
-                @test _vel_fv(u_rev, layout(m), :S) == _vel_fv(u0, layout(m), :S)
-                @test _vel_fv(u_rev, layout(m), :wR) == -_vel_fv(u0, layout(m), :wR)
-                @test _vel_fv(u_rev, layout(m), :wZ) == -_vel_fv(u0, layout(m), :wZ)
-                @test _vel_fv(u_rev, layout(m), :lambda) == _vel_fv(u0, layout(m), :lambda)
-                @test u_rev[end] == u0[end]
-
-                # Reversible residual is T-odd; dissipative tendency is T-even
-                r_tot = Vector{T}(undef, state_length(m))
-                r_tot_rev = Vector{T}(undef, state_length(m))
-                r_id = Vector{T}(undef, state_length(m))
-                r_id_rev = Vector{T}(undef, state_length(m))
-                residual!(r_tot, m, u0)
-                residual!(r_tot_rev, m, u_rev)
-                residual!(r_id, m_ideal, u0)
-                residual!(r_id_rev, m_ideal, u_rev)
-
-                n_dyn = length(_vel_fv(u0, layout(m), :n)) +
-                        length(_vel_fv(u0, layout(m), :S)) +
-                        length(_vel_fv(u0, layout(m), :wR)) +
-                        length(_vel_fv(u0, layout(m), :wZ))
-                Tr_id = time_reversal(m_ideal, r_id)
-                @test norm(view(Tr_id, 1:n_dyn) .+ view(r_id_rev, 1:n_dyn)) <=
-                      64 * eps(T) * max(norm(view(r_id, 1:n_dyn)), one(T))
-
-                if diss !== nothing
-                    r_diss = r_tot .- r_id
-                    r_diss_rev = r_tot_rev .- r_id_rev
-                    Tr_diss = time_reversal(m, r_diss)
-                    @test norm(view(Tr_diss, 1:n_dyn) .- view(r_diss_rev, 1:n_dyn)) <=
-                          128 * eps(T) * max(norm(view(r_diss, 1:n_dyn)), one(T))
-
-                    # Must-fail control: wrong sign of w in T breaks T-parity
-                    u_bad_rev = copy(u_rev)
-                    _vel_fv(u_bad_rev, layout(m), :wR) .= _vel_fv(u0, layout(m), :wR)
-                    _vel_fv(u_bad_rev, layout(m), :wZ) .= _vel_fv(u0, layout(m), :wZ)
-                    r_bad_rev = Vector{T}(undef, state_length(m))
-                    residual!(r_bad_rev, m_ideal, u_bad_rev)
-                    Tr_bad = copy(r_id)
-                    @test norm(view(Tr_bad, 1:n_dyn) .+ view(r_bad_rev, 1:n_dyn)) >
-                          convert(T, 1e-2) * norm(view(r_id, 1:n_dyn))
-                end
-
-                # DiscreteGradient integration: UMFPACKFactorization (Float64) / LUFactorization (Float32)
-                linsolve_direct = T === Float64 ? UMFPACKFactorization() : LUFactorization()
-                cache = init_integrator(
-                    m, DiscreteGradient(), u0, dt;
-                    linsolve = linsolve_direct, f_abstol = f_tol, f_reltol = f_tol
-                )
-                u = copy(u0)
-                S_prev = inv0.entropy
-                for _ in 1:4
-                    st = step!(u, cache)
-                    @test st.code == GeometricSolvers.SUCCESS
-                    inv_k = invariants(m, u)
-                    @test abs(inv_k.energy - inv0.energy) <= law_tol * abs(inv0.energy)
-                    @test abs(inv_k.mass - inv0.mass) <= law_tol * abs(inv0.mass)
-                    if diss === nothing
-                        @test abs(inv_k.entropy - inv0.entropy) <=
-                              law_tol * max(abs(inv0.entropy), one(T))
-                    else
-                        @test inv_k.entropy >= S_prev - law_tol * max(abs(S_prev), one(T))
-                    end
-                    @test inv_k.div_w_norm <=
-                          32 * eps(T) * max(norm(_vel_w_slice(u, m)), one(T))
-                    @test abs(inv_k.lambda_mean) <=
-                          64 * eps(T) * max(norm(_vel_fv(u, layout(m), :lambda)), one(T))
-                    S_prev = inv_k.entropy
-                end
-                @test norm(u .- u0) > zero(T)
-                if diss !== nothing
-                    @test S_prev > inv0.entropy + convert(T, 1e-6)
-                end
-
-                # Also verify GMRES converges nonsingularly on ideal and composite_a
-                if label === :ideal || label === :composite_a
-                    gmres_solver = GMRES(; maxiter = 400, restart = 200)
-                    cache_g = init_integrator(
-                        m, DiscreteGradient(), u0, dt;
-                        linsolve = gmres_solver, f_abstol = f_tol, f_reltol = f_tol
-                    )
-                    u_g = copy(u0)
-                    st_g = step!(u_g, cache_g)
-                    @test st_g.code == GeometricSolvers.SUCCESS
-                    inv_g = invariants(m, u_g)
-                    @test abs(inv_g.energy - inv0.energy) <= law_tol * abs(inv0.energy)
-                    @test abs(inv_g.mass - inv0.mass) <= law_tol * abs(inv0.mass)
-                end
+                _vel_check_regime(m, m_ideal, label, diss, u0_ref, T, dt, f_tol, law_tol)
             end
 
             # Verify wall_bc = :dirichlet pins boundary DOFs when OnsagerDiffusion is active
@@ -1078,64 +1197,7 @@ end
                 ]
 
                 for m in models
-                    u1 = blob_metriplectic_mhd(
-                        m;
-                        blobs = ((convert(T, 9.9), convert(T, 0.05), convert(T, 0.2),
-                            convert(T, 0.5), convert(T, 3.0)),),
-                        phi0 = convert(T, 0.04)
-                    )
-                    # Add non-trivial lambda and gauge values
-                    lay = layout(m)
-                    n_tot = state_length(m)
-                    lam_v = _vel_fv(u1, lay, :lambda)
-                    lam_v .= reshape(_vel_rand_vec(T, length(lam_v), 501), size(lam_v))
-                    u1[end] = convert(T, 0.13)
-
-                    u2 = copy(u1)
-                    u2 .+= convert(T, 0.01) .* _vel_rand_vec(T, n_tot, 502)
-                    # Keep density strictly positive
-                    n2 = _vel_fv(u2, lay, :n)
-                    n2 .= max.(n2, convert(T, 0.05))
-                    v = _vel_rand_vec(T, n_tot, 503)
-
-                    # 1. residual! vs jvp!
-                    jv = Vector{T}(undef, n_tot)
-                    jvp!(jv, m, u1, v)
-                    @test eltype(jv) === T
-                    f_res(x) = begin
-                        out = Vector{eltype(x)}(undef, n_tot)
-                        residual!(out, m, x)
-                        return out
-                    end
-                    jv_ad = ForwardDiff.derivative(t -> f_res(u1 .+ t .* v), zero(T))
-                    scale_r = max(norm(jv_ad), norm(jv), one(T))
-                    # Estimate ||J(u1)||_2 from v and single-field directions so high-order
-                    # (p = 4) banded Cholesky solves match ForwardDiff to 8 * eps(T) * ||J|| * ||v||.
-                    op_est = norm(jv) / max(norm(v), one(T))
-                    w_probe = zeros(T, n_tot)
-                    jw_probe = Vector{T}(undef, n_tot)
-                    for fn in (:n, :S, :wR, :wZ, :lambda)
-                        fill!(w_probe, zero(T))
-                        fp = _vel_fv(w_probe, lay, fn)
-                        fp .= reshape(_vel_rand_vec(T, length(fp), 700), size(fp))
-                        jvp!(jw_probe, m, u1, w_probe)
-                        op_est = max(op_est, norm(jw_probe) / norm(w_probe))
-                    end
-                    @test norm(jv .- jv_ad) <= 16 * eps(T) * scale_r
-                    @test norm(jv .- jv_ad) <= 8 * eps(T) * max(op_est * norm(v), scale_r)
-
-                    # 2. dg_residual! vs dg_jvp!
-                    dgjv = Vector{T}(undef, n_tot)
-                    Magnetohydrodynamics.dg_jvp!(dgjv, m, u1, u2, v, dt)
-                    @test eltype(dgjv) === T
-                    f_dg(x) = begin
-                        out = Vector{eltype(x)}(undef, n_tot)
-                        Magnetohydrodynamics.dg_residual!(out, m, u1, x, dt)
-                        return out
-                    end
-                    dgjv_ad = ForwardDiff.derivative(t -> f_dg(u2 .+ t .* v), zero(T))
-                    scale_dg = max(norm(dgjv_ad), norm(dgjv), one(T))
-                    @test norm(dgjv .- dgjv_ad) <= 8 * eps(T) * scale_dg
+                    _vel_check_forwarddiff(m, T, dt)
                 end
             end
 
@@ -1201,56 +1263,13 @@ end
                 diss = CompositeDissipation(
                     NewtonianViscosity(convert(T, 0.01), convert(T, 0.005)),
                     OnsagerDiffusion(convert(T, 0.02), convert(T, 0.01); coupling = :type_a))
-                for m in (
+                for m in Any[
                     MetriplecticMHDVelocity(mR, mZ, 2),
                     MetriplecticMHDVelocity(mR, mZ, 2; dissipation = diss),
                     MetriplecticMHDVelocity(
-                    mR, mZ, 2; dissipation = diss, wall_bc = :dirichlet)
-                )
-                    u1 = blob_metriplectic_mhd(
-                        m;
-                        blobs = ((convert(T, 9.95), zero(T), convert(T, 0.2),
-                            convert(T, 0.4), convert(T, 3.0)),),
-                        phi0 = convert(T, 0.03)
-                    )
-                    u2 = copy(u1)
-                    v = _vel_rand_vec(T, state_length(m), 601)
-                    out = Vector{T}(undef, state_length(m))
-                    dt = convert(T, 0.01)
-
-                    n_mat = _vel_fv(u1, layout(m), :n)
-                    n_vec = collect(T, vec(n_mat))
-                    w_in = collect(T, _vel_w_slice(u1, m))
-                    w_out = similar(w_in)
-
-                    if _VEL_ALLOC_ENABLED
-                        # Skipped where a run forces --check-bounds=yes
-                        @test _vel_alloc(mass_apply!, out, m, u1) == 0
-                        @test _vel_alloc(residual!, out, m, u1) == 0
-                        @test _vel_alloc(jvp!, out, m, u1, v) == 0
-                        @test _vel_alloc(
-                            Magnetohydrodynamics.dg_residual!, out, m, u1, u2, dt) == 0
-                        @test _vel_alloc(
-                            Magnetohydrodynamics.dg_jvp!, out, m, u1, u2, v, dt) == 0
-                        @test _vel_alloc(time_reversal!, out, m, u1) == 0
-                        @test _vel_alloc(leray_project!, w_out, m, n_mat, w_in) == 0
-                        @test _vel_alloc(leray_project!, w_out, m, n_vec, w_in) == 0
-                        @test _vel_alloc(project_constraints!, u2, m) == 0
-
-                        # Warm DiscreteGradient GMRES step allocates 0 bytes
-                        if nR == 4
-                            gmres_s = GMRES(; maxiter = 300, restart = 150)
-                            cache = init_integrator(
-                                m, DiscreteGradient(), u1, dt;
-                                linsolve = gmres_s,
-                                f_abstol = T === Float64 ? 1e-12 : 2.0f-5,
-                                f_reltol = T === Float64 ? 1e-12 : 2.0f-5)
-                            u_step = copy(u1)
-                            st1 = step!(u_step, cache)
-                            @test st1.code == GeometricSolvers.SUCCESS
-                            @test _vel_alloc(step!, u_step, cache) == 0
-                        end
-                    end
+                        mR, mZ, 2; dissipation = diss, wall_bc = :dirichlet)
+                ]
+                    _vel_check_allocs(m, T, nR)
                 end
             end
         end

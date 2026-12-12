@@ -8,32 +8,34 @@ using SimpleSplines
 using SparseArrays
 using Test
 
-function _mt2_alloc1(f::F, a::A) where {F, A}
+@noinline function _mt2_alloc1(f::F, a::A) where {F, A}
     f(a)
     return @allocated f(a)
 end
 
-function _mt2_alloc2(f::F, a::A, b::B) where {F, A, B}
+@noinline function _mt2_alloc2(f::F, a::A, b::B) where {F, A, B}
     f(a, b)
     return @allocated f(a, b)
 end
 
-function _mt2_alloc3(f::F, a::A, b::B, c::C) where {F, A, B, C}
+@noinline function _mt2_alloc3(f::F, a::A, b::B, c::C) where {F, A, B, C}
     f(a, b, c)
     return @allocated f(a, b, c)
 end
 
-function _mt2_alloc4(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D}
+@noinline function _mt2_alloc4(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D}
     f(a, b, c, d)
     return @allocated f(a, b, c, d)
 end
 
-function _mt2_alloc5(f::F, a::A, b::B, c::C, d::D, e::E) where {F, A, B, C, D, E}
+@noinline function _mt2_alloc5(f::F, a::A, b::B, c::C, d::D, e::E) where {F, A, B, C, D, E}
     f(a, b, c, d, e)
     return @allocated f(a, b, c, d, e)
 end
 
-function _mt2_alloc6(f::F, a::A, b::B, c::C, d::D, e::E, g::G) where {F, A, B, C, D, E, G}
+@noinline function _mt2_alloc6(
+        f::F, a::A, b::B, c::C, d::D, e::E, g::G
+) where {F, A, B, C, D, E, G}
     f(a, b, c, d, e, g)
     return @allocated f(a, b, c, d, e, g)
 end
@@ -132,8 +134,8 @@ end
 # Compute semi-discrete dissipative residual difference r_diss = r(dissipative) - r(ideal)
 # together with exact First Law rate, Second Law rate, mass rate, and T-even parity defect.
 function _mt2_semi_discrete_diagnostics(
-        model::MetriplecticMHDPotential{T},
-        model_ideal::MetriplecticMHDPotential{T},
+        @nospecialize(model),
+        @nospecialize(model_ideal),
         u::Vector{T}
 ) where {T}
     n = state_length(model)
@@ -187,7 +189,7 @@ end
 
 # ForwardDiff directional derivative helper for residual! and dg_residual!.
 function _mt2_fd_jvp(
-        model::MetriplecticMHDPotential{T}, u::Vector{T}, v::Vector{T}
+        @nospecialize(model), u::Vector{T}, v::Vector{T}
 ) where {T}
     return ForwardDiff.derivative(zero(T)) do eps_val
         u_dual = u .+ eps_val .* v
@@ -198,7 +200,7 @@ function _mt2_fd_jvp(
 end
 
 function _mt2_fd_dg_jvp(
-        model::MetriplecticMHDPotential{T},
+        @nospecialize(model),
         u_prev::Vector{T}, u_next::Vector{T}, v::Vector{T}, dt::T
 ) where {T}
     return ForwardDiff.derivative(zero(T)) do eps_val
@@ -207,6 +209,224 @@ function _mt2_fd_dg_jvp(
         Magnetohydrodynamics.dg_residual!(F_dual, model, u_prev, u_dual, dt)
         return F_dual
     end
+end
+
+@noinline function _mt2_check_fd_case(
+        @nospecialize(mod), ci::Int, ::Type{T}, dt::T, tol_ad::T
+) where {T}
+    n = state_length(mod)
+    u1 = _mt2_nontrivial_state(mod; seed = 80 + ci)
+    u2 = _mt2_nontrivial_state(mod; seed = 120 + ci)
+    # Shift u2 slightly from u1 so m1 != m2, st1 != st2, phi1 != phi2
+    lay = layout(mod)
+    field_view(u2, lay, :m) .*= convert(T, 1.07)
+    field_view(u2, lay, :stilde) .+= convert(T, 0.25)
+    field_view(u2, lay, :varpi) .*= convert(T, 0.85)
+    project_constraints!(u2, mod)
+    v = _mt2_random_dir(T, n, 200 + ci)
+
+    jv = zeros(T, n)
+    jvp!(jv, mod, u1, v)
+    jv_ad = _mt2_fd_jvp(mod, u1, v)
+    @test norm(jv .- jv_ad) <= tol_ad * max(norm(jv_ad), one(T))
+
+    dgj = zeros(T, n)
+    Magnetohydrodynamics.dg_jvp!(dgj, mod, u1, u2, v, dt)
+    dgj_ad = _mt2_fd_dg_jvp(mod, u1, u2, v, dt)
+    @test norm(dgj .- dgj_ad) <= tol_ad * max(norm(dgj_ad), one(T))
+    return nothing
+end
+
+@noinline function _mt2_check_fd_p_case(
+        @nospecialize(mod_p), @nospecialize(diss),
+        p_deg::Int, ci::Int, ::Type{T}, dt::T, tol_ad::T
+) where {T}
+    n_p = state_length(mod_p)
+    u1_p = _mt2_nontrivial_state(mod_p; seed = 300 + 10 * p_deg + ci)
+    u2_p = _mt2_nontrivial_state(mod_p; seed = 350 + 10 * p_deg + ci)
+    lay_p = layout(mod_p)
+    field_view(u2_p, lay_p, :m) .*= convert(T, 1.05)
+    field_view(u2_p, lay_p, :stilde) .+= convert(T, 0.2)
+    field_view(u2_p, lay_p, :varpi) .*= convert(T, 0.9)
+    project_constraints!(u2_p, mod_p)
+    v_p = _mt2_random_dir(T, n_p, 400 + 10 * p_deg + ci)
+    jv_p = zeros(T, n_p)
+    jvp!(jv_p, mod_p, u1_p, v_p)
+    jv_p_ad = _mt2_fd_jvp(mod_p, u1_p, v_p)
+    scale_jvp = if p_deg >= 3 && diss isa OnsagerDiffusion
+        J_p = ForwardDiff.jacobian(
+            x -> (r = zeros(eltype(x), n_p); residual!(r, mod_p, x); r), u1_p)
+        opnorm(J_p) * norm(v_p)
+    else
+        max(norm(jv_p_ad), one(T))
+    end
+    @test norm(jv_p .- jv_p_ad) <= tol_ad * scale_jvp
+    dgj_p = zeros(T, n_p)
+    Magnetohydrodynamics.dg_jvp!(dgj_p, mod_p, u1_p, u2_p, v_p, dt)
+    dgj_p_ad = _mt2_fd_dg_jvp(mod_p, u1_p, u2_p, v_p, dt)
+    scale_dgj = if p_deg >= 3 && diss isa OnsagerDiffusion
+        J_dg = ForwardDiff.jacobian(
+            x -> (r = zeros(eltype(x), n_p);
+                Magnetohydrodynamics.dg_residual!(r, mod_p, u1_p, x, dt);
+                r),
+            u2_p)
+        opnorm(J_dg) * norm(v_p)
+    else
+        max(norm(dgj_p_ad), one(T))
+    end
+    @test norm(dgj_p .- dgj_p_ad) <= tol_ad * scale_dgj
+    return nothing
+end
+
+@noinline function _mt2_check_nonpos_case(@nospecialize(mod_np), ::Type{T}) where {T}
+    u_base = _mt2_nontrivial_state(mod_np; seed = 91)
+    lay_np = layout(mod_np)
+
+    # Case 1: m <= 0 at a DOF
+    u_bad_m = copy(u_base)
+    field_view(u_bad_m, lay_np, :m) .= -convert(T, 0.5)
+    r_bad = zeros(T, state_length(mod_np))
+    residual!(r_bad, mod_np, u_bad_m)
+    @test any(isnan, r_bad)
+    F_bad = zeros(T, state_length(mod_np))
+    Magnetohydrodynamics.dg_residual!(
+        F_bad, mod_np, u_base, u_bad_m, convert(T, 0.01))
+    @test any(isnan, F_bad)
+
+    # Case 2: direct non-positive T_hat passed into dissipation kernels (e.g. spline overshoot T_h <= 0)
+    r_m_t = zeros(T, size(mod_np.space.dynamical.m)...)
+    r_st_t = zeros(T, size(mod_np.space.dynamical.stilde)...)
+    r_vp_t = zeros(T, size(mod_np.space.algebraic.phi)...)
+    T_neg = fill(-one(T), size(mod_np.space.dynamical.stilde)...)
+    H_ones = ones(T, size(mod_np.space.dynamical.m)...)
+    Magnetohydrodynamics._add_metriplectic_residual!(
+        r_m_t, r_st_t, r_vp_t, mod_np, mod_np.dissipation, mod_np.diss_work,
+        field_view(u_base, lay_np, :m), field_view(u_base, lay_np, :stilde),
+        field_view(u_base, lay_np, :varpi), field_view(u_base, lay_np, :phi),
+        H_ones, T_neg, mod_np.work, T)
+    @test any(isnan, r_st_t)
+
+    # Case 3: solver step! with negative density u0 returns NONFINITE
+    cache_np = init_integrator(
+        mod_np, DiscreteGradient(), u_base, convert(T, 0.01);
+        linsolve = GeometricSolvers.LUFactorization())
+    copyto!(cache_np.u, u_bad_m)
+    u_out = copy(u_bad_m)
+    res_np = step!(u_out, cache_np)
+    @test res_np.code == GeometricSolvers.NONFINITE
+    return nothing
+end
+
+@noinline function _mt2_check_pc_visc(
+        @nospecialize(mod), @nospecialize(diss), graded::Bool, ::Type{T}
+) where {T}
+    pc = MetriplecticMHDPreconditioner(mod)
+    @test pc.visc_data !== nothing
+    @test eltype(pc) === T
+
+    u0 = _mt2_nontrivial_state(mod; seed = 131)
+    n = state_length(mod)
+    c_val = convert(T, 0.05)
+    r = _mt2_random_dir(T, n, 132)
+    z = zeros(T, n)
+
+    # Guard: unrefreshed throws
+    @test_throws r"^ArgumentError: apply_preconditioner!: preconditioner has not been refreshed" GeometricSolvers.apply_preconditioner!(
+        z, pc, r)
+
+    GeometricSolvers.refresh!(pc, u0, c_val)
+    GeometricSolvers.apply_preconditioner!(z, pc, r)
+    @test all(isfinite, z)
+    @test eltype(z) === T
+
+    # Guard: aliasing throws
+    @test_throws r"^ArgumentError: apply_preconditioner!: z must not alias r" GeometricSolvers.apply_preconditioner!(
+        z, pc, z)
+
+    # Verify exact back-substitution: M_dir_mu * z_vp + c * B_eta * z_phi == r_vp!
+    lay = layout(mod)
+    z_vp = field_view(z, lay, :varpi)
+    z_p = field_view(z, lay, :phi)
+    r_vp = field_view(r, lay, :varpi)
+    M_zvp = Matrix{T}(undef, size(z_vp)...)
+    Magnetohydrodynamics._apply_mass!(
+        M_zvp, mod.work.tmp_d, mod.M_R_dir_mu, mod.M_Z_dir_T, z_vp)
+    B_zp = zeros(T, size(z_p)...)
+    Magnetohydrodynamics._mt_apply_viscous_schur_B!(
+        B_zp, pc.visc_data, mod.M_R_dir_mu, mod.M_Z_dir_T, z_p, c_val)
+    lhs_vp = M_zvp .+ B_zp
+    scale_vp = norm(M_zvp) + norm(B_zp) + norm(r_vp) + one(T)
+    @test norm(lhs_vp .- r_vp) <= convert(T, 64) * eps(T) * scale_vp
+
+    # SubArray view matches Vector bit-for-bit
+    V_mat = hcat(r, r)
+    z_sub = zeros(T, n)
+    GeometricSolvers.apply_preconditioner!(z_sub, pc, @view V_mat[:, 2])
+    @test z_sub == z
+
+    # Verify R0^(4*(k-1)) * mu^(2*(k-1)) hyperviscosity scaling in spectral Schur inverse (order = 2, 3)
+    if !graded && diss isa JorekViscosity && diss.order in (2, 3)
+        u_bg = blob_metriplectic_mhd(mod; blobs = (), phi0 = zero(T))
+        GeometricSolvers.refresh!(pc, u_bg, c_val)
+        z_bg = zeros(T, n)
+        GeometricSolvers.apply_preconditioner!(z_bg, pc, r)
+        r_p = field_view(r, lay, :phi)
+        z_p_bg = field_view(z_bg, lay, :phi)
+        rhs_p = r_vp .- r_p ./ c_val
+        S_zp = zeros(T, size(z_p_bg)...)
+        Magnetohydrodynamics._mt_apply_S_m!(
+            S_zp, mod, field_view(u_bg, lay, :m), z_p_bg, mod.work;
+            add = false)
+        B_zp_bg = zeros(T, size(z_p_bg)...)
+        Magnetohydrodynamics._mt_apply_viscous_schur_B!(
+            B_zp_bg, pc.visc_data, mod.M_R_dir_mu, mod.M_Z_dir_T,
+            z_p_bg, c_val)
+        @test norm((S_zp .+ B_zp_bg) .- rhs_p) < norm(rhs_p)
+    end
+    return nothing
+end
+
+@noinline function _mt2_check_allocs(@nospecialize(mod_a), ::Type{T}) where {T}
+    n_a = state_length(mod_a)
+    u_a = _mt2_nontrivial_state(mod_a; seed = 151)
+    u_a2 = copy(u_a)
+    v_a = _mt2_random_dir(T, n_a, 152)
+    out_a = zeros(T, n_a)
+    dt_a = convert(T, 0.01)
+
+    @test _mt2_alloc3(mass_apply!, out_a, mod_a, u_a) == 0
+    @test _mt2_alloc3(residual!, out_a, mod_a, u_a) == 0
+    @test _mt2_alloc4(jvp!, out_a, mod_a, u_a, v_a) == 0
+    @test _mt2_alloc5(
+        Magnetohydrodynamics.dg_residual!, out_a, mod_a, u_a, u_a2, dt_a) ==
+          0
+    @test _mt2_alloc6(
+        Magnetohydrodynamics.dg_jvp!, out_a, mod_a, u_a, u_a2, v_a, dt_a) ==
+          0
+    @test _mt2_alloc3(time_reversal!, out_a, mod_a, u_a) == 0
+
+    pc_a = MetriplecticMHDPreconditioner(mod_a)
+    GeometricSolvers.refresh!(pc_a, u_a, convert(T, 0.005))
+    @test _mt2_alloc3(
+        GeometricSolvers.apply_preconditioner!, out_a, pc_a, v_a) == 0
+    V_a = hcat(v_a, v_a)
+    v_sub = @view V_a[:, 2]
+    @test _mt2_alloc3(
+        GeometricSolvers.apply_preconditioner!, out_a, pc_a, v_sub) == 0
+
+    # Warm step! allocates 0 bytes
+    ls_a = GeometricSolvers.GMRES(;
+        maxiter = 100, restart = 50, flexible = true,
+        preconditioner = pc_a,
+        forcing = GeometricSolvers.EisenstatWalkerChoice2())
+    cache_a = init_integrator(
+        mod_a, DiscreteGradient(), u_a, dt_a;
+        linsolve = ls_a,
+        f_abstol = T === Float64 ? 1e-12 : 5.0f-6,
+        f_reltol = T === Float64 ? 1e-12 : 5.0f-6)
+    u_step = copy(u_a)
+    @test _mt2_alloc2(step!, u_step, cache_a) == 0
+    return nothing
 end
 
 @testset "Metriplectic Dissipation Operators" begin
@@ -1184,7 +1404,7 @@ end
 
             for graded in (false, true)
                 mR, mZ = _mt2_meshes(T, 5, 4; graded = graded)
-                cases = (
+                cases = Any[
                     JorekViscosity(convert(T, 0.01); order = 1),
                     JorekViscosity(convert(T, 1e-5); order = 2),
                     JorekViscosity(convert(T, 1e-8); order = 3),
@@ -1207,31 +1427,12 @@ end
                         OnsagerDiffusion(
                             convert(T, 0.04), convert(T, 0.02);
                             coupling = :type_b, cross_coupling = :fickian))
-                )
+                ]
                 for (ci, diss) in enumerate(cases)
                     wall_bc = (ci == 5 && !graded) ? :dirichlet : :isolated
                     mod = MetriplecticMHDPotential(
                         mR, mZ, 2; dissipation = diss, wall_bc = wall_bc)
-                    n = state_length(mod)
-                    u1 = _mt2_nontrivial_state(mod; seed = 80 + ci)
-                    u2 = _mt2_nontrivial_state(mod; seed = 120 + ci)
-                    # Shift u2 slightly from u1 so m1 != m2, st1 != st2, phi1 != phi2
-                    lay = layout(mod)
-                    field_view(u2, lay, :m) .*= convert(T, 1.07)
-                    field_view(u2, lay, :stilde) .+= convert(T, 0.25)
-                    field_view(u2, lay, :varpi) .*= convert(T, 0.85)
-                    project_constraints!(u2, mod)
-                    v = _mt2_random_dir(T, n, 200 + ci)
-
-                    jv = zeros(T, n)
-                    jvp!(jv, mod, u1, v)
-                    jv_ad = _mt2_fd_jvp(mod, u1, v)
-                    @test norm(jv .- jv_ad) <= tol_ad * max(norm(jv_ad), one(T))
-
-                    dgj = zeros(T, n)
-                    Magnetohydrodynamics.dg_jvp!(dgj, mod, u1, u2, v, dt)
-                    dgj_ad = _mt2_fd_dg_jvp(mod, u1, u2, v, dt)
-                    @test norm(dgj .- dgj_ad) <= tol_ad * max(norm(dgj_ad), one(T))
+                    _mt2_check_fd_case(mod, ci, T, dt, tol_ad)
                 end
             end
 
@@ -1239,102 +1440,35 @@ end
             mR_p, mZ_p = _mt2_meshes(T, 4, 4)
             for p_deg in (1, 3, 4)
                 p_cases = p_deg >= 2 ?
-                          (
+                          Any[
                     JorekViscosity(convert(T, 0.01); order = 1),
                     NewtonianViscosity(convert(T, 0.015), convert(T, 0.01)),
                     OnsagerDiffusion(
                         convert(T, 0.04), convert(T, 0.02);
                         coupling = :type_b, cross_coupling = :fickian)
-                ) :
-                          (
+                ] :
+                          Any[
                     JorekViscosity(convert(T, 0.01); order = 1),
                     OnsagerDiffusion(
                         convert(T, 0.04), convert(T, 0.02);
                         coupling = :type_b, cross_coupling = :fickian)
-                )
+                ]
                 for (ci, diss) in enumerate(p_cases)
                     mod_p = MetriplecticMHDPotential(mR_p, mZ_p, p_deg; dissipation = diss)
-                    n_p = state_length(mod_p)
-                    u1_p = _mt2_nontrivial_state(mod_p; seed = 300 + 10 * p_deg + ci)
-                    u2_p = _mt2_nontrivial_state(mod_p; seed = 350 + 10 * p_deg + ci)
-                    lay_p = layout(mod_p)
-                    field_view(u2_p, lay_p, :m) .*= convert(T, 1.05)
-                    field_view(u2_p, lay_p, :stilde) .+= convert(T, 0.2)
-                    field_view(u2_p, lay_p, :varpi) .*= convert(T, 0.9)
-                    project_constraints!(u2_p, mod_p)
-                    v_p = _mt2_random_dir(T, n_p, 400 + 10 * p_deg + ci)
-                    jv_p = zeros(T, n_p)
-                    jvp!(jv_p, mod_p, u1_p, v_p)
-                    jv_p_ad = _mt2_fd_jvp(mod_p, u1_p, v_p)
-                    scale_jvp = if p_deg >= 3 && diss isa OnsagerDiffusion
-                        J_p = ForwardDiff.jacobian(
-                            x -> (r = zeros(eltype(x), n_p); residual!(r, mod_p, x); r), u1_p)
-                        opnorm(J_p) * norm(v_p)
-                    else
-                        max(norm(jv_p_ad), one(T))
-                    end
-                    @test norm(jv_p .- jv_p_ad) <= tol_ad * scale_jvp
-                    dgj_p = zeros(T, n_p)
-                    Magnetohydrodynamics.dg_jvp!(dgj_p, mod_p, u1_p, u2_p, v_p, dt)
-                    dgj_p_ad = _mt2_fd_dg_jvp(mod_p, u1_p, u2_p, v_p, dt)
-                    scale_dgj = if p_deg >= 3 && diss isa OnsagerDiffusion
-                        J_dg = ForwardDiff.jacobian(
-                            x -> (r = zeros(eltype(x), n_p);
-                                Magnetohydrodynamics.dg_residual!(r, mod_p, u1_p, x, dt);
-                                r),
-                            u2_p)
-                        opnorm(J_dg) * norm(v_p)
-                    else
-                        max(norm(dgj_p_ad), one(T))
-                    end
-                    @test norm(dgj_p .- dgj_p_ad) <= tol_ad * scale_dgj
+                    _mt2_check_fd_p_case(mod_p, diss, p_deg, ci, T, dt, tol_ad)
                 end
             end
 
             # Non-positive density m <= 0 and non-positive temperature T <= 0: never silently clamped;
             # propagates NaN/Inf into NONFINITE solver status.
             mR_np, mZ_np = _mt2_meshes(T, 5, 4)
-            for diss in (
+            for diss in Any[
                 JorekViscosity(convert(T, 0.01); order = 1),
                 NewtonianViscosity(convert(T, 0.01), convert(T, 0.01)),
                 OnsagerDiffusion(convert(T, 0.02), convert(T, 0.01); coupling = :type_b)
-            )
+            ]
                 mod_np = MetriplecticMHDPotential(mR_np, mZ_np, 2; dissipation = diss)
-                u_base = _mt2_nontrivial_state(mod_np; seed = 91)
-                lay_np = layout(mod_np)
-
-                # Case 1: m <= 0 at a DOF
-                u_bad_m = copy(u_base)
-                field_view(u_bad_m, lay_np, :m) .= -convert(T, 0.5)
-                r_bad = zeros(T, state_length(mod_np))
-                residual!(r_bad, mod_np, u_bad_m)
-                @test any(isnan, r_bad)
-                F_bad = zeros(T, state_length(mod_np))
-                Magnetohydrodynamics.dg_residual!(
-                    F_bad, mod_np, u_base, u_bad_m, convert(T, 0.01))
-                @test any(isnan, F_bad)
-
-                # Case 2: direct non-positive T_hat passed into dissipation kernels (e.g. spline overshoot T_h <= 0)
-                r_m_t = zeros(T, size(mod_np.space.dynamical.m)...)
-                r_st_t = zeros(T, size(mod_np.space.dynamical.stilde)...)
-                r_vp_t = zeros(T, size(mod_np.space.algebraic.phi)...)
-                T_neg = fill(-one(T), size(mod_np.space.dynamical.stilde)...)
-                H_ones = ones(T, size(mod_np.space.dynamical.m)...)
-                Magnetohydrodynamics._add_metriplectic_residual!(
-                    r_m_t, r_st_t, r_vp_t, mod_np, mod_np.dissipation, mod_np.diss_work,
-                    field_view(u_base, lay_np, :m), field_view(u_base, lay_np, :stilde),
-                    field_view(u_base, lay_np, :varpi), field_view(u_base, lay_np, :phi),
-                    H_ones, T_neg, mod_np.work, T)
-                @test any(isnan, r_st_t)
-
-                # Case 3: solver step! with negative density u0 returns NONFINITE
-                cache_np = init_integrator(
-                    mod_np, DiscreteGradient(), u_base, convert(T, 0.01);
-                    linsolve = GeometricSolvers.LUFactorization())
-                copyto!(cache_np.u, u_bad_m)
-                u_out = copy(u_bad_m)
-                res_np = step!(u_out, cache_np)
-                @test res_np.code == GeometricSolvers.NONFINITE
+                _mt2_check_nonpos_case(mod_np, T)
             end
 
             # Extreme normal temperature and large-scale velocity/subnormal-T stability
@@ -1439,78 +1573,16 @@ end
         for T in (Float64, Float32)
             for graded in (false, true)
                 mR, mZ = _mt2_meshes(T, 7, 5; graded = graded)
-                for diss in (
+                for diss in Any[
                     JorekViscosity(convert(T, 0.02); order = 1),
                     JorekViscosity(convert(T, 1e-6); order = 2),
                     JorekViscosity(convert(T, 1e-18); order = 3),
                     CompositeDissipation(
-                    JorekViscosity(convert(T, 0.02); order = 1),
-                    OnsagerDiffusion(convert(T, 0.01), convert(T, 0.005)))
-                )
+                        JorekViscosity(convert(T, 0.02); order = 1),
+                        OnsagerDiffusion(convert(T, 0.01), convert(T, 0.005)))
+                ]
                     mod = MetriplecticMHDPotential(mR, mZ, 2; dissipation = diss)
-                    pc = MetriplecticMHDPreconditioner(mod)
-                    @test pc.visc_data !== nothing
-                    @test eltype(pc) === T
-
-                    u0 = _mt2_nontrivial_state(mod; seed = 131)
-                    n = state_length(mod)
-                    c_val = convert(T, 0.05)
-                    r = _mt2_random_dir(T, n, 132)
-                    z = zeros(T, n)
-
-                    # Guard: unrefreshed throws
-                    @test_throws r"^ArgumentError: apply_preconditioner!: preconditioner has not been refreshed" GeometricSolvers.apply_preconditioner!(
-                        z, pc, r)
-
-                    GeometricSolvers.refresh!(pc, u0, c_val)
-                    GeometricSolvers.apply_preconditioner!(z, pc, r)
-                    @test all(isfinite, z)
-                    @test eltype(z) === T
-
-                    # Guard: aliasing throws
-                    @test_throws r"^ArgumentError: apply_preconditioner!: z must not alias r" GeometricSolvers.apply_preconditioner!(
-                        z, pc, z)
-
-                    # Verify exact back-substitution: M_dir_mu * z_vp + c * B_eta * z_phi == r_vp!
-                    lay = layout(mod)
-                    z_vp = field_view(z, lay, :varpi)
-                    z_p = field_view(z, lay, :phi)
-                    r_vp = field_view(r, lay, :varpi)
-                    M_zvp = Matrix{T}(undef, size(z_vp)...)
-                    Magnetohydrodynamics._apply_mass!(
-                        M_zvp, mod.work.tmp_d, mod.M_R_dir_mu, mod.M_Z_dir_T, z_vp)
-                    B_zp = zeros(T, size(z_p)...)
-                    Magnetohydrodynamics._mt_apply_viscous_schur_B!(
-                        B_zp, pc.visc_data, mod.M_R_dir_mu, mod.M_Z_dir_T, z_p, c_val)
-                    lhs_vp = M_zvp .+ B_zp
-                    scale_vp = norm(M_zvp) + norm(B_zp) + norm(r_vp) + one(T)
-                    @test norm(lhs_vp .- r_vp) <= convert(T, 64) * eps(T) * scale_vp
-
-                    # SubArray view matches Vector bit-for-bit
-                    V_mat = hcat(r, r)
-                    z_sub = zeros(T, n)
-                    GeometricSolvers.apply_preconditioner!(z_sub, pc, @view V_mat[:, 2])
-                    @test z_sub == z
-
-                    # Verify R0^(4*(k-1)) * mu^(2*(k-1)) hyperviscosity scaling in spectral Schur inverse (order = 2, 3)
-                    if !graded && diss isa JorekViscosity && diss.order in (2, 3)
-                        u_bg = blob_metriplectic_mhd(mod; blobs = (), phi0 = zero(T))
-                        GeometricSolvers.refresh!(pc, u_bg, c_val)
-                        z_bg = zeros(T, n)
-                        GeometricSolvers.apply_preconditioner!(z_bg, pc, r)
-                        r_p = field_view(r, lay, :phi)
-                        z_p_bg = field_view(z_bg, lay, :phi)
-                        rhs_p = r_vp .- r_p ./ c_val
-                        S_zp = zeros(T, size(z_p_bg)...)
-                        Magnetohydrodynamics._mt_apply_S_m!(
-                            S_zp, mod, field_view(u_bg, lay, :m), z_p_bg, mod.work;
-                            add = false)
-                        B_zp_bg = zeros(T, size(z_p_bg)...)
-                        Magnetohydrodynamics._mt_apply_viscous_schur_B!(
-                            B_zp_bg, pc.visc_data, mod.M_R_dir_mu, mod.M_Z_dir_T,
-                            z_p_bg, c_val)
-                        @test norm((S_zp .+ B_zp_bg) .- rhs_p) < norm(rhs_p)
-                    end
+                    _mt2_check_pc_visc(mod, diss, graded, T)
                 end
             end
 
@@ -1615,63 +1687,25 @@ end
                 u_ctrl = zeros(T, 8)
                 @test _mt2_alloc1(collect, u_ctrl) > 0
 
-                for diss in (
+                for diss in Any[
                     JorekViscosity(convert(T, 0.01); order = 1),
                     JorekViscosity(convert(T, 1e-6); order = 2),
                     NewtonianViscosity(convert(T, 0.01), convert(T, 0.01)),
                     OnsagerDiffusion(
-                    convert(T, 0.02), convert(T, 0.01);
-                    coupling = :type_a, cross_coupling = :fickian),
-                    OnsagerDiffusion(
-                    convert(T, 0.02), convert(T, 0.01);
-                    coupling = :type_b, cross_coupling = :diagonal),
-                    CompositeDissipation(
-                    JorekViscosity(convert(T, 0.01); order = 1),
-                    NewtonianViscosity(convert(T, 0.01), convert(T, 0.005)),
+                        convert(T, 0.02), convert(T, 0.01);
+                        coupling = :type_a, cross_coupling = :fickian),
                     OnsagerDiffusion(
                         convert(T, 0.02), convert(T, 0.01);
-                        coupling = :type_b, cross_coupling = :fickian))
-                )
+                        coupling = :type_b, cross_coupling = :diagonal),
+                    CompositeDissipation(
+                        JorekViscosity(convert(T, 0.01); order = 1),
+                        NewtonianViscosity(convert(T, 0.01), convert(T, 0.005)),
+                        OnsagerDiffusion(
+                            convert(T, 0.02), convert(T, 0.01);
+                            coupling = :type_b, cross_coupling = :fickian))
+                ]
                     mod_a = MetriplecticMHDPotential(mR_a, mZ_a, 2; dissipation = diss)
-                    n_a = state_length(mod_a)
-                    u_a = _mt2_nontrivial_state(mod_a; seed = 151)
-                    u_a2 = copy(u_a)
-                    v_a = _mt2_random_dir(T, n_a, 152)
-                    out_a = zeros(T, n_a)
-                    dt_a = convert(T, 0.01)
-
-                    @test _mt2_alloc3(mass_apply!, out_a, mod_a, u_a) == 0
-                    @test _mt2_alloc3(residual!, out_a, mod_a, u_a) == 0
-                    @test _mt2_alloc4(jvp!, out_a, mod_a, u_a, v_a) == 0
-                    @test _mt2_alloc5(
-                        Magnetohydrodynamics.dg_residual!, out_a, mod_a, u_a, u_a2, dt_a) ==
-                          0
-                    @test _mt2_alloc6(
-                        Magnetohydrodynamics.dg_jvp!, out_a, mod_a, u_a, u_a2, v_a, dt_a) ==
-                          0
-                    @test _mt2_alloc3(time_reversal!, out_a, mod_a, u_a) == 0
-
-                    pc_a = MetriplecticMHDPreconditioner(mod_a)
-                    GeometricSolvers.refresh!(pc_a, u_a, convert(T, 0.005))
-                    @test _mt2_alloc3(
-                        GeometricSolvers.apply_preconditioner!, out_a, pc_a, v_a) == 0
-                    V_a = hcat(v_a, v_a)
-                    v_sub = @view V_a[:, 2]
-                    @test _mt2_alloc3(
-                        GeometricSolvers.apply_preconditioner!, out_a, pc_a, v_sub) == 0
-
-                    # Warm step! allocates 0 bytes
-                    ls_a = GeometricSolvers.GMRES(;
-                        maxiter = 100, restart = 50, flexible = true,
-                        preconditioner = pc_a,
-                        forcing = GeometricSolvers.EisenstatWalkerChoice2())
-                    cache_a = init_integrator(
-                        mod_a, DiscreteGradient(), u_a, dt_a;
-                        linsolve = ls_a,
-                        f_abstol = T === Float64 ? 1e-12 : 5.0f-6,
-                        f_reltol = T === Float64 ? 1e-12 : 5.0f-6)
-                    u_step = copy(u_a)
-                    @test _mt2_alloc2(step!, u_step, cache_a) == 0
+                    _mt2_check_allocs(mod_a, T)
                 end
             end
         end

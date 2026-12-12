@@ -375,7 +375,7 @@ end
 # ---------------------------------------------------------------------------
 
 # Apply B_eta * phi = eta * S_1 * M_{R^3,dir}^{-1} * S_1 * phi on b_dir.
-function _apply_B_eta!(
+@noinline function _apply_B_eta!(
         out::AbstractMatrix,
         eta::T,
         M_R_r3::SparseArrays.SparseMatrixCSC{T, Int},
@@ -416,12 +416,28 @@ end
     return nothing
 end
 
+@inline function _eval_free_val_grad!(
+        val_q::Matrix{R},
+        dR_q::Matrix{R},
+        dZ_q::Matrix{R},
+        tmp_qR::Matrix{R},
+        fs_f::_ScalarOps{T},
+        mat::AbstractMatrix
+) where {T, R}
+    LinearAlgebra.mul!(tmp_qR, fs_f.X0T, mat)
+    LinearAlgebra.mul!(val_q, tmp_qR, fs_f.Y0)
+    LinearAlgebra.mul!(dZ_q, tmp_qR, fs_f.Y1)
+    LinearAlgebra.mul!(tmp_qR, fs_f.X1T, mat)
+    LinearAlgebra.mul!(dR_q, tmp_qR, fs_f.Y0)
+    return nothing
+end
+
 # Compute r_m_diff(m) = -D * \int R (grad psi_I . grad n) dR dZ into ds.r_f.
 # Linear in m, so the exact same kernel evaluates the tangent on dm.
 function _compute_particle_diffusion!(
         r_f::Matrix{R},
         D::T,
-        fs_f::FieldSpace{T},
+        fs_f::_ScalarOps{T},
         RW_u::Matrix{T},
         inv_R2_q::Vector{T},
         inv_R3_q::Vector{T},
@@ -461,7 +477,7 @@ end
 function _compute_heat_conduction_residual!(
         r_f::Matrix{R},
         chi::T,
-        fs_f::FieldSpace{T},
+        fs_f::_ScalarOps{T},
         R_pow_2m2g_q::Vector{T},
         inv_R_q::Vector{T},
         two_gm2::T,
@@ -524,7 +540,7 @@ end
 function _compute_heat_conduction_jvp!(
         r_f::Matrix{R},
         chi::T,
-        fs_f::FieldSpace{T},
+        fs_f::_ScalarOps{T},
         R_pow_2m2g_q::Vector{T},
         inv_R_q::Vector{T},
         two_gm2::T,
@@ -607,11 +623,13 @@ end
 # Combined ToroidalMHDPotential dissipation hooks (residual!, jvp!, dg_residual!, dg_jvp!)
 # ---------------------------------------------------------------------------
 
-function _add_toroidal_dissipation_residual!(
+@noinline function _add_toroidal_dissipation_residual!(
         r_m::AbstractMatrix,
         r_s::AbstractMatrix,
         r_z::AbstractMatrix,
-        model,
+        geom,
+        lift_m::Matrix{T},
+        lift_sigma::Matrix{T},
         diss::ToroidalMHDDissipation{T},
         dw::_ToroidalDissipationWorkspace{T},
         m::AbstractMatrix,
@@ -620,27 +638,27 @@ function _add_toroidal_dissipation_residual!(
         w,
         ::Type{R}
 ) where {T, R}
-    fs_f = model.space.dynamical.m
+    fs_f = geom.fs_free
     nR_f, nZ_f = size(r_m)
     nR_d, nZ_d = size(r_z)
-    Q_R, Q_Z = size(model.RW_u)
+    Q_R, Q_Z = size(geom.RW_u)
     ds = _get_toroidal_diss_scratch(dw, R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z)
 
     if !iszero(diss.D)
         _compute_particle_diffusion!(
-            ds.r_f, diss.D, fs_f, model.RW_u, model.inv_R2_q, dw.inv_R3_q, m, ds)
+            ds.r_f, diss.D, fs_f, geom.RW_u, geom.inv_R2_q, dw.inv_R3_q, m, ds)
         @inbounds for j in 1:nZ_d, i in 1:nR_d
 
             val = ds.r_f[i + 1, j + 1]
             r_m[i + 1, j + 1] += val
             ds.r_d_int[i, j] = val
         end
-        _set_boundary_residual!(r_m, m, fs_f.lift)
+        _set_boundary_residual!(r_m, m, lift_m)
 
         # Momentum correction: r_zeta_mom = -S_{mdot_diff} * phi
-        SimpleSplines.mass_solve!(ds.mdot_int, model.M_dir_mu, ds.r_d_int, w.work_dir)
+        SimpleSplines.mass_solve!(ds.mdot_int, geom.M_dir_mu, ds.r_d_int, w.work_dir)
         _pad_dirichlet!(ds.mdot_pad, ds.mdot_int)
-        _apply_S_m!(ds.b_out, model, ds.mdot_pad, phi, w; add = false)
+        _apply_S_m!(ds.b_out, geom, ds.mdot_pad, phi, w; add = false)
         @inbounds for idx in eachindex(r_z, ds.b_out)
             r_z[idx] -= ds.b_out[idx]
         end
@@ -648,18 +666,18 @@ function _add_toroidal_dissipation_residual!(
 
     if !iszero(diss.chi)
         _compute_heat_conduction_residual!(
-            ds.r_f, diss.chi, fs_f, model.R_pow_2m2g_q, dw.inv_R_q,
+            ds.r_f, diss.chi, fs_f, geom.R_pow_2m2g_q, dw.inv_R_q,
             dw.two_gm2, dw.R_2gm1_Wu, dw.R_2gm2_Wu, m, sigma, ds)
         @inbounds for j in 1:nZ_d, i in 1:nR_d
 
             r_s[i + 1, j + 1] += ds.r_f[i + 1, j + 1]
         end
-        _set_boundary_residual!(r_s, sigma, model.space.dynamical.sigma.lift)
+        _set_boundary_residual!(r_s, sigma, lift_sigma)
     end
 
     if !iszero(diss.eta)
         _apply_B_eta!(
-            ds.b_out, diss.eta, dw.M_R_r3, dw.K_R_r3, model.M_Z_dir_T, dw.K_Z_dir_T,
+            ds.b_out, diss.eta, dw.M_R_r3, dw.K_R_r3, geom.M_Z_dir_T, dw.K_Z_dir_T,
             dw.M_r3_dir, phi, ds.s1_buf, ds.tmp_d1, ds.tmp_d2, ds.work_r3)
         @inbounds for idx in eachindex(r_z, ds.b_out)
             r_z[idx] += ds.b_out[idx]
@@ -669,11 +687,11 @@ function _add_toroidal_dissipation_residual!(
     return nothing
 end
 
-function _add_toroidal_dissipation_jvp!(
+@noinline function _add_toroidal_dissipation_jvp!(
         Jv_m::AbstractMatrix,
         Jv_s::AbstractMatrix,
         Jv_z::AbstractMatrix,
-        model,
+        geom,
         diss::ToroidalMHDDissipation{T},
         dw::_ToroidalDissipationWorkspace{T},
         m::AbstractMatrix,
@@ -685,16 +703,16 @@ function _add_toroidal_dissipation_jvp!(
         w,
         ::Type{R}
 ) where {T, R}
-    fs_f = model.space.dynamical.m
+    fs_f = geom.fs_free
     nR_f, nZ_f = size(Jv_m)
     nR_d, nZ_d = size(Jv_z)
-    Q_R, Q_Z = size(model.RW_u)
+    Q_R, Q_Z = size(geom.RW_u)
     ds = _get_toroidal_diss_scratch(dw, R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z)
 
     if !iszero(diss.D)
         # Linear tangent of r_m_diff on dm
         _compute_particle_diffusion!(
-            ds.r_f, diss.D, fs_f, model.RW_u, model.inv_R2_q, dw.inv_R3_q, dm, ds)
+            ds.r_f, diss.D, fs_f, geom.RW_u, geom.inv_R2_q, dw.inv_R3_q, dm, ds)
         @inbounds for j in 1:nZ_d, i in 1:nR_d
 
             val = ds.r_f[i + 1, j + 1]
@@ -704,19 +722,19 @@ function _add_toroidal_dissipation_jvp!(
         _set_boundary_jvp!(Jv_m, dm)
 
         # Tangent of momentum correction: -S_{d(mdot_diff)} * phi - S_{mdot_diff} * dphi
-        SimpleSplines.mass_solve!(ds.mdot_int, model.M_dir_mu, ds.r_d_int, w.work_dir)
+        SimpleSplines.mass_solve!(ds.mdot_int, geom.M_dir_mu, ds.r_d_int, w.work_dir)
         _pad_dirichlet!(ds.mdot_pad, ds.mdot_int)
-        _apply_S_m!(ds.b_out, model, ds.mdot_pad, phi, w; add = false)
+        _apply_S_m!(ds.b_out, geom, ds.mdot_pad, phi, w; add = false)
 
         _compute_particle_diffusion!(
-            ds.r_f, diss.D, fs_f, model.RW_u, model.inv_R2_q, dw.inv_R3_q, m, ds)
+            ds.r_f, diss.D, fs_f, geom.RW_u, geom.inv_R2_q, dw.inv_R3_q, m, ds)
         @inbounds for j in 1:nZ_d, i in 1:nR_d
 
             ds.r_d_int[i, j] = ds.r_f[i + 1, j + 1]
         end
-        SimpleSplines.mass_solve!(ds.mdot_int, model.M_dir_mu, ds.r_d_int, w.work_dir)
+        SimpleSplines.mass_solve!(ds.mdot_int, geom.M_dir_mu, ds.r_d_int, w.work_dir)
         _pad_dirichlet!(ds.mdot_pad, ds.mdot_int)
-        _apply_S_m!(ds.b_out, model, ds.mdot_pad, dphi, w; add = true)
+        _apply_S_m!(ds.b_out, geom, ds.mdot_pad, dphi, w; add = true)
         @inbounds for idx in eachindex(Jv_z, ds.b_out)
             Jv_z[idx] -= ds.b_out[idx]
         end
@@ -724,7 +742,7 @@ function _add_toroidal_dissipation_jvp!(
 
     if !iszero(diss.chi)
         _compute_heat_conduction_jvp!(
-            ds.r_f, diss.chi, fs_f, model.R_pow_2m2g_q, dw.inv_R_q,
+            ds.r_f, diss.chi, fs_f, geom.R_pow_2m2g_q, dw.inv_R_q,
             dw.two_gm2, dw.R_2gm1_Wu, dw.R_2gm2_Wu, m, sigma, dm, dsigma, ds)
         @inbounds for j in 1:nZ_d, i in 1:nR_d
 
@@ -735,7 +753,7 @@ function _add_toroidal_dissipation_jvp!(
 
     if !iszero(diss.eta)
         _apply_B_eta!(
-            ds.b_out, diss.eta, dw.M_R_r3, dw.K_R_r3, model.M_Z_dir_T, dw.K_Z_dir_T,
+            ds.b_out, diss.eta, dw.M_R_r3, dw.K_R_r3, geom.M_Z_dir_T, dw.K_Z_dir_T,
             dw.M_r3_dir, dphi, ds.s1_buf, ds.tmp_d1, ds.tmp_d2, ds.work_r3)
         @inbounds for idx in eachindex(Jv_z, ds.b_out)
             Jv_z[idx] += ds.b_out[idx]
@@ -745,11 +763,13 @@ function _add_toroidal_dissipation_jvp!(
     return nothing
 end
 
-function _add_toroidal_dissipation_dg_residual!(
+@noinline function _add_toroidal_dissipation_dg_residual!(
         F_m::AbstractMatrix,
         F_s::AbstractMatrix,
         F_z::AbstractMatrix,
-        model,
+        geom,
+        lift_m::Matrix{T},
+        lift_sigma::Matrix{T},
         diss::ToroidalMHDDissipation{T},
         dw::_ToroidalDissipationWorkspace{T},
         m_mid::Matrix{R},
@@ -763,10 +783,10 @@ function _add_toroidal_dissipation_dg_residual!(
         w,
         ::Type{R}
 ) where {T, R}
-    fs_f = model.space.dynamical.m
+    fs_f = geom.fs_free
     nR_f, nZ_f = size(F_m)
     nR_d, nZ_d = size(F_z)
-    Q_R, Q_Z = size(model.RW_u)
+    Q_R, Q_Z = size(geom.RW_u)
     ds = _get_toroidal_diss_scratch(dw, R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z)
 
     half = inv(convert(R, 2))
@@ -779,19 +799,19 @@ function _add_toroidal_dissipation_dg_residual!(
 
     if !iszero(diss.D)
         _compute_particle_diffusion!(
-            ds.r_f, diss.D, fs_f, model.RW_u, model.inv_R2_q, dw.inv_R3_q, m_mid, ds)
+            ds.r_f, diss.D, fs_f, geom.RW_u, geom.inv_R2_q, dw.inv_R3_q, m_mid, ds)
         @inbounds for j in 1:nZ_d, i in 1:nR_d
 
             val = ds.r_f[i + 1, j + 1]
             F_m[i + 1, j + 1] -= dt_R * val
             ds.r_d_int[i, j] = val
         end
-        _set_boundary_dg_residual!(F_m, m_next, fs_f.lift, c)
+        _set_boundary_dg_residual!(F_m, m_next, lift_m, c)
 
         # -dt * r_zeta_mom = +dt * S_{mdot_diff(m_mid)} * phi_mid
-        SimpleSplines.mass_solve!(ds.mdot_int, model.M_dir_mu, ds.r_d_int, w.work_dir)
+        SimpleSplines.mass_solve!(ds.mdot_int, geom.M_dir_mu, ds.r_d_int, w.work_dir)
         _pad_dirichlet!(ds.mdot_pad, ds.mdot_int)
-        _apply_S_m!(ds.b_out, model, ds.mdot_pad, ds.phi_mid, w; add = false)
+        _apply_S_m!(ds.b_out, geom, ds.mdot_pad, ds.phi_mid, w; add = false)
         @inbounds for idx in eachindex(F_z, ds.b_out)
             F_z[idx] += dt_R * ds.b_out[idx]
         end
@@ -799,19 +819,19 @@ function _add_toroidal_dissipation_dg_residual!(
 
     if !iszero(diss.chi)
         _compute_heat_conduction_residual!(
-            ds.r_f, diss.chi, fs_f, model.R_pow_2m2g_q, dw.inv_R_q,
+            ds.r_f, diss.chi, fs_f, geom.R_pow_2m2g_q, dw.inv_R_q,
             dw.two_gm2, dw.R_2gm1_Wu, dw.R_2gm2_Wu, m_mid, s_mid, ds)
         @inbounds for j in 1:nZ_d, i in 1:nR_d
 
             F_s[i + 1, j + 1] -= dt_R * ds.r_f[i + 1, j + 1]
         end
-        _set_boundary_dg_residual!(F_s, s_next, model.space.dynamical.sigma.lift, c)
+        _set_boundary_dg_residual!(F_s, s_next, lift_sigma, c)
     end
 
     if !iszero(diss.eta)
         # -dt * r_zeta_visc = -dt * B_eta * phi_mid
         _apply_B_eta!(
-            ds.b_out, diss.eta, dw.M_R_r3, dw.K_R_r3, model.M_Z_dir_T, dw.K_Z_dir_T,
+            ds.b_out, diss.eta, dw.M_R_r3, dw.K_R_r3, geom.M_Z_dir_T, dw.K_Z_dir_T,
             dw.M_r3_dir, ds.phi_mid, ds.s1_buf, ds.tmp_d1, ds.tmp_d2, ds.work_r3)
         @inbounds for idx in eachindex(F_z, ds.b_out)
             F_z[idx] -= dt_R * ds.b_out[idx]
@@ -821,11 +841,11 @@ function _add_toroidal_dissipation_dg_residual!(
     return nothing
 end
 
-function _add_toroidal_dissipation_dg_jvp!(
+@noinline function _add_toroidal_dissipation_dg_jvp!(
         Jv_m::AbstractMatrix,
         Jv_s::AbstractMatrix,
         Jv_z::AbstractMatrix,
-        model,
+        geom,
         diss::ToroidalMHDDissipation{T},
         dw::_ToroidalDissipationWorkspace{T},
         m_mid::Matrix{R},
@@ -839,10 +859,10 @@ function _add_toroidal_dissipation_dg_jvp!(
         w,
         ::Type{R}
 ) where {T, R}
-    fs_f = model.space.dynamical.m
+    fs_f = geom.fs_free
     nR_f, nZ_f = size(Jv_m)
     nR_d, nZ_d = size(Jv_z)
-    Q_R, Q_Z = size(model.RW_u)
+    Q_R, Q_Z = size(geom.RW_u)
     ds = _get_toroidal_diss_scratch(dw, R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z)
 
     if !iszero(diss.D)
@@ -853,7 +873,7 @@ function _add_toroidal_dissipation_dg_jvp!(
         end
 
         _compute_particle_diffusion!(
-            ds.r_f, diss.D, fs_f, model.RW_u, model.inv_R2_q, dw.inv_R3_q, dm, ds)
+            ds.r_f, diss.D, fs_f, geom.RW_u, geom.inv_R2_q, dw.inv_R3_q, dm, ds)
         @inbounds for j in 1:nZ_d, i in 1:nR_d
 
             val = ds.r_f[i + 1, j + 1]
@@ -863,19 +883,19 @@ function _add_toroidal_dissipation_dg_jvp!(
         _set_boundary_dg_jvp!(Jv_m, dm, c)
 
         # +c * (S_{mdot_diff(dm)} * phi_mid + S_{mdot_diff(m_mid)} * dp)
-        SimpleSplines.mass_solve!(ds.mdot_int, model.M_dir_mu, ds.r_d_int, w.work_dir)
+        SimpleSplines.mass_solve!(ds.mdot_int, geom.M_dir_mu, ds.r_d_int, w.work_dir)
         _pad_dirichlet!(ds.mdot_pad, ds.mdot_int)
-        _apply_S_m!(ds.b_out, model, ds.mdot_pad, ds.phi_mid, w; add = false)
+        _apply_S_m!(ds.b_out, geom, ds.mdot_pad, ds.phi_mid, w; add = false)
 
         _compute_particle_diffusion!(
-            ds.r_f, diss.D, fs_f, model.RW_u, model.inv_R2_q, dw.inv_R3_q, m_mid, ds)
+            ds.r_f, diss.D, fs_f, geom.RW_u, geom.inv_R2_q, dw.inv_R3_q, m_mid, ds)
         @inbounds for j in 1:nZ_d, i in 1:nR_d
 
             ds.r_d_int[i, j] = ds.r_f[i + 1, j + 1]
         end
-        SimpleSplines.mass_solve!(ds.mdot_int, model.M_dir_mu, ds.r_d_int, w.work_dir)
+        SimpleSplines.mass_solve!(ds.mdot_int, geom.M_dir_mu, ds.r_d_int, w.work_dir)
         _pad_dirichlet!(ds.mdot_pad, ds.mdot_int)
-        _apply_S_m!(ds.b_out, model, ds.mdot_pad, dp, w; add = true)
+        _apply_S_m!(ds.b_out, geom, ds.mdot_pad, dp, w; add = true)
         @inbounds for idx in eachindex(Jv_z, ds.b_out)
             Jv_z[idx] += c * ds.b_out[idx]
         end
@@ -883,7 +903,7 @@ function _add_toroidal_dissipation_dg_jvp!(
 
     if !iszero(diss.chi)
         _compute_heat_conduction_jvp!(
-            ds.r_f, diss.chi, fs_f, model.R_pow_2m2g_q, dw.inv_R_q,
+            ds.r_f, diss.chi, fs_f, geom.R_pow_2m2g_q, dw.inv_R_q,
             dw.two_gm2, dw.R_2gm1_Wu, dw.R_2gm2_Wu, m_mid, s_mid, dm, dsigma, ds)
         @inbounds for j in 1:nZ_d, i in 1:nR_d
 
@@ -895,7 +915,7 @@ function _add_toroidal_dissipation_dg_jvp!(
     if !iszero(diss.eta)
         # -c * B_eta * dp
         _apply_B_eta!(
-            ds.b_out, diss.eta, dw.M_R_r3, dw.K_R_r3, model.M_Z_dir_T, dw.K_Z_dir_T,
+            ds.b_out, diss.eta, dw.M_R_r3, dw.K_R_r3, geom.M_Z_dir_T, dw.K_Z_dir_T,
             dw.M_r3_dir, dp, ds.s1_buf, ds.tmp_d1, ds.tmp_d2, ds.work_r3)
         @inbounds for idx in eachindex(Jv_z, ds.b_out)
             Jv_z[idx] -= c * ds.b_out[idx]

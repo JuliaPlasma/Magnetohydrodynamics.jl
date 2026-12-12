@@ -6,6 +6,98 @@ using Magnetohydrodynamics
 using SimpleSplines
 using Test
 
+@noinline function _io_check_rmhd_roundtrip(
+        @nospecialize(m), dir::String, idx::Int, ::Type{T}
+) where {T}
+    fpath = joinpath(dir, "model_$(idx)_$(T).h5")
+    h5save(fpath, m)
+    m2 = h5load(ReducedMHD, fpath)
+
+    @test eltype(m2) === T
+    @test m2.de == m.de
+    @test m2.formulation === m.formulation
+    @test typeof(m2.bracket) === typeof(m.bracket)
+    @test m2.bracket.weighted == m.bracket.weighted
+    @test m2.dissipation == m.dissipation
+    @test state_length(m2) == state_length(m)
+
+    u = orszag_tang(m)
+    r1 = zeros(T, state_length(m))
+    r2 = zeros(T, state_length(m2))
+    residual!(r1, m, u)
+    residual!(r2, m2, u)
+    @test isapprox(r2, r1; rtol = 16 * eps(T), atol = 16 * eps(T))
+    @test invariants(m2, u) == invariants(m, u)
+    return nothing
+end
+
+@noinline function _io_check_split_restart(
+        @nospecialize(m), @nospecialize(B), @nospecialize(bc_kind), @nospecialize(method),
+        @nospecialize(linsolve), label::String, dir::String, weighted::Bool,
+        ::Type{T}, dt::T, n_half::Int, n_full::Int, tol_nl::T
+) where {T}
+    u0 = if bc_kind isa Periodic
+        orszag_tang(m)
+    else
+        project_initial_condition(
+            m,
+            (x, y) -> T(0.5) * sinpi(x) * sinpi(y),
+            (x, y) -> T(0.4) * sinpi(x) * sinpi(T(2) * y)
+        )
+    end
+
+    # Uninterrupted run: 0 -> T
+    u_full = copy(u0)
+    c_full = init_integrator(m, method, u_full, dt;
+        linsolve = linsolve, f_abstol = tol_nl)
+    res_full = integrate!(u_full, c_full, n_full; throw_on_failure = true)
+    @test res_full.converged
+    @test norm(u_full .- u0) > zero(T)
+
+    # Split run: 0 -> T/2, save, load, T/2 -> T
+    u_half = copy(u0)
+    c_half = init_integrator(m, method, u_half, dt;
+        linsolve = linsolve, f_abstol = tol_nl)
+    res_half = integrate!(u_half, c_half, n_half; throw_on_failure = true)
+    @test res_half.converged
+
+    ckpt = RMHDCheckpoint(m, T[zero(T), T(n_half) * dt], [u0, u_half])
+    fpath = joinpath(dir, "restart_$(label)_$(T).h5")
+    h5save(fpath, ckpt)
+
+    loaded = h5load(RMHDCheckpoint, fpath)
+    @test SimpleSplines.degree(SimpleSplines.basis(loaded.model.bracket.space)) ==
+          SimpleSplines.degree(B)
+    @test SimpleSplines.boundary(SimpleSplines.basis(loaded.model.bracket.space)) ==
+          SimpleSplines.boundary(B)
+    @test loaded.model.bracket.weighted == weighted
+    for ax in 1:2
+        @test SimpleSplines.breakpoints(
+            SimpleSplines.mesh(SimpleSplines.bases(
+            SimpleSplines.basis(loaded.model.bracket.space))[ax])
+        ) ==
+              SimpleSplines.breakpoints(SimpleSplines.mesh(SimpleSplines.bases(B)[ax]))
+    end
+
+    u_split = copy(@view loaded.states[:, end])
+    c_rest = init_integrator(loaded.model, method, u_split, dt;
+        linsolve = linsolve, f_abstol = tol_nl)
+    res_rest = integrate!(u_split, c_rest, n_half; throw_on_failure = true)
+    @test res_rest.converged
+
+    scale = max(one(T), maximum(abs, u_full))
+    err = maximum(abs, u_split .- u_full)
+    @test err <= T(16) * eps(T) * scale
+
+    inv_full = invariants(m, u_full)
+    inv_split = invariants(loaded.model, u_split)
+    for k in keys(inv_full)
+        iscale = max(one(T), abs(inv_full[k]))
+        @test abs(inv_split[k] - inv_full[k]) <= T(16) * eps(T) * iscale
+    end
+    return nothing
+end
+
 @testset "FieldSpace HDF5 roundtrip across meshes, BCs, lift, and weight" begin
     mktempdir() do dir
         for T in (Float64, Float32)
@@ -95,25 +187,7 @@ end
             for (idx, (fs, de, form, br, diss)) in enumerate(configs)
                 m = ReducedMHD(
                     fs; de = de, formulation = form, bracket = br, dissipation = diss)
-                fpath = joinpath(dir, "model_$(idx)_$(T).h5")
-                h5save(fpath, m)
-                m2 = h5load(ReducedMHD, fpath)
-
-                @test eltype(m2) === T
-                @test m2.de == m.de
-                @test m2.formulation === m.formulation
-                @test typeof(m2.bracket) === typeof(m.bracket)
-                @test m2.bracket.weighted == m.bracket.weighted
-                @test m2.dissipation == m.dissipation
-                @test state_length(m2) == state_length(m)
-
-                u = orszag_tang(m)
-                r1 = zeros(T, state_length(m))
-                r2 = zeros(T, state_length(m2))
-                residual!(r1, m, u)
-                residual!(r2, m2, u)
-                @test isapprox(r2, r1; rtol = 16 * eps(T), atol = 16 * eps(T))
-                @test invariants(m2, u) == invariants(m, u)
+                _io_check_rmhd_roundtrip(m, dir, idx, T)
             end
         end
     end
@@ -217,65 +291,9 @@ end
                 br = CyclicBracket(fs; weighted = weighted)
                 m = ReducedMHD(
                     fs; de = de, formulation = form, bracket = br, dissipation = diss)
-                u0 = if bc_kind isa Periodic
-                    orszag_tang(m)
-                else
-                    project_initial_condition(
-                        m,
-                        (x, y) -> T(0.5) * sinpi(x) * sinpi(y),
-                        (x, y) -> T(0.4) * sinpi(x) * sinpi(T(2) * y)
-                    )
-                end
-
-                # Uninterrupted run: 0 -> T
-                u_full = copy(u0)
-                c_full = init_integrator(m, method, u_full, dt;
-                    linsolve = linsolve, f_abstol = tol_nl)
-                res_full = integrate!(u_full, c_full, n_full; throw_on_failure = true)
-                @test res_full.converged
-                @test norm(u_full .- u0) > zero(T)
-
-                # Split run: 0 -> T/2, save, load, T/2 -> T
-                u_half = copy(u0)
-                c_half = init_integrator(m, method, u_half, dt;
-                    linsolve = linsolve, f_abstol = tol_nl)
-                res_half = integrate!(u_half, c_half, n_half; throw_on_failure = true)
-                @test res_half.converged
-
-                ckpt = RMHDCheckpoint(m, T[zero(T), T(n_half) * dt], [u0, u_half])
-                fpath = joinpath(dir, "restart_$(label)_$(T).h5")
-                h5save(fpath, ckpt)
-
-                loaded = h5load(RMHDCheckpoint, fpath)
-                @test SimpleSplines.degree(SimpleSplines.basis(loaded.model.bracket.space)) ==
-                      SimpleSplines.degree(B)
-                @test SimpleSplines.boundary(SimpleSplines.basis(loaded.model.bracket.space)) ==
-                      SimpleSplines.boundary(B)
-                @test loaded.model.bracket.weighted == weighted
-                for ax in 1:2
-                    @test SimpleSplines.breakpoints(
-                        SimpleSplines.mesh(SimpleSplines.bases(
-                        SimpleSplines.basis(loaded.model.bracket.space))[ax])
-                    ) ==
-                          SimpleSplines.breakpoints(SimpleSplines.mesh(SimpleSplines.bases(B)[ax]))
-                end
-
-                u_split = copy(@view loaded.states[:, end])
-                c_rest = init_integrator(loaded.model, method, u_split, dt;
-                    linsolve = linsolve, f_abstol = tol_nl)
-                res_rest = integrate!(u_split, c_rest, n_half; throw_on_failure = true)
-                @test res_rest.converged
-
-                scale = max(one(T), maximum(abs, u_full))
-                err = maximum(abs, u_split .- u_full)
-                @test err <= T(16) * eps(T) * scale
-
-                inv_full = invariants(m, u_full)
-                inv_split = invariants(loaded.model, u_split)
-                for k in keys(inv_full)
-                    iscale = max(one(T), abs(inv_full[k]))
-                    @test abs(inv_split[k] - inv_full[k]) <= T(16) * eps(T) * iscale
-                end
+                _io_check_split_restart(
+                    m, B, bc_kind, method, linsolve, label, dir, weighted,
+                    T, dt, n_half, n_full, tol_nl)
             end
         end
     end

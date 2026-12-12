@@ -1,5 +1,5 @@
 # Coupled axisymmetric toroidal MHD right preconditioner (ToroidalMHDPreconditioner) backed by
-# PoissonSolvers.PoissonSolverSpline with congruent diagonal density scaling,
+# a tensor-product spectral Dirichlet Poisson solver with congruent diagonal density scaling,
 # pinned-boundary mass+BC inversion, and 1D R^3-weighted viscous Schur preconditioning,
 # plus allocation-free matrix-free PCG helper for toroidal MHD project_constraints!.
 
@@ -21,7 +21,11 @@ end
     @inbounds for idx in eachindex(tmp_ps, D, rhs)
         tmp_ps[idx] = D[idx] * rhs[idx]
     end
-    PoissonSolvers.solve!(out, ps, tmp_ps)
+    if ps isa _DirichletPoisson2D
+        _solve_dirichlet_poisson!(out, ps, tmp_ps)
+    else
+        PoissonSolvers.solve!(out, ps, tmp_ps)
+    end
     @inbounds for idx in eachindex(out, D)
         out[idx] *= D[idx]
     end
@@ -68,17 +72,18 @@ end
 # Allocation-free matrix-free PCG core for toroidal MHD project_constraints!
 # ---------------------------------------------------------------------------
 
-function _prepare_toroidal_elliptic!(
-        model::_AbstractToroidalMHDModel{T}, m::AbstractMatrix{T}
+@noinline function _prepare_toroidal_elliptic!(
+        g::_ToroidalGeom{T},
+        w::_ToroidalMHDWorkspace{T},
+        pw::_ToroidalPCGWorkspace{T},
+        m::AbstractMatrix{T}
 ) where {T}
-    w = model.work
-    pw = model.pcg_work
-    fs_f = model.space.dynamical.m
+    fs_f = g.fs_free
 
     LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m)
     LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
     m_q = w.m_q
-    RW_u = model.RW_u
+    RW_u = g.RW_u
     coeff_q = w.coeff_q
     @inbounds for idx in eachindex(m_q, RW_u, coeff_q)
         mv = m_q[idx]
@@ -90,20 +95,21 @@ function _prepare_toroidal_elliptic!(
     end
 
     # Also validate Greville-node density positivity and compute congruent scaling D.
-    inv_sqrt_nR3 = _inv_sqrt_nR3(model.n_bg, model.R0)
+    inv_sqrt_nR3 = _inv_sqrt_nR3(g.n_bg, g.R0)
     density_exp = convert(T, 0.15)
     _eval_congruent_scaling!(
         pw.D, pw.tmp_nodes, pw.m_nodes, pw.E_R, pw.E_Z_T, pw.inv_R2_nodes,
-        m, model.n_bg, density_exp, inv_sqrt_nR3, "project_constraints!"
+        m, g.n_bg, density_exp, inv_sqrt_nR3, "project_constraints!"
     )
     return nothing
 end
 
-function _toroidal_pcg_solve!(
-        phi::AbstractMatrix{T}, model::_AbstractToroidalMHDModel{T}
+@noinline function _toroidal_pcg_solve!(
+        phi::AbstractMatrix{T},
+        g::_ToroidalGeom{T},
+        w::_ToroidalMHDWorkspace{T},
+        pw::_ToroidalPCGWorkspace{T}
 ) where {T}
-    w = model.work
-    pw = model.pcg_work
     b = pw.rhs
 
     b_max = zero(T)
@@ -149,7 +155,7 @@ function _toroidal_pcg_solve!(
     use_phi = false
     if phi_finite
         copyto!(x, phi)
-        _apply_S_m_precomputed!(Ap, model, x, w)
+        _apply_S_m_precomputed!(Ap, g, x, w)
         scaled_ok = true
         @inbounds for idx in eachindex(r, b, Ap, x)
             rv = (b[idx] - Ap[idx]) / b_max
@@ -192,7 +198,7 @@ function _toroidal_pcg_solve!(
 
     maxiter = max(200, 2 * length(b))
     for k in 1:maxiter
-        _apply_S_m_precomputed!(Ap, model, p, w)
+        _apply_S_m_precomputed!(Ap, g, p, w)
         pAp = convert(T, LinearAlgebra.dot(p, Ap))
         if !(isfinite(pAp) && pAp > zero(T))
             throw(ArgumentError(
@@ -235,6 +241,7 @@ end
 
 function _toroidal_project_constraints!(u::AbstractVector{T}, model::ToroidalMHDPotential{T}) where {T}
     lay = model.layout
+    g = model.geom
     w = model.work
     pw = model.pcg_work
 
@@ -266,20 +273,20 @@ function _toroidal_project_constraints!(u::AbstractVector{T}, model::ToroidalMHD
         if pin_m
             copyto!(w.tmp_f, m)
             _pin_boundary!(w.tmp_f, model.space.dynamical.m.lift)
-            _prepare_toroidal_elliptic!(model, w.tmp_f)
+            _prepare_toroidal_elliptic!(g, w, pw, w.tmp_f)
         else
-            _prepare_toroidal_elliptic!(model, m)
+            _prepare_toroidal_elliptic!(g, w, pw, m)
         end
     else
-        _prepare_toroidal_elliptic!(model, m)
+        _prepare_toroidal_elliptic!(g, w, pw, m)
     end
 
     # RHS: b = -M_dir_mu * zeta
-    _apply_mass!(pw.rhs, w.tmp_d, model.M_R_dir_mu, model.M_Z_dir_T, zeta)
+    _apply_mass!(pw.rhs, w.tmp_d, g.M_R_dir_mu, g.M_Z_dir_T, zeta)
     @inbounds for idx in eachindex(pw.rhs)
         pw.rhs[idx] = -pw.rhs[idx]
     end
-    _toroidal_pcg_solve!(phi, model)
+    _toroidal_pcg_solve!(phi, g, w, pw)
     pin_m && _pin_boundary!(m, model.space.dynamical.m.lift)
     pin_s && _pin_boundary!(sigma, model.space.dynamical.sigma.lift)
     return u
@@ -287,9 +294,9 @@ end
 
 function _toroidal_project_constraints!(u::AbstractVector{T}, model::ToroidalMHDClebsch{T}) where {T}
     lay = model.layout
+    g = model.geom
     w = model.work
     pw = model.pcg_work
-    br = model.bracket
 
     m = field_view(u, lay, :m)
     sigma = field_view(u, lay, :sigma)
@@ -310,17 +317,17 @@ function _toroidal_project_constraints!(u::AbstractVector{T}, model::ToroidalMHD
         isfinite(beta[idx]) || throw(ArgumentError(
             "project_constraints!: beta contains non-finite entries"))
     end
-    _prepare_toroidal_elliptic!(model, m)
+    _prepare_toroidal_elliptic!(g, w, pw, m)
 
     # RHS: b = R_dir' * (T_bar(m, alpha) + T_bar(sigma, beta))
-    bracket!(w.br_acc, br, m, alpha)
-    bracket!(w.br_out, br, sigma, beta)
+    _bracket_ops!(w.br_acc, g.br_ops, m, alpha)
+    _bracket_ops!(w.br_out, g.br_ops, sigma, beta)
     nR_d, nZ_d = size(pw.rhs)
     @inbounds for j in 1:nZ_d, i in 1:nR_d
 
         pw.rhs[i, j] = w.br_acc[i + 1, j + 1] + w.br_out[i + 1, j + 1]
     end
-    _toroidal_pcg_solve!(phi, model)
+    _toroidal_pcg_solve!(phi, g, w, pw)
     return u
 end
 
@@ -462,7 +469,7 @@ P_\Phi = D\,\mathbb{K}_0^{-1}\,D, \qquad
 D_{ij} = \Bigl(\frac{n_{ij}}{n_{\mathrm{bg}}}\Bigr)^{-\gamma_p} (n_{\mathrm{bg}} R_0^3)^{-1/2},
 ```
 
-backed by `PoissonSolvers.PoissonSolverSpline` on `b_dir`. When viscosity ``\eta > 0`` is
+backed by a tensor-product spectral Dirichlet Poisson solver on `b_dir`. When viscosity ``\eta > 0`` is
 active on [`ToroidalMHDPotential`](@ref), precomputes the 1D ``R^3``-weighted generalized
 eigenpairs ``(K_{R,R^3}, M_{R,R^3})`` and ``(K_Z, M_Z)`` on `b_dir` and inverts the viscous
 Schur block ``(\mathbb{S}_m + c\,\mathbb{B}_\eta)`` via
@@ -480,7 +487,6 @@ mutable struct ToroidalMHDPreconditioner{
     M <: _AbstractToroidalMHDModel{T},
     MF <: SimpleSplines.KroneckerMass{T, 2},
     MD <: SimpleSplines.KroneckerMass{T, 2},
-    PS,
     WK <: _ToroidalMHDPrecondWorkspace{T},
     VD <: Union{Nothing, _ToroidalViscousSchurData{T}}
 }
@@ -489,7 +495,7 @@ mutable struct ToroidalMHDPreconditioner{
     inv_sqrt_nR3::T
     M_free_mu::MF
     M_dir_mu::MD
-    poisson_solver::PS
+    poisson_solver::_DirichletPoisson2D{T}
     E_R::SparseArrays.SparseMatrixCSC{T, Int}
     E_Z_T::SparseArrays.SparseMatrixCSC{T, Int}
     inv_R2_nodes::Vector{T}
@@ -522,7 +528,7 @@ function ToroidalMHDPreconditioner(
 
     M_free_mu = model.M_free_mu
     M_dir_mu = model.M_dir_mu
-    ps = PoissonSolvers.PoissonSolverSpline(b_dir)
+    ps = _build_dirichlet_poisson_2d(b_dir)
     E_R = model.pcg_work.E_R
     E_Z_T = model.pcg_work.E_Z_T
     inv_R2_nodes = model.pcg_work.inv_R2_nodes
@@ -562,7 +568,7 @@ function ToroidalMHDPreconditioner(
     end
 
     return ToroidalMHDPreconditioner{
-        T, typeof(model), typeof(M_free_mu), typeof(M_dir_mu), typeof(ps),
+        T, typeof(model), typeof(M_free_mu), typeof(M_dir_mu),
         typeof(work), typeof(visc_data)
     }(
         model, gamma_p, inv_sqrt_nR3, M_free_mu, M_dir_mu, ps,
@@ -583,7 +589,7 @@ end
     throw(ArgumentError("apply_preconditioner!: z must not alias r"))
 end
 
-function GeometricSolvers.refresh!(
+@noinline function GeometricSolvers.refresh!(
         pc::ToroidalMHDPreconditioner{T}, u::AbstractVector, c
 ) where {T}
     n = state_length(pc.model)
@@ -609,7 +615,7 @@ function GeometricSolvers.refresh!(
     return nothing
 end
 
-function GeometricSolvers.refresh!(
+@noinline function GeometricSolvers.refresh!(
         pc::ToroidalMHDPreconditioner{T}, prob, x::AbstractVector, Fx, p
 ) where {T}
     if !(hasproperty(p, :model) && hasproperty(p, :u_prev) && hasproperty(p, :dt))
@@ -663,15 +669,18 @@ function GeometricSolvers.refresh!(
     return nothing
 end
 
-function _apply_toroidal_precond!(
+@noinline function _apply_toroidal_pot_precond_inviscid!(
         z::AbstractVector{T},
-        pc::ToroidalMHDPreconditioner{T, <:ToroidalMHDPotential{T}},
-        r::AbstractVector{T}
+        r::AbstractVector{T},
+        lay::FieldLayout{4, 3, 1},
+        g::_ToroidalGeom{T},
+        ps::_DirichletPoisson2D{T},
+        D::Matrix{T},
+        c::T,
+        pin_m::Bool,
+        pin_sigma::Bool,
+        w::_ToroidalMHDPrecondWorkspace{T}
 ) where {T}
-    model = pc.model
-    lay = model.layout
-    w = pc.work
-    c = pc.c
     inv_c = inv(c)
 
     r_m = field_view(r, lay, :m)
@@ -684,86 +693,146 @@ function _apply_toroidal_precond!(
     z_z = field_view(z, lay, :zeta)
     z_p = field_view(z, lay, :phi)
 
-    if pc.pin_m
+    if pin_m
         _solve_pinned_mass_block!(
-            z_m, r_m, inv_c, model.M_R_free_mu, model.M_Z_free_T, pc.M_dir_mu, w)
+            z_m, r_m, inv_c, g.M_R_free_mu, g.M_Z_free_T, g.M_dir_mu, w)
     else
-        SimpleSplines.mass_solve!(z_m, pc.M_free_mu, r_m, w.work_free)
+        SimpleSplines.mass_solve!(z_m, g.M_free_mu, r_m, w.work_free)
     end
-    if pc.pin_sigma
+    if pin_sigma
         _solve_pinned_mass_block!(
-            z_s, r_s, inv_c, model.M_R_free_mu, model.M_Z_free_T, pc.M_dir_mu, w)
+            z_s, r_s, inv_c, g.M_R_free_mu, g.M_Z_free_T, g.M_dir_mu, w)
     else
-        SimpleSplines.mass_solve!(z_s, pc.M_free_mu, r_s, w.work_free)
+        SimpleSplines.mass_solve!(z_s, g.M_free_mu, r_s, w.work_free)
     end
 
-    D = pc.D
     tmp_d = w.tmp_d
     phi_sol = w.phi_sol
-    vd = pc.visc_data
-    if vd === nothing
-        SimpleSplines.mass_solve!(z_z, pc.M_dir_mu, r_z, w.work_dir)
-        # Coupled (zeta, phi) block elimination:
-        # M_dir_mu * z_zeta = r_zeta, -c * M_dir_mu * z_zeta - c * S_m * z_phi = r_phi
-        # => S_m * z_phi = -(r_zeta + r_phi / c) => z_phi = -D * K0^(-1) * D * (r_zeta + r_phi / c).
-        @inbounds for idx in eachindex(tmp_d, D, r_z, r_p)
-            tmp_d[idx] = -D[idx] * (r_z[idx] + inv_c * r_p[idx])
-        end
-        PoissonSolvers.solve!(phi_sol, pc.poisson_solver, tmp_d)
-        @inbounds for idx in eachindex(z_p, D, phi_sol)
-            z_p[idx] = D[idx] * phi_sol[idx]
-        end
-    else
-        # Viscous Schur block elimination:
-        # (S_m + c * B_eta) * z_phi = -(r_zeta + r_phi / c),
-        # z_zeta = M_dir_mu^{-1} * (r_zeta + c * B_eta * z_phi).
-        @inbounds for idx in eachindex(tmp_d, D, r_z, r_p)
-            tmp_d[idx] = -D[idx] * (r_z[idx] + inv_c * r_p[idx])
-        end
-        LinearAlgebra.mul!(vd.tmp_spec, vd.VRT, tmp_d)
-        LinearAlgebra.mul!(vd.hat, vd.tmp_spec, vd.VZ)
-        n_bg = model.n_bg
-        c_eta = c * model.dissipation.eta
-        lamR = vd.lamR
-        lamZ = vd.lamZ
-        hat = vd.hat
-        nR_d, nZ_d = size(hat)
-        @inbounds for j in 1:nZ_d
-            lz = lamZ[j]
-            for i in 1:nR_d
-                mu = lamR[i] + lz
-                hat[i, j] /= (n_bg * mu + c_eta * (mu * mu))
-            end
-        end
-        LinearAlgebra.mul!(vd.tmp_spec, vd.VR, hat)
-        LinearAlgebra.mul!(phi_sol, vd.tmp_spec, vd.VZT)
-        @inbounds for idx in eachindex(phi_sol, D, z_p, tmp_d)
-            val = D[idx] * phi_sol[idx]
-            z_p[idx] = val
-            tmp_d[idx] = c * val
-        end
-
-        dw = model.diss_work
-        _apply_B_eta!(
-            vd.B_phi, model.dissipation.eta, dw.M_R_r3, dw.K_R_r3,
-            model.M_Z_dir_T, dw.K_Z_dir_T, dw.M_r3_dir, tmp_d,
-            vd.s1_buf, vd.tmp_d1, vd.tmp_d2, vd.work_r3)
-        @inbounds for idx in eachindex(tmp_d, r_z, vd.B_phi)
-            tmp_d[idx] = r_z[idx] + vd.B_phi[idx]
-        end
-        SimpleSplines.mass_solve!(z_z, pc.M_dir_mu, tmp_d, w.work_dir)
+    SimpleSplines.mass_solve!(z_z, g.M_dir_mu, r_z, w.work_dir)
+    # Coupled (zeta, phi) block elimination:
+    # M_dir_mu * z_zeta = r_zeta, -c * M_dir_mu * z_zeta - c * S_m * z_phi = r_phi
+    # => S_m * z_phi = -(r_zeta + r_phi / c) => z_phi = -D * K0^(-1) * D * (r_zeta + r_phi / c).
+    @inbounds for idx in eachindex(tmp_d, D, r_z, r_p)
+        tmp_d[idx] = -D[idx] * (r_z[idx] + inv_c * r_p[idx])
     end
+    _solve_dirichlet_poisson!(phi_sol, ps, tmp_d)
+    @inbounds for idx in eachindex(z_p, D, phi_sol)
+        z_p[idx] = D[idx] * phi_sol[idx]
+    end
+    return z
+end
+
+@noinline function _apply_toroidal_pot_precond_viscous!(
+        z::AbstractVector{T},
+        r::AbstractVector{T},
+        lay::FieldLayout{4, 3, 1},
+        g::_ToroidalGeom{T},
+        D::Matrix{T},
+        c::T,
+        pin_m::Bool,
+        pin_sigma::Bool,
+        w::_ToroidalMHDPrecondWorkspace{T},
+        vd::_ToroidalViscousSchurData{T},
+        eta::T,
+        dw::_ToroidalDissipationWorkspace{T}
+) where {T}
+    inv_c = inv(c)
+
+    r_m = field_view(r, lay, :m)
+    r_s = field_view(r, lay, :sigma)
+    r_z = field_view(r, lay, :zeta)
+    r_p = field_view(r, lay, :phi)
+
+    z_m = field_view(z, lay, :m)
+    z_s = field_view(z, lay, :sigma)
+    z_z = field_view(z, lay, :zeta)
+    z_p = field_view(z, lay, :phi)
+
+    if pin_m
+        _solve_pinned_mass_block!(
+            z_m, r_m, inv_c, g.M_R_free_mu, g.M_Z_free_T, g.M_dir_mu, w)
+    else
+        SimpleSplines.mass_solve!(z_m, g.M_free_mu, r_m, w.work_free)
+    end
+    if pin_sigma
+        _solve_pinned_mass_block!(
+            z_s, r_s, inv_c, g.M_R_free_mu, g.M_Z_free_T, g.M_dir_mu, w)
+    else
+        SimpleSplines.mass_solve!(z_s, g.M_free_mu, r_s, w.work_free)
+    end
+
+    tmp_d = w.tmp_d
+    phi_sol = w.phi_sol
+    # Viscous Schur block elimination:
+    # (S_m + c * B_eta) * z_phi = -(r_zeta + r_phi / c),
+    # z_zeta = M_dir_mu^{-1} * (r_zeta + c * B_eta * z_phi).
+    @inbounds for idx in eachindex(tmp_d, D, r_z, r_p)
+        tmp_d[idx] = -D[idx] * (r_z[idx] + inv_c * r_p[idx])
+    end
+    LinearAlgebra.mul!(vd.tmp_spec, vd.VRT, tmp_d)
+    LinearAlgebra.mul!(vd.hat, vd.tmp_spec, vd.VZ)
+    n_bg = g.n_bg
+    c_eta = c * eta
+    lamR = vd.lamR
+    lamZ = vd.lamZ
+    hat = vd.hat
+    nR_d, nZ_d = size(hat)
+    @inbounds for j in 1:nZ_d
+        lz = lamZ[j]
+        for i in 1:nR_d
+            mu = lamR[i] + lz
+            hat[i, j] /= (n_bg * mu + c_eta * (mu * mu))
+        end
+    end
+    LinearAlgebra.mul!(vd.tmp_spec, vd.VR, hat)
+    LinearAlgebra.mul!(phi_sol, vd.tmp_spec, vd.VZT)
+    @inbounds for idx in eachindex(phi_sol, D, z_p, tmp_d)
+        val = D[idx] * phi_sol[idx]
+        z_p[idx] = val
+        tmp_d[idx] = c * val
+    end
+
+    _apply_B_eta!(
+        vd.B_phi, eta, dw.M_R_r3, dw.K_R_r3,
+        g.M_Z_dir_T, dw.K_Z_dir_T, dw.M_r3_dir, tmp_d,
+        vd.s1_buf, vd.tmp_d1, vd.tmp_d2, vd.work_r3)
+    @inbounds for idx in eachindex(tmp_d, r_z, vd.B_phi)
+        tmp_d[idx] = r_z[idx] + vd.B_phi[idx]
+    end
+    SimpleSplines.mass_solve!(z_z, g.M_dir_mu, tmp_d, w.work_dir)
     return z
 end
 
 function _apply_toroidal_precond!(
         z::AbstractVector{T},
-        pc::ToroidalMHDPreconditioner{T, <:ToroidalMHDClebsch{T}},
+        pc::ToroidalMHDPreconditioner{T, <:ToroidalMHDPotential{T}},
         r::AbstractVector{T}
 ) where {T}
-    lay = pc.model.layout
-    w = pc.work
-    inv_c = inv(pc.c)
+    model = pc.model
+    vd = pc.visc_data
+    if vd === nothing
+        return _apply_toroidal_pot_precond_inviscid!(
+            z, r, model.layout, model.geom, pc.poisson_solver,
+            pc.D, pc.c, pc.pin_m, pc.pin_sigma, pc.work)
+    else
+        return _apply_toroidal_pot_precond_viscous!(
+            z, r, model.layout, model.geom,
+            pc.D, pc.c, pc.pin_m, pc.pin_sigma, pc.work,
+            vd, model.dissipation.eta, model.diss_work)
+    end
+end
+
+@noinline function _apply_toroidal_clebsch_precond_core!(
+        z::AbstractVector{T},
+        r::AbstractVector{T},
+        lay::FieldLayout{5, 4, 1},
+        M_free_mu::SimpleSplines.KroneckerMass{T, 2},
+        ps::_DirichletPoisson2D{T},
+        D::Matrix{T},
+        c::T,
+        w::_ToroidalMHDPrecondWorkspace{T}
+) where {T}
+    inv_c = inv(c)
 
     r_m = field_view(r, lay, :m)
     r_s = field_view(r, lay, :sigma)
@@ -777,26 +846,34 @@ function _apply_toroidal_precond!(
     z_b = field_view(z, lay, :beta)
     z_p = field_view(z, lay, :phi)
 
-    SimpleSplines.mass_solve!(z_m, pc.M_free_mu, r_m, w.work_free)
-    SimpleSplines.mass_solve!(z_s, pc.M_free_mu, r_s, w.work_free)
-    SimpleSplines.mass_solve!(z_a, pc.M_free_mu, r_a, w.work_free)
-    SimpleSplines.mass_solve!(z_b, pc.M_free_mu, r_b, w.work_free)
+    SimpleSplines.mass_solve!(z_m, M_free_mu, r_m, w.work_free)
+    SimpleSplines.mass_solve!(z_s, M_free_mu, r_s, w.work_free)
+    SimpleSplines.mass_solve!(z_a, M_free_mu, r_a, w.work_free)
+    SimpleSplines.mass_solve!(z_b, M_free_mu, r_b, w.work_free)
 
     # Diagonal elliptic block: -c * S_m * z_phi = r_phi => z_phi = -D * K0^(-1) * D * (r_phi / c).
-    D = pc.D
     tmp_d = w.tmp_d
     phi_sol = w.phi_sol
     @inbounds for idx in eachindex(tmp_d, D, r_p)
         tmp_d[idx] = -D[idx] * (inv_c * r_p[idx])
     end
-    PoissonSolvers.solve!(phi_sol, pc.poisson_solver, tmp_d)
+    _solve_dirichlet_poisson!(phi_sol, ps, tmp_d)
     @inbounds for idx in eachindex(z_p, D, phi_sol)
         z_p[idx] = D[idx] * phi_sol[idx]
     end
     return z
 end
 
-function GeometricSolvers.apply_preconditioner!(
+function _apply_toroidal_precond!(
+        z::AbstractVector{T},
+        pc::ToroidalMHDPreconditioner{T, <:ToroidalMHDClebsch{T}},
+        r::AbstractVector{T}
+) where {T}
+    return _apply_toroidal_clebsch_precond_core!(
+        z, r, pc.model.layout, pc.M_free_mu, pc.poisson_solver, pc.D, pc.c, pc.work)
+end
+
+@noinline function GeometricSolvers.apply_preconditioner!(
         z::AbstractVector, pc::ToroidalMHDPreconditioner{T}, r::AbstractVector
 ) where {T}
     pc.ready || _throw_pc_not_refreshed()

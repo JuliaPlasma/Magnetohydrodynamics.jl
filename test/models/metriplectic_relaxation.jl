@@ -36,32 +36,34 @@ end
 
 _sdc_get_T(z) = z.T
 
-function _alloc1(f::F, a::A) where {F, A}
+@noinline function _alloc1(f::F, a::A) where {F, A}
     f(a)
     return @allocated f(a)
 end
 
-function _alloc2(f::F, a::A, b::B) where {F, A, B}
+@noinline function _alloc2(f::F, a::A, b::B) where {F, A, B}
     f(a, b)
     return @allocated f(a, b)
 end
 
-function _alloc3(f::F, a::A, b::B, c::C) where {F, A, B, C}
+@noinline function _alloc3(f::F, a::A, b::B, c::C) where {F, A, B, C}
     f(a, b, c)
     return @allocated f(a, b, c)
 end
 
-function _alloc4(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D}
+@noinline function _alloc4(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D}
     f(a, b, c, d)
     return @allocated f(a, b, c, d)
 end
 
-function _alloc5(f::F, a::A, b::B, c::C, d::D, e::E) where {F, A, B, C, D, E}
+@noinline function _alloc5(f::F, a::A, b::B, c::C, d::D, e::E) where {F, A, B, C, D, E}
     f(a, b, c, d, e)
     return @allocated f(a, b, c, d, e)
 end
 
-function _alloc6(f::F, a::A, b::B, c::C, d::D, e::E, g::G) where {F, A, B, C, D, E, G}
+@noinline function _alloc6(
+        f::F, a::A, b::B, c::C, d::D, e::E, g::G
+) where {F, A, B, C, D, E, G}
     f(a, b, c, d, e, g)
     return @allocated f(a, b, c, d, e, g)
 end
@@ -88,8 +90,9 @@ function _smooth_relax_blobs(::Type{T}) where {T}
 end
 
 # Non-trivial state with nonzero {varpi, phi} (asymmetric multi-mode streamfunction + blobs)
-@noinline function _nontrivial_mt_state(model::MetriplecticMHDPotential{T};
-        phi_amp = convert(T, 0.015)) where {T}
+@noinline function _nontrivial_mt_state(@nospecialize(model); phi_amp = nothing)
+    T = eltype(model)
+    phi_amp_T = phi_amp === nothing ? convert(T, 0.015) : convert(T, phi_amp)
     u = blob_metriplectic_mhd(model; blobs = _smooth_relax_blobs(T), phi0 = zero(T))
     lay = model.layout
     fs_d = model.space.algebraic.phi
@@ -108,7 +111,7 @@ end
         s1 = sin(pi_T * ξ) * sin(pi_T * η)
         s2 = sin(convert(T, 2) * pi_T * ξ) * sin(pi_T * η)
         s3 = sin(pi_T * ξ) * sin(convert(T, 2) * pi_T * η)
-        val = phi_amp * (s1 + convert(T, 0.45) * s2 - convert(T, 0.35) * s3)
+        val = phi_amp_T * (s1 + convert(T, 0.45) * s2 - convert(T, 0.35) * s3)
         phi_q[i, j] = val * fs_d.W_weighted[i, j]
     end
     p_c = field_view(u, lay, :phi)
@@ -272,8 +275,9 @@ function (g::_TestCustomGrad{T})(X, z) where {T}
     end
 end
 
-@noinline function _diss_tendency(model_diss::MetriplecticMHDPotential{T},
-        model_ideal::MetriplecticMHDPotential{T}, u::Vector{T}) where {T}
+@noinline function _diss_tendency(
+        @nospecialize(model_diss), @nospecialize(model_ideal), u::Vector{T}
+) where {T}
     n = state_length(model_diss)
     lay = model_diss.layout
     m = field_view(u, lay, :m)
@@ -297,8 +301,9 @@ end
     return rd
 end
 
-@noinline function _tendency_rates(model::MetriplecticMHDPotential{T}, u::Vector{T},
-        r_d::Vector{T}) where {T}
+@noinline function _tendency_rates(
+        @nospecialize(model), u::Vector{T}, r_d::Vector{T}
+) where {T}
     lay = model.layout
     m = field_view(u, lay, :m)
     st = field_view(u, lay, :stilde)
@@ -321,8 +326,9 @@ end
     return (; dH, dH_scale, dM, dM_scale, dS, dS_scale)
 end
 
-@noinline function _t_parity_error(model_diss::MetriplecticMHDPotential{T},
-        model_ideal::MetriplecticMHDPotential{T}, u::Vector{T}) where {T}
+@noinline function _t_parity_error(
+        @nospecialize(model_diss), @nospecialize(model_ideal), u::Vector{T}
+) where {T}
     rd_u = _diss_tendency(model_diss, model_ideal, u)
     u_rev = time_reversal(model_diss, u)
     rd_Tu = _diss_tendency(model_diss, model_ideal, u_rev)
@@ -338,7 +344,8 @@ end
 end
 
 @noinline function _check_forwarddiff_res_jvp(
-        model::MetriplecticMHDPotential{T}, u::Vector{T}, v::Vector{T}) where {T}
+        @nospecialize(model), u::Vector{T}, v::Vector{T}
+) where {T}
     n = state_length(model)
     tol = convert(T, 8) * eps(T)
     Jv_an = Vector{T}(undef, n)
@@ -356,8 +363,8 @@ end
 end
 
 @noinline function _check_forwarddiff_dg_jvp(
-        model::MetriplecticMHDPotential{T}, u::Vector{T}, u_next::Vector{T},
-        v::Vector{T}, dt::T) where {T}
+        @nospecialize(model), u::Vector{T}, u_next::Vector{T}, v::Vector{T}, dt::T
+) where {T}
     n = state_length(model)
     tol = convert(T, 8) * eps(T)
     dgJv_an = Vector{T}(undef, n)
@@ -374,14 +381,16 @@ end
     return nothing
 end
 
-@noinline function _check_forwarddiff_jvp(model::MetriplecticMHDPotential{T},
-        u::Vector{T}, u_next::Vector{T}, v::Vector{T}, dt::T) where {T}
+@noinline function _check_forwarddiff_jvp(
+        @nospecialize(model), u::Vector{T}, u_next::Vector{T}, v::Vector{T}, dt::T
+) where {T}
     _check_forwarddiff_res_jvp(model, u, v)
     _check_forwarddiff_dg_jvp(model, u, u_next, v, dt)
     return nothing
 end
 
-function _det_perturbation(model::MetriplecticMHDPotential{T}, seed::Int) where {T}
+function _det_perturbation(@nospecialize(model), seed::Int)
+    T = eltype(model)
     rng = MersenneTwister(seed)
     n = state_length(model)
     v = T[convert(T, randn(rng)) for _ in 1:n]
@@ -390,7 +399,8 @@ function _det_perturbation(model::MetriplecticMHDPotential{T}, seed::Int) where 
 end
 
 @noinline function _make_dg_cache(
-        model::MetriplecticMHDPotential{T}, u::Vector{T}, dt::T) where {T}
+        @nospecialize(model), u::Vector{T}, dt::T
+) where {T}
     pc = _barrier(MetriplecticMHDPreconditioner(model))
     f_tol = T === Float64 ? 1e-12 : 2.0f-5
     ls = GeometricSolvers.GMRES(;
@@ -406,8 +416,8 @@ end
 end
 
 @noinline function _check_zero_residual_match(
-        model_z::MetriplecticMHDPotential{T},
-        model_ideal::MetriplecticMHDPotential{T},
+        @nospecialize(model_z),
+        @nospecialize(model_ideal),
         u::Vector{T}, v::Vector{T}; check_jvp::Bool = false
 ) where {T <: AbstractFloat}
     r_id = Vector{T}(undef, state_length(model_ideal))
@@ -504,9 +514,11 @@ function _test_mdb_validation(::Type{T}) where {T <: AbstractFloat}
     _check_zero_residual_match(model_zfn, model_ideal, u, v; check_jvp = true)
 end
 
-@noinline function _test_mdb_case_concrete(model::MetriplecticMHDPotential{T},
-        model_ideal::MetriplecticMHDPotential{T},
-        u::Vector{T}, v::Vector{T}) where {T <: AbstractFloat}
+@noinline function _test_mdb_case_concrete(
+        @nospecialize(model),
+        @nospecialize(model_ideal),
+        u::Vector{T}, v::Vector{T}
+) where {T <: AbstractFloat}
     tol = convert(T, 32) * eps(T)
     rd = _diss_tendency(model, model_ideal, u)
     @_check eltype(rd) === T
@@ -551,14 +563,19 @@ end
     return nothing
 end
 
-function _test_mdb_case(model_ideal::MetriplecticMHDPotential{T}, diss,
-        mR, mZ, u::Vector{T}, v::Vector{T}) where {T <: AbstractFloat}
+function _test_mdb_case(
+        @nospecialize(model_ideal), @nospecialize(diss),
+        @nospecialize(mR), @nospecialize(mZ),
+        u::Vector{T}, v::Vector{T}
+) where {T <: AbstractFloat}
     model = _make_model(mR, mZ, 2; dissipation = diss)
     return _test_mdb_case_concrete(model, model_ideal, u, v)
 end
 
-function _test_degree_conservation(mp::MetriplecticMHDPotential{T},
-        mp_id::MetriplecticMHDPotential{T}, check_dM::Bool) where {T <: AbstractFloat}
+function _test_degree_conservation(
+        @nospecialize(mp), @nospecialize(mp_id), check_dM::Bool
+)
+    T = eltype(mp)
     up = _nontrivial_mt_state(mp_id)
     rdp = _diss_tendency(mp, mp_id, up)
     ratesp = _tendency_rates(mp, up, rdp)
@@ -675,11 +692,12 @@ function _test_mdb_vorticity(::Type{T}) where {T <: AbstractFloat}
 end
 
 function _check_mdb_enstrophy_and_mu1(
-        model_mdb::MetriplecticMHDPotential{T},
-        model_mdb_const::MetriplecticMHDPotential{T},
-        model_mdb_corner::MetriplecticMHDPotential{T},
-        model_id::MetriplecticMHDPotential{T}
-) where {T <: AbstractFloat}
+        @nospecialize(model_mdb),
+        @nospecialize(model_mdb_const),
+        @nospecialize(model_mdb_corner),
+        @nospecialize(model_id)
+)
+    T = eltype(model_id)
     u = _nontrivial_mt_state(model_id)
     rd = _diss_tendency(model_mdb, model_id, u)
     rd_const = _diss_tendency(model_mdb_const, model_id, u)
@@ -786,9 +804,11 @@ function _test_global_validation(::Type{T}) where {T <: AbstractFloat}
     _check_zero_residual_match(model_zero, model_ideal, u, v; check_jvp = true)
 end
 
-@noinline function _test_global_case_concrete(model::MetriplecticMHDPotential{T},
-        model_ideal::MetriplecticMHDPotential{T},
-        u::Vector{T}, v::Vector{T}) where {T <: AbstractFloat}
+@noinline function _test_global_case_concrete(
+        @nospecialize(model),
+        @nospecialize(model_ideal),
+        u::Vector{T}, v::Vector{T}
+) where {T <: AbstractFloat}
     tol = convert(T, 64) * eps(T)
     rd = _diss_tendency(model, model_ideal, u)
     @_check eltype(rd) === T
@@ -888,7 +908,7 @@ end
 # ---------------------------------------------------------------------------
 # 3. StateDependentClosure with algebraic T-even symmetrization
 # ---------------------------------------------------------------------------
-function _check_residual_finite(model::MetriplecticMHDPotential{T}, u::Vector{T}) where {
+function _check_residual_finite(@nospecialize(model), u::Vector{T}) where {
         T <: AbstractFloat}
     r = Vector{T}(undef, state_length(model))
     residual!(r, model, u)
@@ -896,7 +916,7 @@ function _check_residual_finite(model::MetriplecticMHDPotential{T}, u::Vector{T}
     return nothing
 end
 
-function _check_residual_throws(re::Regex, model::MetriplecticMHDPotential{T},
+function _check_residual_throws(re::Regex, @nospecialize(model),
         u::Vector{T}) where {T <: AbstractFloat}
     r = Vector{T}(undef, state_length(model))
     _check_throws(re, () -> residual!(r, model, u))
@@ -1043,10 +1063,12 @@ function _test_sdc_validation(::Type{T}) where {T <: AbstractFloat}
     @_check val_sub == subn && der_sub == subn
 end
 
-@noinline function _test_sdc_concrete(model_sym::MetriplecticMHDPotential{T},
-        model_unsym::MetriplecticMHDPotential{T},
-        model_ideal::MetriplecticMHDPotential{T},
-        u::Vector{T}, v::Vector{T}) where {T <: AbstractFloat}
+@noinline function _test_sdc_concrete(
+        @nospecialize(model_sym),
+        @nospecialize(model_unsym),
+        @nospecialize(model_ideal),
+        u::Vector{T}, v::Vector{T}
+) where {T <: AbstractFloat}
     tol = convert(T, 64) * eps(T)
     rd_sym = _diss_tendency(model_sym, model_ideal, u)
     @_check eltype(rd_sym) === T
@@ -2428,9 +2450,11 @@ function _test_scalardual_extremes(::Type{T}, mR, mZ) where {T <: AbstractFloat}
     return nothing
 end
 
-@noinline function _test_cdp_sol_concrete(model_sol::MetriplecticMHDPotential{T},
-        model_ideal::MetriplecticMHDPotential{T},
-        u::Vector{T}, v::Vector{T}, dt::T) where {T <: AbstractFloat}
+@noinline function _test_cdp_sol_concrete(
+        @nospecialize(model_sol),
+        @nospecialize(model_ideal),
+        u::Vector{T}, v::Vector{T}, dt::T
+) where {T <: AbstractFloat}
     tol = convert(T, 64) * eps(T)
     rd_sol = _diss_tendency(model_sol, model_ideal, u)
     @_check eltype(rd_sol) === T
@@ -2471,10 +2495,12 @@ end
     return u_step
 end
 
-@noinline function _test_cdp_custom_concrete(model_cust::MetriplecticMHDPotential{T},
-        model_cust_g::MetriplecticMHDPotential{T},
-        model_ideal::MetriplecticMHDPotential{T},
-        u::Vector{T}, u_step::Vector{T}, v::Vector{T}, dt::T) where {T <: AbstractFloat}
+@noinline function _test_cdp_custom_concrete(
+        @nospecialize(model_cust),
+        @nospecialize(model_cust_g),
+        @nospecialize(model_ideal),
+        u::Vector{T}, u_step::Vector{T}, v::Vector{T}, dt::T
+) where {T <: AbstractFloat}
     tol = convert(T, 64) * eps(T)
     rd_cust = _diss_tendency(model_cust, model_ideal, u)
     rates_cust = _tendency_rates(model_cust, u, rd_cust)
@@ -2662,9 +2688,11 @@ end
 # ---------------------------------------------------------------------------
 # 5. CompositeDissipation composition, ForwardDiff JVPs, and 0-byte hot paths
 # ---------------------------------------------------------------------------
-@noinline function _test_composite_concrete(model::MetriplecticMHDPotential{T},
-        model_ideal::MetriplecticMHDPotential{T},
-        u::Vector{T}, v::Vector{T}) where {T <: AbstractFloat}
+@noinline function _test_composite_concrete(
+        @nospecialize(model),
+        @nospecialize(model_ideal),
+        u::Vector{T}, v::Vector{T}
+) where {T <: AbstractFloat}
     tol = convert(T, 64) * eps(T)
     rd = _diss_tendency(model, model_ideal, u)
     rates = _tendency_rates(model, u, rd)
@@ -2715,9 +2743,11 @@ function _test_composite_laws(::Type{T}) where {T <: AbstractFloat}
     return _test_composite_concrete(model, model_ideal, u, v)
 end
 
-function _test_composite_graded_concrete(model::MetriplecticMHDPotential{T},
-        model_ideal::MetriplecticMHDPotential{T},
-        u::Vector{T}) where {T <: AbstractFloat}
+function _test_composite_graded_concrete(
+        @nospecialize(model),
+        @nospecialize(model_ideal),
+        u::Vector{T}
+) where {T <: AbstractFloat}
     tol = convert(T, 64) * eps(T)
     rd = _diss_tendency(model, model_ideal, u)
     rates = _tendency_rates(model, u, rd)
@@ -2749,7 +2779,8 @@ function _test_composite_graded(::Type{T}) where {T <: AbstractFloat}
     return _test_composite_graded_concrete(model, model_ideal, u)
 end
 
-function _test_alloc_concrete(model::MetriplecticMHDPotential{T}) where {T <: AbstractFloat}
+function _test_alloc_concrete(@nospecialize(model))
+    T = eltype(model)
     dt = convert(T, 0.01)
     u = _nontrivial_mt_state(model)
     u2 = copy(u)
@@ -2763,18 +2794,22 @@ function _test_alloc_concrete(model::MetriplecticMHDPotential{T}) where {T <: Ab
     return nothing
 end
 
-function _test_alloc_single(::Type{T}, mR, mZ, op) where {T <: AbstractFloat}
+function _test_alloc_single(
+        ::Type{T}, @nospecialize(mR), @nospecialize(mZ), @nospecialize(op)
+) where {T <: AbstractFloat}
     model = _make_model(mR, mZ, 2; dissipation = op)
     return _test_alloc_concrete(model)
 end
 
-@noinline function _check_alloc_step(u_s::Vector{T}, cache_s) where {T <: AbstractFloat}
+@noinline function _check_alloc_step(
+        u_s::Vector{T}, @nospecialize(cache_s)
+) where {T <: AbstractFloat}
     @_check _alloc2(step!, u_s, cache_s) == 0
     return nothing
 end
 
-function _test_alloc_step_concrete(model::MetriplecticMHDPotential{T}) where {T <:
-                                                                              AbstractFloat}
+function _test_alloc_step_concrete(@nospecialize(model))
+    T = eltype(model)
     dt = convert(T, 0.01)
     u_s = _nontrivial_mt_state(model)
     cache_s = _make_dg_cache(model, u_s, dt)

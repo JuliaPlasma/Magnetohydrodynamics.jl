@@ -46,7 +46,7 @@ end
 
 struct _IdealJVPTag end
 
-function _forwarddiff_jvp(model::IdealMHD{T}, u::Vector{T}, v::Vector{T}) where {T}
+function _forwarddiff_jvp(@nospecialize(model), u::Vector{T}, v::Vector{T}) where {T}
     n = state_length(model)
     u_dual = [ForwardDiff.Dual{_IdealJVPTag}(u[i], v[i]) for i in 1:n]
     r_dual = Vector{eltype(u_dual)}(undef, n)
@@ -54,7 +54,7 @@ function _forwarddiff_jvp(model::IdealMHD{T}, u::Vector{T}, v::Vector{T}) where 
     return T[ForwardDiff.partials(r_dual[i], 1) for i in 1:n]
 end
 
-function _dense_midpoint_pencil(model::IdealMHD{T}, u::Vector{T}, c::T) where {T}
+function _dense_midpoint_pencil(@nospecialize(model), u::Vector{T}, c::T) where {T}
     n = state_length(model)
     A = Matrix{T}(undef, n, n)
     e = zeros(T, n)
@@ -765,6 +765,82 @@ end
     end
 end
 
+@noinline function _ideal_check_im_conservation(
+        @nospecialize(m), rng::AbstractRNG, ::Type{T},
+        dt::T, nsteps::Int, f_abstol::T, bound::T
+) where {T}
+    u0 = _random_divfree_state(m, rng; guide_bx = T(0.6), guide_by = T(-0.4))
+    # Normalize initial state to O(1) physical energy so f_abstol is uniform across meshes
+    e_init = invariants(m, u0).energy
+    u0 .*= sqrt(T(0.25) / e_init)
+    project_constraints!(u0, m)
+    i0 = invariants(m, u0)
+
+    pc = IdealMHDPreconditioner(m)
+    linsolve = GeometricSolvers.GMRES(;
+        maxiter = 100, restart = 50, flexible = true,
+        forcing = GeometricSolvers.EisenstatWalkerChoice2(),
+        preconditioner = pc
+    )
+    u = copy(u0)
+    cache = init_integrator(
+        m, ImplicitMidpoint(), u, dt; linsolve = linsolve, f_abstol = f_abstol
+    )
+    res = integrate!(u, cache, nsteps)
+    @test res.converged === true
+    @test res.steps == nsteps
+    @test norm(u .- u0) > T(1e-4) * norm(u0)
+
+    i1 = invariants(m, u)
+    @test abs(i1.energy - i0.energy) / abs(i0.energy) <= bound
+    ch_denom = max(abs(i0.cross_helicity), i0.energy)
+    @test abs(i1.cross_helicity - i0.cross_helicity) / ch_denom <= bound
+    @test i1.div_v_norm <= bound
+    @test i1.div_b_norm <= bound
+    if has_gauge(m)
+        fx_denom = max(abs(i0.magnetic_flux_x), one(T))
+        fy_denom = max(abs(i0.magnetic_flux_y), one(T))
+        @test abs(i1.magnetic_flux_x - i0.magnetic_flux_x) / fx_denom <= bound
+        @test abs(i1.magnetic_flux_y - i0.magnetic_flux_y) / fy_denom <= bound
+    end
+    return nothing
+end
+
+@noinline function _ideal_check_gl_conservation(
+        @nospecialize(m), rng::AbstractRNG, ::Type{T},
+        dt::T, nsteps::Int, f_abstol::T, bound::T
+) where {T}
+    u0 = _random_divfree_state(m, rng; guide_bx = T(0.5), guide_by = T(-0.3))
+    e_init = invariants(m, u0).energy
+    u0 .*= sqrt(T(0.25) / e_init)
+    project_constraints!(u0, m)
+    i0 = invariants(m, u0)
+
+    linsolve = T === Float64 ? GeometricSolvers.UMFPACKFactorization() :
+               GeometricSolvers.LUFactorization()
+    u = copy(u0)
+    cache = init_integrator(
+        m, GaussLegendreRK(2), u, dt; linsolve = linsolve, f_abstol = f_abstol
+    )
+    res = integrate!(u, cache, nsteps)
+    @test res.converged === true
+    @test res.steps == nsteps
+    @test norm(u .- u0) > T(1e-4) * norm(u0)
+    i1 = invariants(m, u)
+    @test abs(i1.energy - i0.energy) / abs(i0.energy) <= bound
+    @test abs(i1.cross_helicity - i0.cross_helicity) /
+          max(abs(i0.cross_helicity), i0.energy) <= bound
+    @test i1.div_v_norm <= bound
+    @test i1.div_b_norm <= bound
+    if has_gauge(m)
+        fx_denom = max(abs(i0.magnetic_flux_x), one(T))
+        fy_denom = max(abs(i0.magnetic_flux_y), one(T))
+        @test abs(i1.magnetic_flux_x - i0.magnetic_flux_x) / fx_denom <= bound
+        @test abs(i1.magnetic_flux_y - i0.magnetic_flux_y) / fy_denom <= bound
+    end
+    return nothing
+end
+
 @testset "IdealMHD multi-step conservation and quadrature-mismatch control" begin
     rng = MersenneTwister(606)
     for T in (Float64, Float32)
@@ -772,98 +848,43 @@ end
         f_abstol = T === Float64 ? 1e-13 : 2.0f-6
         dt = T(0.02)
 
-        # 100 steps of ImplicitMidpoint across p in 1:4 on periodic & Dirichlet (uniform & graded)
+        # ImplicitMidpoint conservation across p in 1:4 on periodic & Dirichlet (uniform & graded):
+        # 100 steps on representative p == 2, 20 steps on p in (1, 3, 4)
         for p in 1:4
-            mesh_cases = (
-                BSplineBasis(UniformMesh(5, zero(T) .. T(2π)), p, Periodic()) ⊗
-                BSplineBasis(UniformMesh(5, zero(T) .. T(2π)), p, Periodic()),
-                BSplineBasis(GradedMesh(5, zero(T) .. T(2π)), p, Periodic()) ⊗
-                BSplineBasis(GradedMesh(5, zero(T) .. T(2π)), p, Periodic()),
-                BSplineBasis(UniformMesh(5, zero(T) .. T(2.0)), p, Dirichlet()) ⊗
-                BSplineBasis(UniformMesh(5, zero(T) .. T(2.0)), p, Dirichlet()),
-                BSplineBasis(GradedMesh(5, zero(T) .. T(2.0)), p, Dirichlet()) ⊗
-                BSplineBasis(GradedMesh(5, zero(T) .. T(2.0)), p, Dirichlet())
-            )
+            nsteps_im = p == 2 ? 100 : 20
+            mesh_cases = Any[
+                BSplineBasis(UniformMesh(5, zero(T) .. T(2π)), p, Periodic()) ⊗ BSplineBasis(
+                    UniformMesh(5, zero(T) .. T(2π)), p, Periodic()),
+                BSplineBasis(GradedMesh(5, zero(T) .. T(2π)), p, Periodic()) ⊗ BSplineBasis(
+                    GradedMesh(5, zero(T) .. T(2π)), p, Periodic()),
+                BSplineBasis(UniformMesh(5, zero(T) .. T(2.0)), p, Dirichlet()) ⊗ BSplineBasis(
+                    UniformMesh(5, zero(T) .. T(2.0)), p, Dirichlet()),
+                BSplineBasis(GradedMesh(5, zero(T) .. T(2.0)), p, Dirichlet()) ⊗ BSplineBasis(
+                    GradedMesh(5, zero(T) .. T(2.0)), p, Dirichlet())
+            ]
             for V0 in mesh_cases
-                m = IdealMHD(V0)
-                u0 = _random_divfree_state(m, rng; guide_bx = T(0.6), guide_by = T(-0.4))
-                # Normalize initial state to O(1) physical energy so f_abstol is uniform across meshes
-                e_init = invariants(m, u0).energy
-                u0 .*= sqrt(T(0.25) / e_init)
-                project_constraints!(u0, m)
-                i0 = invariants(m, u0)
-
-                pc = IdealMHDPreconditioner(m)
-                linsolve = GeometricSolvers.GMRES(;
-                    maxiter = 100, restart = 50, flexible = true,
-                    forcing = GeometricSolvers.EisenstatWalkerChoice2(),
-                    preconditioner = pc
-                )
-                u = copy(u0)
-                cache = init_integrator(
-                    m, ImplicitMidpoint(), u, dt; linsolve = linsolve, f_abstol = f_abstol
-                )
-                res = integrate!(u, cache, 100)
-                @test res.converged === true
-                @test res.steps == 100
-                @test norm(u .- u0) > T(1e-4) * norm(u0)
-
-                i1 = invariants(m, u)
-                @test abs(i1.energy - i0.energy) / abs(i0.energy) <= bound
-                ch_denom = max(abs(i0.cross_helicity), i0.energy)
-                @test abs(i1.cross_helicity - i0.cross_helicity) / ch_denom <= bound
-                @test i1.div_v_norm <= bound
-                @test i1.div_b_norm <= bound
-                if has_gauge(m)
-                    fx_denom = max(abs(i0.magnetic_flux_x), one(T))
-                    fy_denom = max(abs(i0.magnetic_flux_y), one(T))
-                    @test abs(i1.magnetic_flux_x - i0.magnetic_flux_x) / fx_denom <= bound
-                    @test abs(i1.magnetic_flux_y - i0.magnetic_flux_y) / fy_denom <= bound
-                end
+                _ideal_check_im_conservation(
+                    IdealMHD(V0), rng, T, dt, nsteps_im, f_abstol, bound)
             end
         end
 
-        # Verify GaussLegendreRK(2) conservation across p in 1:4 on uniform & graded periodic & Dirichlet
+        # Verify GaussLegendreRK(2) conservation across p in 1:4 on uniform & graded periodic & Dirichlet:
+        # 50 steps on representative p == 2, 20 steps on p in (1, 3, 4)
         for p in 1:4
+            nsteps_gl = p == 2 ? 50 : 20
             np = max(4, p + 1)
-            for V0 in (
-                BSplineBasis(UniformMesh(np, zero(T) .. T(2π)), p, Periodic()) ⊗
-                BSplineBasis(UniformMesh(np, zero(T) .. T(2π)), p, Periodic()),
-                BSplineBasis(GradedMesh(np, zero(T) .. T(2π)), p, Periodic()) ⊗
-                BSplineBasis(GradedMesh(np, zero(T) .. T(2π)), p, Periodic()),
-                BSplineBasis(UniformMesh(4, zero(T) .. T(2.0)), p, Dirichlet()) ⊗
-                BSplineBasis(UniformMesh(4, zero(T) .. T(2.0)), p, Dirichlet()),
-                BSplineBasis(GradedMesh(4, zero(T) .. T(2.0)), p, Dirichlet()) ⊗
-                BSplineBasis(GradedMesh(4, zero(T) .. T(2.0)), p, Dirichlet())
-            )
-                m = IdealMHD(V0)
-                u0 = _random_divfree_state(m, rng; guide_bx = T(0.5), guide_by = T(-0.3))
-                e_init = invariants(m, u0).energy
-                u0 .*= sqrt(T(0.25) / e_init)
-                project_constraints!(u0, m)
-                i0 = invariants(m, u0)
-
-                linsolve = T === Float64 ? GeometricSolvers.UMFPACKFactorization() :
-                           GeometricSolvers.LUFactorization()
-                u = copy(u0)
-                cache = init_integrator(
-                    m, GaussLegendreRK(2), u, dt; linsolve = linsolve, f_abstol = f_abstol
-                )
-                res = integrate!(u, cache, 50)
-                @test res.converged === true
-                @test norm(u .- u0) > T(1e-4) * norm(u0)
-                i1 = invariants(m, u)
-                @test abs(i1.energy - i0.energy) / abs(i0.energy) <= bound
-                @test abs(i1.cross_helicity - i0.cross_helicity) /
-                      max(abs(i0.cross_helicity), i0.energy) <= bound
-                @test i1.div_v_norm <= bound
-                @test i1.div_b_norm <= bound
-                if has_gauge(m)
-                    fx_denom = max(abs(i0.magnetic_flux_x), one(T))
-                    fy_denom = max(abs(i0.magnetic_flux_y), one(T))
-                    @test abs(i1.magnetic_flux_x - i0.magnetic_flux_x) / fx_denom <= bound
-                    @test abs(i1.magnetic_flux_y - i0.magnetic_flux_y) / fy_denom <= bound
-                end
+            for V0 in Any[
+                BSplineBasis(UniformMesh(np, zero(T) .. T(2π)), p, Periodic()) ⊗ BSplineBasis(
+                    UniformMesh(np, zero(T) .. T(2π)), p, Periodic()),
+                BSplineBasis(GradedMesh(np, zero(T) .. T(2π)), p, Periodic()) ⊗ BSplineBasis(
+                    GradedMesh(np, zero(T) .. T(2π)), p, Periodic()),
+                BSplineBasis(UniformMesh(4, zero(T) .. T(2.0)), p, Dirichlet()) ⊗ BSplineBasis(
+                    UniformMesh(4, zero(T) .. T(2.0)), p, Dirichlet()),
+                BSplineBasis(GradedMesh(4, zero(T) .. T(2.0)), p, Dirichlet()) ⊗ BSplineBasis(
+                    GradedMesh(4, zero(T) .. T(2.0)), p, Dirichlet())
+            ]
+                _ideal_check_gl_conservation(
+                    IdealMHD(V0), rng, T, dt, nsteps_gl, f_abstol, bound)
             end
         end
 

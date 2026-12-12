@@ -188,7 +188,7 @@ end
         q_mat::Matrix{R},
         tmp_qR_f::Matrix{R},
         r_buf::Matrix{R},
-        fs_f::FieldSpace{T}
+        fs_f::Union{FieldSpace{T}, _ScalarOps{T}}
 ) where {T, R}
     LinearAlgebra.mul!(tmp_qR_f, q_mat, fs_f.Y0T)
     LinearAlgebra.mul!(r_buf, fs_f.X0, tmp_qR_f)
@@ -293,10 +293,10 @@ function _mt_apply_A1T_power!(
     return out
 end
 
-function _add_jorek_residual!(
+@noinline function _add_jorek_residual!(
         r_stilde::AbstractMatrix,
         r_varpi::AbstractMatrix,
-        model::MetriplecticMHDPotential{T},
+        g::_MetriplecticPotentialGeom{T},
         diss::JorekViscosity{T},
         dw::_JorekViscosityWorkspace{T},
         phi_eval::AbstractMatrix,
@@ -304,8 +304,8 @@ function _add_jorek_residual!(
         scale::R,
         ::Type{R}
 ) where {T, R}
-    fs_f = model.space.dynamical.stilde
-    fs_d = model.space.algebraic.phi
+    fs_f = g.fs_stilde
+    fs_d = g.fs_dir
     nR_f, nZ_f = size(r_stilde)
     nR_d, nZ_d = size(r_varpi)
     Q_R, Q_Z = size(fs_f.W_weighted)
@@ -315,12 +315,12 @@ function _add_jorek_residual!(
     k = diss.order
 
     # 1. u = A_{1,h}^k * phi_eval
-    _mt_apply_A1_power!(ds.u_cur, phi_eval, k, dw, model.M_Z_dir_T, ds)
+    _mt_apply_A1_power!(ds.u_cur, phi_eval, k, dw, g.M_Z_dir_T, ds)
 
     # 2. r_varpi_visc = -eta * (A_{1,h}^k)' * M_dir_mu * u
-    _apply_mass!(ds.u_next, ds.tmp_d1, model.M_R_dir_mu, model.M_Z_dir_T, ds.u_cur)
+    _apply_mass!(ds.u_next, ds.tmp_d1, g.M_R_dir_mu, g.M_Z_dir_T, ds.u_cur)
     _mt_apply_A1T_power!(
-        ds.tmp_d2, ds.u_next, k, dw.M_R_r3, dw.K_R_r3, model.M_Z_dir_T, dw.K_Z_dir_T,
+        ds.tmp_d2, ds.u_next, k, dw.M_R_r3, dw.K_R_r3, g.M_Z_dir_T, dw.K_Z_dir_T,
         dw.M_V_dir, ds.tmp_d1, ds.du_cur, ds.work_V)
     neg_scale_eta = -scale * eta_R
     @inbounds for idx in eachindex(r_varpi, ds.tmp_d2)
@@ -354,10 +354,25 @@ function _add_jorek_residual!(
     return nothing
 end
 
-function _add_jorek_jvp!(
+@inline function _add_jorek_residual!(
+        r_stilde::AbstractMatrix,
+        r_varpi::AbstractMatrix,
+        model::MetriplecticMHDPotential{T},
+        diss::JorekViscosity{T},
+        dw::_JorekViscosityWorkspace{T},
+        phi_eval::AbstractMatrix,
+        T_hat::AbstractMatrix,
+        scale::R,
+        ::Type{R}
+) where {T, R}
+    return _add_jorek_residual!(
+        r_stilde, r_varpi, model.geom, diss, dw, phi_eval, T_hat, scale, R)
+end
+
+@noinline function _add_jorek_jvp!(
         Jv_stilde::AbstractMatrix,
         Jv_varpi::AbstractMatrix,
-        model::MetriplecticMHDPotential{T},
+        g::_MetriplecticPotentialGeom{T},
         diss::JorekViscosity{T},
         dw::_JorekViscosityWorkspace{T},
         phi_eval::AbstractMatrix,
@@ -368,8 +383,8 @@ function _add_jorek_jvp!(
         phi_scale::R,
         ::Type{R}
 ) where {T, R}
-    fs_f = model.space.dynamical.stilde
-    fs_d = model.space.algebraic.phi
+    fs_f = g.fs_stilde
+    fs_d = g.fs_dir
     nR_f, nZ_f = size(Jv_stilde)
     nR_d, nZ_d = size(Jv_varpi)
     Q_R, Q_Z = size(fs_f.W_weighted)
@@ -379,8 +394,8 @@ function _add_jorek_jvp!(
     k = diss.order
 
     # u = A_{1,h}^k * phi_eval, du = phi_scale * A_{1,h}^k * dphi_in
-    _mt_apply_A1_power!(ds.u_cur, phi_eval, k, dw, model.M_Z_dir_T, ds)
-    _mt_apply_A1_power!(ds.du_cur, dphi_in, k, dw, model.M_Z_dir_T, ds)
+    _mt_apply_A1_power!(ds.u_cur, phi_eval, k, dw, g.M_Z_dir_T, ds)
+    _mt_apply_A1_power!(ds.du_cur, dphi_in, k, dw, g.M_Z_dir_T, ds)
     if phi_scale != one(R)
         @inbounds for idx in eachindex(ds.du_cur)
             ds.du_cur[idx] *= phi_scale
@@ -388,9 +403,9 @@ function _add_jorek_jvp!(
     end
 
     # Tangent of r_varpi_visc = -scale * eta * (A_{1,h}^k)' * M_dir_mu * du
-    _apply_mass!(ds.u_next, ds.tmp_d1, model.M_R_dir_mu, model.M_Z_dir_T, ds.du_cur)
+    _apply_mass!(ds.u_next, ds.tmp_d1, g.M_R_dir_mu, g.M_Z_dir_T, ds.du_cur)
     _mt_apply_A1T_power!(
-        ds.tmp_d2, ds.u_next, k, dw.M_R_r3, dw.K_R_r3, model.M_Z_dir_T, dw.K_Z_dir_T,
+        ds.tmp_d2, ds.u_next, k, dw.M_R_r3, dw.K_R_r3, g.M_Z_dir_T, dw.K_Z_dir_T,
         dw.M_V_dir, ds.tmp_d1, ds.du_next, ds.work_V)
     neg_scale_eta = -scale * eta_R
     @inbounds for idx in eachindex(Jv_varpi, ds.tmp_d2)
@@ -439,25 +454,44 @@ function _add_jorek_jvp!(
     return nothing
 end
 
-function _add_metriplectic_residual!(
+@inline function _add_jorek_jvp!(
+        Jv_stilde::AbstractMatrix,
+        Jv_varpi::AbstractMatrix,
+        model::MetriplecticMHDPotential{T},
+        diss::JorekViscosity{T},
+        dw::_JorekViscosityWorkspace{T},
+        phi_eval::AbstractMatrix,
+        T_hat::AbstractMatrix,
+        dphi_in::AbstractMatrix,
+        dT_hat::AbstractMatrix,
+        scale::R,
+        phi_scale::R,
+        ::Type{R}
+) where {T, R}
+    return _add_jorek_jvp!(
+        Jv_stilde, Jv_varpi, model.geom, diss, dw,
+        phi_eval, T_hat, dphi_in, dT_hat, scale, phi_scale, R)
+end
+
+@inline function _add_metriplectic_residual!(
         r_m, r_stilde, r_varpi, model, diss::JorekViscosity, diss_work,
         m, stilde, varpi, phi, H_m_hat, T_hat, w, ::Type{R}
 ) where {R}
     return _add_jorek_residual!(
-        r_stilde, r_varpi, model, diss, diss_work, phi, T_hat, one(R), R)
+        r_stilde, r_varpi, model.geom, diss, diss_work, phi, T_hat, one(R), R)
 end
 
-function _add_metriplectic_jvp!(
+@inline function _add_metriplectic_jvp!(
         Jv_m, Jv_stilde, Jv_varpi, model, diss::JorekViscosity, diss_work,
         m, stilde, varpi, phi, H_m_hat, T_hat,
         dm, dstilde, dvarpi, dphi, dH_m_hat, dT_hat, w, ::Type{R}
 ) where {R}
     return _add_jorek_jvp!(
-        Jv_stilde, Jv_varpi, model, diss, diss_work,
+        Jv_stilde, Jv_varpi, model.geom, diss, diss_work,
         phi, T_hat, dphi, dT_hat, one(R), one(R), R)
 end
 
-function _add_metriplectic_dg_residual!(
+@inline function _add_metriplectic_dg_residual!(
         F_m, F_stilde, F_varpi, model, diss::JorekViscosity, diss_work,
         m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
         phi_mid_pad, H_m_bar_hat, T_bar_hat, dt_R, w, ::Type{R}
@@ -465,10 +499,10 @@ function _add_metriplectic_dg_residual!(
     nR_f, nZ_f = size(phi_mid_pad)
     phi_mid = @view phi_mid_pad[2:(nR_f - 1), 2:(nZ_f - 1)]
     return _add_jorek_residual!(
-        F_stilde, F_varpi, model, diss, diss_work, phi_mid, T_bar_hat, -dt_R, R)
+        F_stilde, F_varpi, model.geom, diss, diss_work, phi_mid, T_bar_hat, -dt_R, R)
 end
 
-function _add_metriplectic_dg_jvp!(
+@inline function _add_metriplectic_dg_jvp!(
         Jv_m, Jv_stilde, Jv_varpi, model, diss::JorekViscosity, diss_work,
         m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
         phi_mid_pad, H_m_bar_hat, T_bar_hat,
@@ -477,7 +511,7 @@ function _add_metriplectic_dg_jvp!(
     nR_f, nZ_f = size(phi_mid_pad)
     phi_mid = @view phi_mid_pad[2:(nR_f - 1), 2:(nZ_f - 1)]
     return _add_jorek_jvp!(
-        Jv_stilde, Jv_varpi, model, diss, diss_work,
+        Jv_stilde, Jv_varpi, model.geom, diss, diss_work,
         phi_mid, T_bar_hat, dphi, dT_bar_hat, -dt_R, inv(convert(R, 2)), R)
 end
 
@@ -651,7 +685,8 @@ end
 
 @inline function _eval_dir_derivs2!(
         pR::Matrix{R}, pZ::Matrix{R}, pRR::Matrix{R}, pRZ::Matrix{R}, pZZ::Matrix{R},
-        tmp_qR::Matrix{R}, fs_d::FieldSpace{T}, dw::_NewtonianViscosityWorkspace{T},
+        tmp_qR::Matrix{R}, fs_d::Union{FieldSpace{T}, _ScalarOps{T}},
+        dw::_NewtonianViscosityWorkspace{T},
         phi_mat::AbstractMatrix
 ) where {T, R}
     LinearAlgebra.mul!(tmp_qR, fs_d.X0T, phi_mat)
@@ -711,7 +746,8 @@ end
 function _assemble_newtonian_vp!(
         r_vp_buf::Matrix{R},
         q_R::Matrix{R}, q_Z::Matrix{R}, q_RR::Matrix{R}, q_RZ::Matrix{R}, q_ZZ::Matrix{R},
-        tmp_qR_d::Matrix{R}, fs_d::FieldSpace{T}, dw::_NewtonianViscosityWorkspace{T}
+        tmp_qR_d::Matrix{R}, fs_d::Union{FieldSpace{T}, _ScalarOps{T}},
+        dw::_NewtonianViscosityWorkspace{T}
 ) where {T, R}
     LinearAlgebra.mul!(tmp_qR_d, q_R, fs_d.Y0T)
     LinearAlgebra.mul!(tmp_qR_d, q_RZ, fs_d.Y1T, one(R), one(R))
@@ -726,10 +762,10 @@ function _assemble_newtonian_vp!(
     return r_vp_buf
 end
 
-function _add_newtonian_residual!(
+@noinline function _add_newtonian_residual!(
         r_stilde::AbstractMatrix,
         r_varpi::AbstractMatrix,
-        model::MetriplecticMHDPotential{T},
+        g::_MetriplecticPotentialGeom{T},
         diss::NewtonianViscosity{T},
         dw::_NewtonianViscosityWorkspace{T},
         phi_eval::AbstractMatrix,
@@ -737,11 +773,11 @@ function _add_newtonian_residual!(
         scale::R,
         ::Type{R}
 ) where {T, R}
-    fs_f = model.space.dynamical.stilde
-    fs_d = model.space.algebraic.phi
+    fs_f = g.fs_stilde
+    fs_d = g.fs_dir
     nR_f, nZ_f = size(r_stilde)
     nR_d, nZ_d = size(r_varpi)
-    Q_R, Q_Z = size(model.RW_u)
+    Q_R, Q_Z = size(g.RW_u)
     ds = _get_newtonian_scratch(dw, R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z)
 
     _eval_dir_derivs2!(
@@ -762,8 +798,8 @@ function _add_newtonian_residual!(
     q_RZ = ds.q_RZ
     q_ZZ = ds.q_ZZ
     q_heat = ds.q_heat
-    R_q = model.R_q
-    RW_u = model.RW_u
+    R_q = g.R_q
+    RW_u = g.RW_u
 
     eta_R = convert(R, diss.eta)
     zb_R = convert(R, diss.zeta_b)
@@ -821,10 +857,25 @@ function _add_newtonian_residual!(
     return nothing
 end
 
-function _add_newtonian_jvp!(
+@inline function _add_newtonian_residual!(
+        r_stilde::AbstractMatrix,
+        r_varpi::AbstractMatrix,
+        model::MetriplecticMHDPotential{T},
+        diss::NewtonianViscosity{T},
+        dw::_NewtonianViscosityWorkspace{T},
+        phi_eval::AbstractMatrix,
+        T_hat::AbstractMatrix,
+        scale::R,
+        ::Type{R}
+) where {T, R}
+    return _add_newtonian_residual!(
+        r_stilde, r_varpi, model.geom, diss, dw, phi_eval, T_hat, scale, R)
+end
+
+@noinline function _add_newtonian_jvp!(
         Jv_stilde::AbstractMatrix,
         Jv_varpi::AbstractMatrix,
-        model::MetriplecticMHDPotential{T},
+        g::_MetriplecticPotentialGeom{T},
         diss::NewtonianViscosity{T},
         dw::_NewtonianViscosityWorkspace{T},
         phi_eval::AbstractMatrix,
@@ -835,11 +886,11 @@ function _add_newtonian_jvp!(
         phi_scale::R,
         ::Type{R}
 ) where {T, R}
-    fs_f = model.space.dynamical.stilde
-    fs_d = model.space.algebraic.phi
+    fs_f = g.fs_stilde
+    fs_d = g.fs_dir
     nR_f, nZ_f = size(Jv_stilde)
     nR_d, nZ_d = size(Jv_varpi)
-    Q_R, Q_Z = size(model.RW_u)
+    Q_R, Q_Z = size(g.RW_u)
     ds = _get_newtonian_scratch(dw, R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z)
 
     _eval_dir_derivs2!(
@@ -871,8 +922,8 @@ function _add_newtonian_jvp!(
     q_RZ = ds.q_RZ
     q_ZZ = ds.q_ZZ
     q_heat = ds.q_heat
-    R_q = model.R_q
-    RW_u = model.RW_u
+    R_q = g.R_q
+    RW_u = g.RW_u
 
     eta_R = convert(R, diss.eta)
     zb_R = convert(R, diss.zeta_b)
@@ -953,25 +1004,44 @@ function _add_newtonian_jvp!(
     return nothing
 end
 
-function _add_metriplectic_residual!(
+@inline function _add_newtonian_jvp!(
+        Jv_stilde::AbstractMatrix,
+        Jv_varpi::AbstractMatrix,
+        model::MetriplecticMHDPotential{T},
+        diss::NewtonianViscosity{T},
+        dw::_NewtonianViscosityWorkspace{T},
+        phi_eval::AbstractMatrix,
+        T_hat::AbstractMatrix,
+        dphi_in::AbstractMatrix,
+        dT_hat::AbstractMatrix,
+        scale::R,
+        phi_scale::R,
+        ::Type{R}
+) where {T, R}
+    return _add_newtonian_jvp!(
+        Jv_stilde, Jv_varpi, model.geom, diss, dw,
+        phi_eval, T_hat, dphi_in, dT_hat, scale, phi_scale, R)
+end
+
+@inline function _add_metriplectic_residual!(
         r_m, r_stilde, r_varpi, model, diss::NewtonianViscosity, diss_work,
         m, stilde, varpi, phi, H_m_hat, T_hat, w, ::Type{R}
 ) where {R}
     return _add_newtonian_residual!(
-        r_stilde, r_varpi, model, diss, diss_work, phi, T_hat, one(R), R)
+        r_stilde, r_varpi, model.geom, diss, diss_work, phi, T_hat, one(R), R)
 end
 
-function _add_metriplectic_jvp!(
+@inline function _add_metriplectic_jvp!(
         Jv_m, Jv_stilde, Jv_varpi, model, diss::NewtonianViscosity, diss_work,
         m, stilde, varpi, phi, H_m_hat, T_hat,
         dm, dstilde, dvarpi, dphi, dH_m_hat, dT_hat, w, ::Type{R}
 ) where {R}
     return _add_newtonian_jvp!(
-        Jv_stilde, Jv_varpi, model, diss, diss_work,
+        Jv_stilde, Jv_varpi, model.geom, diss, diss_work,
         phi, T_hat, dphi, dT_hat, one(R), one(R), R)
 end
 
-function _add_metriplectic_dg_residual!(
+@inline function _add_metriplectic_dg_residual!(
         F_m, F_stilde, F_varpi, model, diss::NewtonianViscosity, diss_work,
         m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
         phi_mid_pad, H_m_bar_hat, T_bar_hat, dt_R, w, ::Type{R}
@@ -979,10 +1049,10 @@ function _add_metriplectic_dg_residual!(
     nR_f, nZ_f = size(phi_mid_pad)
     phi_mid = @view phi_mid_pad[2:(nR_f - 1), 2:(nZ_f - 1)]
     return _add_newtonian_residual!(
-        F_stilde, F_varpi, model, diss, diss_work, phi_mid, T_bar_hat, -dt_R, R)
+        F_stilde, F_varpi, model.geom, diss, diss_work, phi_mid, T_bar_hat, -dt_R, R)
 end
 
-function _add_metriplectic_dg_jvp!(
+@inline function _add_metriplectic_dg_jvp!(
         Jv_m, Jv_stilde, Jv_varpi, model, diss::NewtonianViscosity, diss_work,
         m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
         phi_mid_pad, H_m_bar_hat, T_bar_hat,
@@ -991,7 +1061,7 @@ function _add_metriplectic_dg_jvp!(
     nR_f, nZ_f = size(phi_mid_pad)
     phi_mid = @view phi_mid_pad[2:(nR_f - 1), 2:(nZ_f - 1)]
     return _add_newtonian_jvp!(
-        Jv_stilde, Jv_varpi, model, diss, diss_work,
+        Jv_stilde, Jv_varpi, model.geom, diss, diss_work,
         phi_mid, T_bar_hat, dphi, dT_bar_hat, -dt_R, inv(convert(R, 2)), R)
 end
 
@@ -1240,17 +1310,17 @@ end
         out_B::Matrix{R},
         phi_eval::AbstractMatrix,
         Hm_A_hat::AbstractMatrix,
-        model::MetriplecticMHDPotential{T},
+        g::_MetriplecticPotentialGeom{T},
         ds::_OnsagerDiffusionScratch{R},
         ::Type{R}
 ) where {T, R}
-    fs_f = model.space.dynamical.m
-    fs_d = model.space.algebraic.phi
+    fs_f = g.fs_m
+    fs_d = g.fs_dir
     LinearAlgebra.mul!(ds.tmp_qR_d, fs_d.X1T, phi_eval)
     LinearAlgebra.mul!(ds.phi_R, ds.tmp_qR_d, fs_d.Y0)
     LinearAlgebra.mul!(ds.tmp_qR_d, fs_d.X0T, phi_eval)
     LinearAlgebra.mul!(ds.phi_Z, ds.tmp_qR_d, fs_d.Y1)
-    R2_W_w = model.R2_W_w
+    R2_W_w = g.R2_W_w
     @inbounds for idx in eachindex(ds.q_sbuf, ds.phi_R, ds.phi_Z, R2_W_w)
         pr = ds.phi_R[idx]
         pz = ds.phi_Z[idx]
@@ -1258,7 +1328,7 @@ end
     end
     LinearAlgebra.mul!(ds.tmp_qR_f, ds.q_sbuf, fs_f.Y0T)
     LinearAlgebra.mul!(ds.load_buf, fs_f.X0, ds.tmp_qR_f)
-    SimpleSplines.mass_solve!(out_B, model.M_free_mu, ds.load_buf, ds.work_free)
+    SimpleSplines.mass_solve!(out_B, g.M_free_mu, ds.load_buf, ds.work_free)
     @inbounds for idx in eachindex(out_B, Hm_A_hat)
         out_B[idx] += Hm_A_hat[idx]
     end
@@ -1267,18 +1337,18 @@ end
 
 @inline function _onsager_apply_S_local!(
         out::Matrix{R},
-        model::MetriplecticMHDPotential{T},
+        g::_MetriplecticPotentialGeom{T},
         m_mat::Matrix{R},
         phi_R::Matrix{R},
         phi_Z::Matrix{R},
         ds::_OnsagerDiffusionScratch{R};
         add::Bool = false
 ) where {T, R}
-    fs_f = model.space.dynamical.m
-    fs_d = model.space.algebraic.phi
+    fs_f = g.fs_m
+    fs_d = g.fs_dir
     LinearAlgebra.mul!(ds.tmp_qR_f, fs_f.X0T, m_mat)
     LinearAlgebra.mul!(ds.coeff_q, ds.tmp_qR_f, fs_f.Y0)
-    RW_u = model.RW_u
+    RW_u = g.RW_u
     coeff_q = ds.coeff_q
     q_sbuf = ds.q_sbuf
     @inbounds for idx in eachindex(coeff_q, RW_u)
@@ -1304,7 +1374,7 @@ end
 @inline function _onsager_assemble_free!(
         out::Matrix{R},
         qR::Matrix{R}, qZ::Matrix{R}, q0::Matrix{R},
-        tmp_qR_f::Matrix{R}, fs_f::FieldSpace{T}
+        tmp_qR_f::Matrix{R}, fs_f::Union{FieldSpace{T}, _ScalarOps{T}}
 ) where {T, R}
     LinearAlgebra.mul!(tmp_qR_f, qR, fs_f.Y0T)
     LinearAlgebra.mul!(out, fs_f.X1, tmp_qR_f)
@@ -1317,11 +1387,11 @@ end
 
 # Core Onsager four-bracket residual.
 # Mass-diffusion affinity denominator is T_den_hat (= T_hat for exact mass conservation).
-function _add_onsager_residual_core!(
+@noinline function _add_onsager_residual_core!(
         r_m::AbstractMatrix,
         r_stilde::AbstractMatrix,
         r_varpi::AbstractMatrix,
-        model::MetriplecticMHDPotential{T},
+        g::_MetriplecticPotentialGeom{T},
         diss::OnsagerDiffusion{T},
         dw::_OnsagerDiffusionWorkspace{T},
         m_eval::AbstractMatrix,
@@ -1332,18 +1402,18 @@ function _add_onsager_residual_core!(
         scale::R,
         ::Type{R}
 ) where {T, R}
-    fs_f = model.space.dynamical.m
+    fs_f = g.fs_m
     nR_f, nZ_f = size(r_m)
     nR_d, nZ_d = size(r_varpi)
-    Q_R, Q_Z = size(model.RW_u)
-    ds = _get_onsager_scratch(dw, R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, model.M_free_mu)
+    Q_R, Q_Z = size(g.RW_u)
+    ds = _get_onsager_scratch(dw, R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, g.M_free_mu)
 
     is_type_b = diss.coupling === :type_b
     is_fickian = diss.cross_coupling === :fickian
 
     # For Type B, shift H_m by P_B(phi) = M_free_mu^{-1} load_mu(R^2 |grad phi|^2)
     Hm_use = if is_type_b
-        _onsager_PB_shift!(ds.Hm_hat_B, phi_eval, Hm_A_hat, model, ds, R)
+        _onsager_PB_shift!(ds.Hm_hat_B, phi_eval, Hm_A_hat, g, ds, R)
     else
         Hm_A_hat
     end
@@ -1374,12 +1444,12 @@ function _add_onsager_residual_core!(
     qs_R = ds.qs_R
     qs_Z = ds.qs_Z
     qs_0 = ds.qs_0
-    inv_R2_q = model.inv_R2_q
-    RW_u = model.RW_u
+    inv_R2_q = g.inv_R2_q
+    RW_u = g.RW_u
 
     D_R = convert(R, diss.D)
     kap_R = convert(R, diss.kappa)
-    inv_gm1 = inv(convert(R, model.gamma) - one(R))
+    inv_gm1 = inv(convert(R, g.gamma) - one(R))
     nanR = convert(R, NaN)
 
     @inbounds for j in 1:Q_Z, i in 1:Q_R
@@ -1449,9 +1519,9 @@ function _add_onsager_residual_core!(
 
     # Type B vorticity coupling: r_varpi_diff = +S_{M_free_mu^{-1} r_m_diff} * phi_eval
     if is_type_b
-        SimpleSplines.mass_solve!(ds.mdot, model.M_free_mu, ds.r_m_buf, ds.work_free)
+        SimpleSplines.mass_solve!(ds.mdot, g.M_free_mu, ds.r_m_buf, ds.work_free)
         _onsager_apply_S_local!(
-            ds.r_vp_buf, model, ds.mdot, ds.phi_R, ds.phi_Z, ds; add = false)
+            ds.r_vp_buf, g, ds.mdot, ds.phi_R, ds.phi_Z, ds; add = false)
         @inbounds for idx in eachindex(r_varpi, ds.r_vp_buf)
             r_varpi[idx] += scale * ds.r_vp_buf[idx]
         end
@@ -1459,12 +1529,32 @@ function _add_onsager_residual_core!(
     return nothing
 end
 
+@inline function _add_onsager_residual_core!(
+        r_m::AbstractMatrix,
+        r_stilde::AbstractMatrix,
+        r_varpi::AbstractMatrix,
+        model::MetriplecticMHDPotential{T},
+        diss::OnsagerDiffusion{T},
+        dw::_OnsagerDiffusionWorkspace{T},
+        m_eval::AbstractMatrix,
+        phi_eval::AbstractMatrix,
+        Hm_A_hat::AbstractMatrix,
+        T_hat::AbstractMatrix,
+        T_den_hat::AbstractMatrix,
+        scale::R,
+        ::Type{R}
+) where {T, R}
+    return _add_onsager_residual_core!(
+        r_m, r_stilde, r_varpi, model.geom, diss, dw,
+        m_eval, phi_eval, Hm_A_hat, T_hat, T_den_hat, scale, R)
+end
+
 # Exact analytic JVP of _add_onsager_residual_core! (with T_den_hat === T_hat).
-function _add_onsager_jvp_core!(
+@noinline function _add_onsager_jvp_core!(
         Jv_m::AbstractMatrix,
         Jv_stilde::AbstractMatrix,
         Jv_varpi::AbstractMatrix,
-        model::MetriplecticMHDPotential{T},
+        g::_MetriplecticPotentialGeom{T},
         diss::OnsagerDiffusion{T},
         dw::_OnsagerDiffusionWorkspace{T},
         m_eval::AbstractMatrix,
@@ -1480,12 +1570,12 @@ function _add_onsager_jvp_core!(
         phi_scale::R,
         ::Type{R}
 ) where {T, R}
-    fs_f = model.space.dynamical.m
-    fs_d = model.space.algebraic.phi
+    fs_f = g.fs_m
+    fs_d = g.fs_dir
     nR_f, nZ_f = size(Jv_m)
     nR_d, nZ_d = size(Jv_varpi)
-    Q_R, Q_Z = size(model.RW_u)
-    ds = _get_onsager_scratch(dw, R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, model.M_free_mu)
+    Q_R, Q_Z = size(g.RW_u)
+    ds = _get_onsager_scratch(dw, R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, g.M_free_mu)
 
     is_type_b = diss.coupling === :type_b
     is_fickian = diss.cross_coupling === :fickian
@@ -1493,7 +1583,7 @@ function _add_onsager_jvp_core!(
 
     # Type B shift P_B(phi) and its directional variation dP_B(phi; dphi)
     Hm_use, dHm_use = if is_type_b
-        _onsager_PB_shift!(ds.Hm_hat_B, phi_eval, Hm_A_hat, model, ds, R)
+        _onsager_PB_shift!(ds.Hm_hat_B, phi_eval, Hm_A_hat, g, ds, R)
         LinearAlgebra.mul!(ds.tmp_qR_d, fs_d.X1T, dphi_in)
         LinearAlgebra.mul!(ds.dphi_R, ds.tmp_qR_d, fs_d.Y0)
         LinearAlgebra.mul!(ds.tmp_qR_d, fs_d.X0T, dphi_in)
@@ -1504,7 +1594,7 @@ function _add_onsager_jvp_core!(
                 ds.dphi_Z[idx] *= phi_scale
             end
         end
-        R2_W_w = model.R2_W_w
+        R2_W_w = g.R2_W_w
         @inbounds for idx in eachindex(
             ds.q_sbuf, ds.phi_R, ds.phi_Z, ds.dphi_R, ds.dphi_Z, R2_W_w)
             ds.q_sbuf[idx] = (two * convert(R, R2_W_w[idx])) *
@@ -1513,7 +1603,7 @@ function _add_onsager_jvp_core!(
         end
         LinearAlgebra.mul!(ds.tmp_qR_f, ds.q_sbuf, fs_f.Y0T)
         LinearAlgebra.mul!(ds.load_buf, fs_f.X0, ds.tmp_qR_f)
-        SimpleSplines.mass_solve!(ds.dHm_hat_B, model.M_free_mu, ds.load_buf, ds.work_free)
+        SimpleSplines.mass_solve!(ds.dHm_hat_B, g.M_free_mu, ds.load_buf, ds.work_free)
         @inbounds for idx in eachindex(ds.dHm_hat_B, dHm_A_hat)
             ds.dHm_hat_B[idx] += dHm_A_hat[idx]
         end
@@ -1554,12 +1644,12 @@ function _add_onsager_jvp_core!(
     qs_R = ds.qs_R
     qs_Z = ds.qs_Z
     qs_0 = ds.qs_0
-    inv_R2_q = model.inv_R2_q
-    RW_u = model.RW_u
+    inv_R2_q = g.inv_R2_q
+    RW_u = g.RW_u
 
     D_R = convert(R, diss.D)
     kap_R = convert(R, diss.kappa)
-    inv_gm1 = inv(convert(R, model.gamma) - one(R))
+    inv_gm1 = inv(convert(R, g.gamma) - one(R))
     nanR = convert(R, NaN)
 
     @inbounds for j in 1:Q_Z, i in 1:Q_R
@@ -1647,12 +1737,12 @@ function _add_onsager_jvp_core!(
     # Type B vorticity tangent: S_{d(mdot_diff)} * phi_eval + S_{mdot_diff} * dphi_eval
     if is_type_b
         _onsager_assemble_free!(ds.r_m_buf, qm_R, qm_Z, qm_0, ds.tmp_qR_f, fs_f)
-        SimpleSplines.mass_solve!(ds.mdot, model.M_free_mu, ds.r_m_buf, ds.work_free)
-        SimpleSplines.mass_solve!(ds.dmdot, model.M_free_mu, ds.dr_m_buf, ds.work_free)
+        SimpleSplines.mass_solve!(ds.mdot, g.M_free_mu, ds.r_m_buf, ds.work_free)
+        SimpleSplines.mass_solve!(ds.dmdot, g.M_free_mu, ds.dr_m_buf, ds.work_free)
         _onsager_apply_S_local!(
-            ds.r_vp_buf, model, ds.dmdot, ds.phi_R, ds.phi_Z, ds; add = false)
+            ds.r_vp_buf, g, ds.dmdot, ds.phi_R, ds.phi_Z, ds; add = false)
         _onsager_apply_S_local!(
-            ds.r_vp_buf, model, ds.mdot, ds.dphi_R, ds.dphi_Z, ds; add = true)
+            ds.r_vp_buf, g, ds.mdot, ds.dphi_R, ds.dphi_Z, ds; add = true)
         @inbounds for idx in eachindex(Jv_varpi, ds.r_vp_buf)
             Jv_varpi[idx] += scale * ds.r_vp_buf[idx]
         end
@@ -1660,27 +1750,54 @@ function _add_onsager_jvp_core!(
     return nothing
 end
 
-function _add_metriplectic_residual!(
+@inline function _add_onsager_jvp_core!(
+        Jv_m::AbstractMatrix,
+        Jv_stilde::AbstractMatrix,
+        Jv_varpi::AbstractMatrix,
+        model::MetriplecticMHDPotential{T},
+        diss::OnsagerDiffusion{T},
+        dw::_OnsagerDiffusionWorkspace{T},
+        m_eval::AbstractMatrix,
+        phi_eval::AbstractMatrix,
+        Hm_A_hat::AbstractMatrix,
+        T_hat::AbstractMatrix,
+        dm_in::AbstractMatrix,
+        dphi_in::AbstractMatrix,
+        dHm_A_hat::AbstractMatrix,
+        dT_hat::AbstractMatrix,
+        scale::R,
+        m_scale::R,
+        phi_scale::R,
+        ::Type{R}
+) where {T, R}
+    return _add_onsager_jvp_core!(
+        Jv_m, Jv_stilde, Jv_varpi, model.geom, diss, dw,
+        m_eval, phi_eval, Hm_A_hat, T_hat,
+        dm_in, dphi_in, dHm_A_hat, dT_hat,
+        scale, m_scale, phi_scale, R)
+end
+
+@inline function _add_metriplectic_residual!(
         r_m, r_stilde, r_varpi, model, diss::OnsagerDiffusion, diss_work,
         m, stilde, varpi, phi, H_m_hat, T_hat, w, ::Type{R}
 ) where {R}
     return _add_onsager_residual_core!(
-        r_m, r_stilde, r_varpi, model, diss, diss_work,
+        r_m, r_stilde, r_varpi, model.geom, diss, diss_work,
         m, phi, H_m_hat, T_hat, T_hat, one(R), R)
 end
 
-function _add_metriplectic_jvp!(
+@inline function _add_metriplectic_jvp!(
         Jv_m, Jv_stilde, Jv_varpi, model, diss::OnsagerDiffusion, diss_work,
         m, stilde, varpi, phi, H_m_hat, T_hat,
         dm, dstilde, dvarpi, dphi, dH_m_hat, dT_hat, w, ::Type{R}
 ) where {R}
     return _add_onsager_jvp_core!(
-        Jv_m, Jv_stilde, Jv_varpi, model, diss, diss_work,
+        Jv_m, Jv_stilde, Jv_varpi, model.geom, diss, diss_work,
         m, phi, H_m_hat, T_hat, dm, dphi, dH_m_hat, dT_hat,
         one(R), one(R), one(R), R)
 end
 
-function _add_metriplectic_dg_residual!(
+@inline function _add_metriplectic_dg_residual!(
         F_m, F_stilde, F_varpi, model, diss::OnsagerDiffusion, diss_work,
         m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
         phi_mid_pad, H_m_bar_hat, T_bar_hat, dt_R, w, ::Type{R}
@@ -1689,11 +1806,11 @@ function _add_metriplectic_dg_residual!(
     phi_mid = @view phi_mid_pad[2:(nR_f - 1), 2:(nZ_f - 1)]
     T_den_hat = T_bar_hat
     return _add_onsager_residual_core!(
-        F_m, F_stilde, F_varpi, model, diss, diss_work,
+        F_m, F_stilde, F_varpi, model.geom, diss, diss_work,
         w.m_mid, phi_mid, H_m_bar_hat, T_bar_hat, T_den_hat, -dt_R, R)
 end
 
-function _add_metriplectic_dg_jvp!(
+@inline function _add_metriplectic_dg_jvp!(
         Jv_m, Jv_stilde, Jv_varpi, model, diss::OnsagerDiffusion, diss_work,
         m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
         phi_mid_pad, H_m_bar_hat, T_bar_hat,
@@ -1703,7 +1820,7 @@ function _add_metriplectic_dg_jvp!(
     phi_mid = @view phi_mid_pad[2:(nR_f - 1), 2:(nZ_f - 1)]
     half = inv(convert(R, 2))
     return _add_onsager_jvp_core!(
-        Jv_m, Jv_stilde, Jv_varpi, model, diss, diss_work,
+        Jv_m, Jv_stilde, Jv_varpi, model.geom, diss, diss_work,
         w.m_mid, phi_mid, H_m_bar_hat, T_bar_hat,
         dm, dphi, dH_m_bar_hat, dT_bar_hat,
         -dt_R, half, half, R)

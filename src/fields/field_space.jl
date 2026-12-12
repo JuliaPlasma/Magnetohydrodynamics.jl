@@ -196,3 +196,76 @@ Base.ndims(::FieldSpace) = 2
 Base.ndims(::Type{<:FieldSpace}) = 2
 Base.eltype(::FieldSpace{T}) where {T} = T
 Base.eltype(::Type{<:FieldSpace{T}}) where {T} = T
+
+# ---------------------------------------------------------------------------
+# Concrete 1-parameter scalar operator bundle and 2D Dirichlet Poisson solver
+# (shared across UniformMesh and GradedMesh so hot kernels compile once per T)
+# ---------------------------------------------------------------------------
+
+struct _ScalarOps{T}
+    X0::SparseArrays.SparseMatrixCSC{T, Int}
+    X1::SparseArrays.SparseMatrixCSC{T, Int}
+    Y0::SparseArrays.SparseMatrixCSC{T, Int}
+    Y1::SparseArrays.SparseMatrixCSC{T, Int}
+    X0T::SparseArrays.SparseMatrixCSC{T, Int}
+    X1T::SparseArrays.SparseMatrixCSC{T, Int}
+    Y0T::SparseArrays.SparseMatrixCSC{T, Int}
+    Y1T::SparseArrays.SparseMatrixCSC{T, Int}
+    W_unweighted::Matrix{T}
+    W_weighted::Matrix{T}
+    sz::Tuple{Int, Int}
+end
+
+function _ScalarOps(fs::FieldSpace{T}) where {T}
+    return _ScalarOps{T}(
+        fs.X0, fs.X1, fs.Y0, fs.Y1,
+        fs.X0T, fs.X1T, fs.Y0T, fs.Y1T,
+        fs.W_unweighted, fs.W_weighted, size(fs)
+    )
+end
+
+struct _DirichletPoisson2D{T}
+    V1::Matrix{T}
+    V2::Matrix{T}
+    inv_eig::Matrix{T}
+    W1::Matrix{T}
+    W2::Matrix{T}
+end
+
+function _build_dirichlet_poisson_2d(b_dir::SimpleSplines.TensorProductBasis{
+        T, 2}) where {T}
+    q = SimpleSplines.TensorProductQuadrature(b_dir)
+    q1, q2 = SimpleSplines.quadratures(q)
+    K1 = Matrix{Float64}(SimpleSplines.stiffness_matrix(q1))
+    M1 = Matrix{Float64}(SimpleSplines.mass_matrix(q1))
+    K2 = Matrix{Float64}(SimpleSplines.stiffness_matrix(q2))
+    M2 = Matrix{Float64}(SimpleSplines.mass_matrix(q2))
+    eg1 = LinearAlgebra.eigen(LinearAlgebra.Symmetric(K1), LinearAlgebra.Symmetric(M1))
+    eg2 = LinearAlgebra.eigen(LinearAlgebra.Symmetric(K2), LinearAlgebra.Symmetric(M2))
+    V1 = Matrix{T}(eg1.vectors)
+    V2 = Matrix{T}(eg2.vectors)
+    n1, n2 = size(b_dir)
+    inv_eig = Matrix{T}(undef, n1, n2)
+    @inbounds for j in 1:n2, i in 1:n1
+
+        inv_eig[i, j] = convert(T, inv(eg1.values[i] + eg2.values[j]))
+    end
+    W1 = Matrix{T}(undef, n1, n2)
+    W2 = Matrix{T}(undef, n1, n2)
+    return _DirichletPoisson2D{T}(V1, V2, inv_eig, W1, W2)
+end
+
+@noinline function _solve_dirichlet_poisson!(
+        out::Matrix{T}, op::_DirichletPoisson2D{T}, rhs::Matrix{T}
+) where {T}
+    LinearAlgebra.mul!(op.W1, transpose(op.V1), rhs)
+    LinearAlgebra.mul!(op.W2, op.W1, op.V2)
+    W2 = op.W2
+    inv_eig = op.inv_eig
+    @inbounds for idx in eachindex(W2, inv_eig)
+        W2[idx] *= inv_eig[idx]
+    end
+    LinearAlgebra.mul!(op.W1, op.V1, W2)
+    LinearAlgebra.mul!(out, op.W1, transpose(op.V2))
+    return out
+end
