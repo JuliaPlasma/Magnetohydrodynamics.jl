@@ -280,9 +280,10 @@ end
     return converged
 end
 
-# Two PCG passes: the second restarts from the true residual of the first, which removes the
-# drift between the recursive and the true residual on high-degree, high-contrast density
-# fields. Throws when the second pass does not reach its tolerance.
+# Two PCG passes: the second restarts from the true residual of the first. It continues a first
+# pass that stopped at maxiter or at a breakdown, and it removes the drift between the recursive
+# and the true residual of a first pass that converged. Throws when the second pass does not
+# reach its tolerance.
 @noinline function _mt_pcg_solve_core!(
         phi::AbstractMatrix{T},
         fs_d::_ScalarOps{T},

@@ -47,11 +47,12 @@ so that a compat-only bump can be told apart from an interface change.
 - **`project_constraints!` of `MetriplecticMHDPotential`, `MetriplecticMHDClebsch`,
   `MetriplecticMHDAugmentedClebsch`, `ToroidalMHDPotential` and `ToroidalMHDClebsch` refines its
   elliptic solve and reports non-convergence.** The preconditioned CG for ``S_m \phi = b`` left its
-  loop without a signal at the iteration limit or on a breakdown, and its recursive residual drifted
-  from the true one: on a 16×16 mesh with degree 3 or 4 and density contrast 1e6 the true relative
-  residual was 4e-12 to 1e-11, 1,100–2,800 times the solver tolerance. The solve now runs a second
-  pass from the first pass's result, which brings that case to about 2 times the tolerance and
-  lowers the residual by about an order of magnitude on 32×32 to 128×128 meshes. It throws an
+  loop without a signal at the iteration limit or on a breakdown: on a 16×16 mesh with degree 3 or 4
+  and density contrast 1e6 it stopped at the iteration limit with a relative residual of 4e-12 to
+  1e-11, 1,100–2,800 times the solver tolerance. On 32×32 to 128×128 meshes its recursive residual
+  reached the tolerance while the true residual stayed above it. The solve now runs a second pass
+  from the first pass's result, which brings the 16×16 case to about 2 times the tolerance and
+  lowers the true residual by about an order of magnitude on 32×32 to 128×128 meshes. It throws an
   `ArgumentError` when the second pass stops above its tolerance, at the iteration limit or on a
   breakdown. It does not test the true residual against a fixed bound, because a converged Float32
   solve on a 448×448 or finer mesh leaves a true residual above `sqrt(eps(T))`. The second pass
