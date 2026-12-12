@@ -498,19 +498,6 @@
 - **kind:** found late
 - **found:** 2026-12-07 (`logmean` accuracy and derivatives clause)
 
-### K46 · `DiscreteGradient()` on a coarse `5×5` mesh with the default sharp `w = 0.08` blob hits `NONFINITE` or `MAXITERS` at higher spline degrees
-
-- **location:** `src/models/metriplectic_mhd.jl:1700-1934`
-- **evidence:** Integrating `blob_metriplectic_mhd(mod; phi0 = convert(T, 0.03))` (default sharp
-  width `w = 0.08`) on a coarse `5×5` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`, `dt = 0.01`,
-  `f_abstol = 1e-13` / `2f-6`) with `DiscreteGradient()` and `MetriplecticMHDPreconditioner`
-  behaves identically under both `wall_bc = :isolated` and `wall_bc = :dirichlet`: `Float64`
-  `p = 3` returns `NONFINITE` at step `8`, `Float64` `p = 4` returns `MAXITERS` at step `1`,
-  and `Float32` `p in 2:4` returns `MAXITERS` at step `1`, whereas smooth blobs (`w = 0.18`)
-  or finer meshes (`12×12`) converge across all `p in 1:4`.
-- **kind:** found late
-- **found:** 2026-12-07 (`DiscreteGradient` conservation clause)
-
 ### K47 · `_dg_m_step_with_partials` forms `0 * Inf = NaN` in `dhm_dm2` at extreme negative `stilde`
 
 - **location:** `src/models/thermodynamics.jl:621-623`
