@@ -5532,9 +5532,11 @@ function _project_mt_clebsch_blobs!(
         LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m_c)
         LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
         if minimum(m_c) <= zero(T) || minimum(w.m_q) <= zero(T)
+            # Lump stilde with m, so each nodal stilde / m is an m-weighted mean of the requested s.
             iota = model.iota_free_mu
-            @inbounds for idx in eachindex(m_c, m_rhs, iota)
+            @inbounds for idx in eachindex(m_c, st_c, m_rhs, st_rhs, iota)
                 m_c[idx] = m_rhs[idx] / iota[idx]
+                st_c[idx] = st_rhs[idx] / iota[idx]
             end
         end
     end

@@ -2039,4 +2039,26 @@ end
                 model; seed = -1)
         end
     end
+
+    @testset "Lumped blob fallback keeps stilde / m in the requested specific-entropy range" begin
+        for T in (Float64, Float32)
+            mR, mZ = _make_meshes(T, 8, 8)
+            model = MetriplecticMHDPotential(mR, mZ, 2)
+            blob = (convert(T, 9.85), zero(T), convert(T, 0.08), one(T), convert(T, 20))
+            # The consistent projection of m undershoots on this mesh, so the fallback fires.
+            m_l2 = zeros(T, size(model.space.dynamical.m))
+            Magnetohydrodynamics._project_mt_blobs!(
+                m_l2, similar(m_l2), model, [blob]; fallback_lumped = false)
+            @test minimum(m_l2) < zero(T)
+            u = blob_metriplectic_mhd(model; blobs = (blob,))
+            lay = layout(model)
+            s_nodal = field_view(u, lay, :stilde) ./ field_view(u, lay, :m)
+            g(r, z) = exp(-((r - blob[1])^2 + (z - blob[2])^2) / (2 * blob[3]^2))
+            s_req = [log(model.T_bg + blob[5] * g(r, z)) / (model.gamma - 1) -
+                     log(model.n_bg + blob[4] * g(r, z)) for r in model.R_q, z in model.Z_q]
+            tol = 8 * eps(T) * maximum(abs, s_req)
+            @test minimum(s_nodal) >= minimum(s_req) - tol
+            @test maximum(s_nodal) <= maximum(s_req) + tol
+        end
+    end
 end

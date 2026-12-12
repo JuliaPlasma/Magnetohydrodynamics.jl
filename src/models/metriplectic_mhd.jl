@@ -2893,9 +2893,11 @@ function _project_mt_blobs!(
         LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m_c)
         LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
         if minimum(m_c) <= zero(T) || minimum(w.m_q) <= zero(T)
+            # Lump stilde with m, so each nodal stilde / m is an m-weighted mean of the requested s.
             iota = model.iota_free_mu
-            @inbounds for idx in eachindex(m_c, m_rhs, iota)
+            @inbounds for idx in eachindex(m_c, st_c, m_rhs, st_rhs, iota)
                 m_c[idx] = m_rhs[idx] / iota[idx]
+                st_c[idx] = st_rhs[idx] / iota[idx]
             end
         end
     end
@@ -2947,8 +2949,8 @@ n(R, Z) = n_{\mathrm{bg}} + \sum_k A_{n,k} \exp\!\Bigl(-\frac{1}{2}\Bigl[\Bigl(\
 
 and analogously for ``T(R, Z)``, projected via ``L^2(\Omega, \mu)`` onto ``(m, \tilde{s})``
 in `Free()` ``V^0_{\mathrm{Free}}`` (falling back to positivity-preserving lumped-mass
-``L^2(\Omega, \mu)`` projection for ``m`` if sharp blobs on a coarse grid undershoot
-positivity), with canonical vorticity
+``L^2(\Omega, \mu)`` projection for ``m`` and ``\tilde{s}`` if sharp blobs on a coarse grid
+undershoot positivity), with canonical vorticity
 ``\hat{\varpi} = \mathbb{M}_{\mu,\mathrm{dir}}^{-1}\mathbb{S}_m\hat{\Phi}`` and final
 constraint enforcement via [`project_constraints!`](@ref).
 """
@@ -3023,8 +3025,8 @@ Construct a deterministic multi-blob initial state vector for
 When `blobs === nothing`, samples `n_blobs` (an `Integer` in `1:10`) positive Gaussian
 density and temperature blobs with `Random.MersenneTwister(seed)` scaled to the model
 domain. Projects ``(m, \tilde{s})`` via ``L^2(\Omega, \mu)`` projection (falling back to
-positivity-preserving lumped-mass ``L^2(\Omega, \mu)`` projection for ``m`` if sharp blobs
-on a coarse grid undershoot positivity), initializes optional streamfunction perturbation
+positivity-preserving lumped-mass ``L^2(\Omega, \mu)`` projection for ``m`` and ``\tilde{s}`` if
+sharp blobs on a coarse grid undershoot positivity), initializes optional streamfunction perturbation
 `phi0`, and enforces the elliptic constraint via [`project_constraints!`](@ref).
 """
 function multi_blob_metriplectic_mhd(
