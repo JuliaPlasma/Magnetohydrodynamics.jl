@@ -1607,6 +1607,13 @@ end
             @test_throws r"^ArgumentError: refresh!: c must be a finite positive Real" GeometricSolvers.refresh!(
                 pc, u, true)
 
+            for s in (2, 3)
+                c_multi = init_integrator(model, GaussLegendreRK(s), u, dt;
+                    linsolve = GMRES(; flexible = true, preconditioner = MetriplecticMHDPreconditioner(model)))
+                @test_throws Regex("^ArgumentError: refresh!: MetriplecticMHDPreconditioner supports ImplicitMidpoint, DiscreteGradient and GaussLegendreRK\\(1\\), got GaussLegendreRK\\($s\\)") step!(
+                    copy(u), c_multi)
+            end
+
             # 3-arg refresh! and SPD check on P_phi block
             GeometricSolvers.refresh!(pc, u, dt / convert(T, 2))
             @test_throws r"^ArgumentError: apply_preconditioner!: z must not alias r" GeometricSolvers.apply_preconditioner!(

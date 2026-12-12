@@ -56,9 +56,12 @@ Physics-based right preconditioner for 2D Ideal (``d_e = 0``) and Inertial (``d_
 [`ReducedMHD`](@ref) models in weak Galerkin spline form, supporting both `:reduced` 2-field
 and `:coupled` 4-field formulations on periodic and homogeneous Dirichlet spline spaces.
 
-Plugs into [`ImplicitMidpoint`](@ref) through `GeometricSolvers.GMRES(; flexible = true,
-forcing = GeometricSolvers.EisenstatWalkerChoice2(), preconditioner = pc)` by extending
-`GeometricSolvers.refresh!` and `GeometricSolvers.apply_preconditioner!`. Each outer Jacobi
+Plugs into the one-stage step systems of [`ImplicitMidpoint`](@ref),
+[`DiscreteGradient`](@ref), and [`GaussLegendreRK`](@ref)`(1)` through
+`GeometricSolvers.GMRES(; flexible = true, forcing = GeometricSolvers.EisenstatWalkerChoice2(),
+preconditioner = pc)` by extending `GeometricSolvers.refresh!` and
+`GeometricSolvers.apply_preconditioner!`; `refresh!` throws `ArgumentError` for
+`GaussLegendreRK(s)` with ``s \ge 2``. Each outer Jacobi
 iteration (`jacobi_iters`) solves the weak-form SPD Alfvén Schur complement
 
 ```math
@@ -145,6 +148,14 @@ end
 @noinline function _throw_pc_model_mismatch()
     throw(ArgumentError(
         "refresh!: p.model does not match preconditioner model"))
+end
+
+# The preconditioned pencil M - (dt / 2) J is the Newton Jacobian of one-stage step systems only.
+_check_one_stage_pc(name::String, p) = nothing
+function _check_one_stage_pc(name::String, ::_GaussRKParams{S}) where {S}
+    S == 1 || throw(ArgumentError(
+        "refresh!: $name supports ImplicitMidpoint, DiscreteGradient and GaussLegendreRK(1), got GaussLegendreRK($S)"))
+    return nothing
 end
 
 @noinline function _throw_pc_dt(@nospecialize(dt), ::Type{T}) where {T}
@@ -459,6 +470,7 @@ function GeometricSolvers.refresh!(
         _throw_pc_params()
     end
     p.model === pc.model || _throw_pc_model_mismatch()
+    _check_one_stage_pc("ChaconPreconditioner", p)
 
     dt = p.dt
     if !(dt isa Real) || dt isa Bool || !isfinite(dt) || dt <= 0

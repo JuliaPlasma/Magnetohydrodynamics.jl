@@ -414,6 +414,9 @@ Under [`DiscreteGradient`](@ref) with `wall_bc = :isolated`, conserves total ene
 ``H_h = K_h + U_h`` and total mass ``M_h`` to solver tolerance with ``\Delta S_h \ge 0``
 and exact Onsager–Casimir ``\mathcal{T}``-parity
 ``\mathcal{T}(n, \mathcal{S}, \vec{w}, \lambda) = (n, \mathcal{S}, -\vec{w}, \lambda)``.
+The velocity mass ``\mathbb{M}_{nR^3}`` depends on the state, so [`init_integrator`](@ref)
+accepts [`DiscreteGradient`](@ref) only and throws `ArgumentError` for
+[`ImplicitMidpoint`](@ref) and [`GaussLegendreRK`](@ref).
 One model instance belongs to one task.
 
 ```jldoctest
@@ -3413,54 +3416,6 @@ function _fill_positive_vel_probe!(
     return u
 end
 
-function _build_sparse_jacobian_prototype(
-        model::MetriplecticMHDVelocity{T}, s::Int
-) where {T}
-    n = state_length(model)
-    u_p1 = _fill_positive_vel_probe!(Vector{T}(undef, n), model, UInt64(0x76656c5f73706131))
-    u_p2 = _fill_positive_vel_probe!(Vector{T}(undef, n), model, UInt64(0x76656c5f73706132))
-    e_k = zeros(T, n)
-    col_m = Vector{T}(undef, n)
-    col_j1 = Vector{T}(undef, n)
-    col_j2 = Vector{T}(undef, n)
-
-    col_rows = Vector{Vector{Int}}(undef, n)
-    for k in 1:n
-        e_k[k] = one(T)
-        mass_apply!(col_m, model, e_k)
-        jvp!(col_j1, model, u_p1, e_k)
-        jvp!(col_j2, model, u_p2, e_k)
-        e_k[k] = zero(T)
-        rows = Int[]
-        @inbounds for i in 1:n
-            if !iszero(col_m[i]) || !iszero(col_j1[i]) || !iszero(col_j2[i])
-                push!(rows, i)
-            end
-        end
-        col_rows[k] = rows
-    end
-
-    N = s * n
-    colptr = Vector{Int}(undef, N + 1)
-    rowval = Int[]
-    colptr[1] = 1
-    for q in 1:s
-        for k in 1:n
-            gcol = (q - 1) * n + k
-            rows = col_rows[k]
-            for p_stage in 1:s
-                row_offset = (p_stage - 1) * n
-                for i in rows
-                    push!(rowval, row_offset + i)
-                end
-            end
-            colptr[gcol + 1] = length(rowval) + 1
-        end
-    end
-    nzval = ones(T, length(rowval))
-    return SparseArrays.SparseMatrixCSC{T, Int}(N, N, colptr, rowval, nzval)
-end
-
 function _build_dg_sparse_jacobian_prototype(model::MetriplecticMHDVelocity{T}) where {T}
     n = state_length(model)
     u_p1 = _fill_positive_vel_probe!(Vector{T}(undef, n), model, UInt64(0x7664675f73703031))
@@ -3490,6 +3445,48 @@ function _build_dg_sparse_jacobian_prototype(model::MetriplecticMHDVelocity{T}) 
     end
     nzval = ones(T, length(rowval))
     return SparseArrays.SparseMatrixCSC{T, Int}(n, n, colptr, rowval, nzval)
+end
+
+# ---------------------------------------------------------------------------
+# Constant-mass integrators are rejected
+# ---------------------------------------------------------------------------
+
+# `residual!` returns the force for the density-weighted velocity mass M_{nR^3}, which depends on
+# the state, while `mass_apply!` applies the constant M_{R^3}. The constant-mass integrators
+# would therefore integrate a wrong velocity equation; only DiscreteGradient is supported.
+@noinline function _throw_vel_constant_mass_integrator(method::String)
+    throw(ArgumentError(
+        "MetriplecticMHDVelocity: $method assumes a state-independent mass operator; use DiscreteGradient()"))
+end
+
+function _build_solver(
+        ::MetriplecticMHDVelocity,
+        ::ImplicitMidpoint,
+        dt_T::T,
+        linsolve,
+        f_abstol_T::T,
+        f_reltol_T::T,
+        x_abstol_T::T,
+        x_reltol_T::T,
+        rate_test::Bool,
+        max_iterations::Int
+) where {T}
+    return _throw_vel_constant_mass_integrator("ImplicitMidpoint()")
+end
+
+function _build_solver(
+        ::MetriplecticMHDVelocity,
+        ::GaussLegendreRK{S},
+        dt_T::T,
+        linsolve,
+        f_abstol_T::T,
+        f_reltol_T::T,
+        x_abstol_T::T,
+        x_reltol_T::T,
+        rate_test::Bool,
+        max_iterations::Int
+) where {S, T}
+    return _throw_vel_constant_mass_integrator("GaussLegendreRK($S)")
 end
 
 # ---------------------------------------------------------------------------

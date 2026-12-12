@@ -1074,7 +1074,7 @@ function _viscous_solve_heating!(
                 mu_lm = zero(T)
                 continue
             end
-            return GeometricSolvers.MAXITERS, it
+            return GeometricSolvers.LINESEARCH_FAILED, it
         end
         if !use_lin
             if lam_ftb < ftb_keep

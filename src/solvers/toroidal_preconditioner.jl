@@ -455,7 +455,8 @@ end
 
 Coupled physics-based right preconditioner for [`ToroidalMHDPotential`](@ref) and
 [`ToroidalMHDClebsch`](@ref) under [`ImplicitMidpoint`](@ref), [`DiscreteGradient`](@ref), and
-single-stage [`GaussLegendreRK`](@ref)`(1)` (with Jacobian scaling ``c = \Delta t / 2``).
+single-stage [`GaussLegendreRK`](@ref)`(1)` (with Jacobian scaling ``c = \Delta t / 2``);
+`refresh!` throws `ArgumentError` for `GaussLegendreRK(s)` with ``s \ge 2``.
 
 Applies exact `SimpleSplines.KroneckerMass` inverses ``\mathbb{M}_{\mu,\mathrm{free}}^{-1}``
 to active `Free()` dynamical fields (and exact upper-triangular pinned-boundary mass+BC
@@ -622,6 +623,7 @@ end
         _throw_pc_params()
     end
     p.model === pc.model || _throw_pc_model_mismatch()
+    _check_one_stage_pc("ToroidalMHDPreconditioner", p)
 
     dt = p.dt
     if !(dt isa Real) || dt isa Bool || !isfinite(dt) || dt <= 0

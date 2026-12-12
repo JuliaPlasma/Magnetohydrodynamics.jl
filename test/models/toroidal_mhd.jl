@@ -795,6 +795,12 @@ end
                 pc, nothing, u, r, (; model = m_other, u_prev = u, dt = convert(T, 0.1)))
             @test_throws r"^ArgumentError: refresh!: p must expose model, u_prev, and dt" GeometricSolvers.refresh!(
                 pc, nothing, u, r, (; foo = 1))
+            for s in (2, 3)
+                c_multi = init_integrator(m, GaussLegendreRK(s), u, convert(T, 0.1);
+                    linsolve = GMRES(; flexible = true, preconditioner = ToroidalMHDPreconditioner(m)))
+                @test_throws Regex("^ArgumentError: refresh!: ToroidalMHDPreconditioner supports ImplicitMidpoint, DiscreteGradient and GaussLegendreRK\\(1\\), got GaussLegendreRK\\($s\\)") step!(
+                    copy(u), c_multi)
+            end
             @test_throws r"^DimensionMismatch: apply_preconditioner!: z has length" GeometricSolvers.apply_preconditioner!(
                 zeros(T, n - 1), pc, r)
             @test_throws r"^ArgumentError: apply_preconditioner!: r must use 1-based indexing" GeometricSolvers.apply_preconditioner!(

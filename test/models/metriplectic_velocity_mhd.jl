@@ -899,6 +899,22 @@ end
         end
     end
 
+    @testset "Constant-mass integrators are rejected (state-dependent velocity mass)" begin
+        for T in (Float64, Float32)
+            mR, mZ = _vel_build_meshes(T, 4, 3; graded = false)
+            m = MetriplecticMHDVelocity(mR, mZ, 2)
+            u0 = blob_metriplectic_mhd(m)
+            for (method, name) in ((ImplicitMidpoint(), "ImplicitMidpoint\\(\\)"),
+                (GaussLegendreRK(1), "GaussLegendreRK\\(1\\)"),
+                (GaussLegendreRK(2), "GaussLegendreRK\\(2\\)"))
+                @test_throws Regex("^ArgumentError: MetriplecticMHDVelocity: $name assumes a state-independent mass operator; use DiscreteGradient\\(\\)") init_integrator(
+                    m, method, u0, convert(T, 0.01))
+            end
+            cache = init_integrator(m, DiscreteGradient(), u0, convert(T, 0.01))
+            @test cache isa IntegratorCache
+        end
+    end
+
     @testset "Exact discrete isomorphism with MetriplecticMHDPotential (ideal + Newtonian + Onsager A/B)" begin
         for T in (Float64, Float32)
             mR, mZ = _vel_build_meshes(T, 6, 6)
