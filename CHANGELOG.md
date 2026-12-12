@@ -44,6 +44,28 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### New Features
 
+- **Metriplectic reduced MHD verification suite, example benchmarks, and `Documenter` manual
+  (`scripts/verify_metriplectic_mhd.jl`, `scripts/metriplectic_mhd_examples.jl`,
+  `docs/src/theory/metriplectic_mhd.md`, and `docs/src/manual/metriplectic_mhd.md`).**
+  Added `scripts/verify_metriplectic_mhd.jl` (accepting `--runs-dir` and `--results-dir`)
+  verifying exact First Law ($\Delta H_h = 0$), mass conservation ($\Delta M_h = 0$), and
+  Second Law ($\Delta S_h \ge 0$) across Formulations I–III (`MetriplecticMHDVelocity`,
+  `MetriplecticMHDPotential`, `MetriplecticMHDClebsch`, `MetriplecticMHDAugmentedClebsch`)
+  and all six metriplectic dissipation classes, spatial $L^2$ convergence order $\ge p + 1$
+  across $p \in 1:4$, second-order temporal accuracy for `DiscreteGradient` and
+  `MetriplecticStrangSplitting`, $2 \times 2$ Rayleigh–Ritz CG restoration (4 CG iterations)
+  versus raw CG failure in `viscous_substep!`, logarithmic-mean heat positivity across
+  $\Delta t \in [10^{-2}, 10^4]$ versus Crank–Nicolson negativity in `logmean_heat_step!`
+  plus `dual_mass_heat_step!`, Onsager–Casimir $\mathcal{T}$-parity with unsymmetrized
+  closure control, and augmented Clebsch `reinitialize_labels!`. Added
+  `scripts/metriplectic_mhd_examples.jl` (registered as `"metriplectic_mhd"` in
+  `scripts/run_all_examples.jl`) running six single- and multi-blob metriplectic interchange
+  benchmarks contrasting ideal, JOREK viscosity (versus non-metriplectic
+  `ToroidalMHDDissipation`), Newtonian + Onsager Type A/B, `MetriplecticDoubleBracket`,
+  and `MetriplecticMHDAugmentedClebsch` trajectories and thermodynamic budgets. Added
+  `docs/src/theory/metriplectic_mhd.md` and `docs/src/manual/metriplectic_mhd.md` and updated
+  `docs/make.jl`, `docs/src/index.md`, `docs/src/references.md`, and `docs/src/library/`
+  with verified metriplectic literature references and runnable doctests.
 - **Metriplectic Strang splitting, decoupled Rayleigh–Ritz JOREK viscous substep, and
   positivity-preserving thermodynamic solvers (`MetriplecticStrangSplitting`,
   `viscous_substep!`, `logmean_heat_step!`, `LogMeanHeatWorkspace`, `dual_mass_heat_step!`,

@@ -100,11 +100,14 @@ The full [documentation](https://JuliaPlasma.github.io/Magnetohydrodynamics.jl/d
 
 - **Mathematical Formulation:** 2D B-spline Galerkin spaces, the factored matrix-free cyclic
   bracket, the primal 2D B-spline de Rham complex, formal action principles and conservation
-  proofs for `ReducedMHD`, `IdealMHD`, `InertialMHD`, and axisymmetric `ToroidalMHDPotential` /
-  `ToroidalMHDClebsch`, polarized discrete-gradient energy conservation, dissipation operators, and
-  physics-based preconditioning.
+  proofs for `ReducedMHD`, `IdealMHD`, `InertialMHD`, axisymmetric `ToroidalMHDPotential` /
+  `ToroidalMHDClebsch`, and metriplectic reduced MHD (`MetriplecticMHDVelocity`,
+  `MetriplecticMHDPotential`, `MetriplecticMHDClebsch`, `MetriplecticMHDAugmentedClebsch`),
+  polarized discrete-gradient energy conservation, dissipation operators, and physics-based
+  preconditioning.
 - **User Manual:** runnable tutorials for getting started, Reduced MHD, Ideal and Inertial MHD,
-  Toroidal MHD, benchmarks, HDF5 checkpoint/restart I/O, and `CairoMakie` plotting.
+  Toroidal MHD, Metriplectic Reduced MHD, benchmarks, HDF5 checkpoint/restart I/O, and
+  `CairoMakie` plotting.
 - **Library Reference & Bibliography:** modular API reference pages for every exported type and
   function, plus verified literature references.
 
@@ -132,10 +135,16 @@ with their own `scripts/Project.toml`:
 - `scripts/verify_toroidal_mhd.jl`: ideal `ToroidalMHDPotential` conservation under `DiscreteGradient`,
   `ToroidalMHDClebsch` momentum-map equivalence, and dissipative multi-blob evolution with
   `ToroidalMHDPreconditioner` and positivity diagnostics.
+- `scripts/verify_metriplectic_mhd.jl`: exact First Law, mass conservation, and Second Law across
+  Formulations I–III and all six metriplectic dissipation classes, spatial $L^2$ convergence
+  across $p \in 1:4$, 2nd-order temporal accuracy, $2 \times 2$ Rayleigh–Ritz CG restoration vs
+  raw CG failure, logarithmic-mean heat positivity vs Crank–Nicolson negativity, dual
+  entropy-variable mass–heat diffusion, Onsager–Casimir $\mathcal{T}$-parity, and augmented
+  Clebsch label re-initialization.
 
 ### Model Example Drivers
 
-Five model-organized example drivers (sharing `scripts/examples_common.jl`) archive CSV/HDF5
+Six model-organized example drivers (sharing `scripts/examples_common.jl`) archive CSV/HDF5
 diagnostics under `--runs-dir` and render snapshot PNGs, invariant plots, MP4 animations, and
 markdown summaries under `--results-dir`:
 
@@ -149,9 +158,15 @@ markdown summaries under `--results-dir`:
 - `scripts/toroidal_mhd_examples.jl`: four axisymmetric toroidal MHD runs using
   `ToroidalMHDPotential`, `ToroidalMHDClebsch`, and `ToroidalMHDDissipation` (`ideal_single_blob`,
   `clebsch_vs_potential`, `dissipative_single_blob`, `dissipative_multi_blob`).
+- `scripts/metriplectic_mhd_examples.jl`: six metriplectic reduced MHD runs using
+  `MetriplecticMHDPotential`, `MetriplecticMHDAugmentedClebsch`, and
+  `MetriplecticStrangSplitting` (`single_blob_ideal`, `single_blob_jorek_vs_toroidal`,
+  `single_blob_newtonian_onsager`, `single_blob_mdb`, `single_blob_augmented_clebsch`,
+  `multi_blob_metriplectic`).
 - `scripts/run_all_examples.jl`: master runner across `reduced_mhd`, `ideal_mhd`,
-  `inertial_mhd`, and `toroidal_mhd` (accepting `--models all|<comma-list>`, `--runs-dir`,
-  `--results-dir`, `--animate`/`--no-animate`, `--high-resolution`, `--fps`, and `--nt`).
+  `inertial_mhd`, `toroidal_mhd`, and `metriplectic_mhd` (accepting
+  `--models all|<comma-list>`, `--runs-dir`, `--results-dir`, `--animate`/`--no-animate`,
+  `--high-resolution`, `--fps`, and `--nt`).
 
 Each script accepts `--runs-dir` and `--results-dir` (either `--flag value` or `--flag=value`)
 so numerical data goes under `--runs-dir` and rendered figures, animations, and markdown

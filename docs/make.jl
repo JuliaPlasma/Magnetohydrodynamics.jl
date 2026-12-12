@@ -24,6 +24,7 @@ makedocs(;
             "Reduced MHD" => "theory/reduced_mhd.md",
             "Ideal & Inertial MHD" => "theory/incompressible_mhd.md",
             "Toroidal MHD" => "theory/toroidal_mhd.md",
+            "Metriplectic Reduced MHD" => "theory/metriplectic_mhd.md",
             "Integrators & Solvers" => "theory/integrators_and_solvers.md"
         ],
         "Manual" => [
@@ -31,6 +32,7 @@ makedocs(;
             "Reduced MHD" => "manual/rmhd.md",
             "Ideal & Inertial MHD" => "manual/incompressible_mhd.md",
             "Toroidal MHD" => "manual/toroidal_mhd.md",
+            "Metriplectic Reduced MHD" => "manual/metriplectic_mhd.md",
             "Benchmarks, I/O & Plotting" => "manual/benchmarks_io_plotting.md"
         ],
         "Library" => [
