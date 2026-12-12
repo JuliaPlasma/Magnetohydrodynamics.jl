@@ -58,7 +58,7 @@ vectors from ``(\phi, \psi)`` callables (computing ``\omega = -\Delta\phi``,
 | Constructor | Target Model | Canonical Domain | Description |
 |:--|:--|:--|:--|
 | [`blob_metriplectic_mhd`](@ref) | [`MetriplecticMHDVelocity`](@ref), [`MetriplecticMHDPotential`](@ref), [`MetriplecticMHDClebsch`](@ref), [`MetriplecticMHDAugmentedClebsch`](@ref) | ``[9.5, 10.5] \times [-0.5, 0.5]`` | Single or custom Gaussian density/temperature blob(s) in metriplectic entropy variables across Formulations I–III |
-| [`multi_blob_metriplectic_mhd`](@ref) | [`MetriplecticMHDPotential`](@ref), [`MetriplecticMHDVelocity`](@ref) | ``[9.5, 10.5] \times [-0.5, 0.5]`` | Deterministic multi-blob metriplectic interchange benchmark with positivity-preserving lumped-mass excess projection |
+| [`multi_blob_metriplectic_mhd`](@ref) | [`MetriplecticMHDPotential`](@ref), [`MetriplecticMHDVelocity`](@ref) | ``[9.5, 10.5] \times [-0.5, 0.5]`` | Deterministic multi-blob metriplectic interchange benchmark (consistent ``L^2`` projection of the total density and entropy, with a positivity-preserving lumped-mass fallback for both) |
 
 ## HDF5 Checkpoint and Restart I/O
 
