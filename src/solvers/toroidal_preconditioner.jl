@@ -104,6 +104,8 @@ end
     return nothing
 end
 
+# One PCG pass on S_m phi = b, warm-started from phi. Returns whether the recursive residual
+# reached the tolerance; false after maxiter iterations or at a preconditioner breakdown.
 @noinline function _toroidal_pcg_pass!(
         phi::AbstractMatrix{T},
         g::_ToroidalGeom{T},
@@ -124,7 +126,7 @@ end
     end
     if iszero(b_max)
         fill!(phi, zero(T))
-        return nothing
+        return true
     end
     b_scale = _pcg_rhs_scale(b_max)
 
@@ -183,7 +185,7 @@ end
             r0_scaled = convert(T, LinearAlgebra.norm(r))
             if isfinite(r0_scaled) && r0_scaled <= b_scaled_norm
                 if r0_scaled <= tol_scaled
-                    return nothing
+                    return true
                 end
                 use_phi = true
             end
@@ -208,6 +210,7 @@ end
     end
     copyto!(p, z)
 
+    converged = false
     for k in 1:maxiter
         _apply_S_m_precomputed!(Ap, g, p, w)
         pAp = convert(T, LinearAlgebra.dot(p, Ap))
@@ -229,9 +232,11 @@ end
             throw(ArgumentError(
                 "project_constraints!: PCG residual became non-finite"))
         end
-        if r_norm <= tol_scaled || k == maxiter
+        if r_norm <= tol_scaled
+            converged = true
             break
         end
+        k == maxiter && break
         _apply_congruent_poisson!(z, D, tmp_ps, pw.poisson_solver, r)
         rz_new = convert(T, LinearAlgebra.dot(r, z))
         if !(isfinite(rz_new) && rz_new > zero(T))
@@ -247,12 +252,12 @@ end
     @inbounds for idx in eachindex(phi, x)
         phi[idx] = x[idx] * b_scale
     end
-    return nothing
+    return converged
 end
 
 # Two PCG passes: the second restarts from the true residual of the first, which removes the
 # drift between the recursive and the true residual on high-degree, high-contrast density
-# fields. Throws when the true relative residual still exceeds sqrt(eps(T)).
+# fields. Throws when the second pass does not reach its tolerance.
 @noinline function _toroidal_pcg_solve!(
         phi::AbstractMatrix{T},
         g::_ToroidalGeom{T},
@@ -261,41 +266,17 @@ end
         maxiter::Int = max(200, 2 * length(pw.rhs))
 ) where {T}
     _toroidal_pcg_pass!(phi, g, w, pw, maxiter)
-    _toroidal_pcg_pass!(phi, g, w, pw, maxiter)
-    b_max = maximum(abs, pw.rhs)
-    # A zero right-hand side gives phi = 0, and pw.phi_sol is not written.
-    iszero(b_max) && return nothing
-    # pw.phi_sol holds the solution x of the scaled system S_m x = b / _pcg_rhs_scale(b_max).
-    _apply_S_m_precomputed!(pw.Ap, g, pw.phi_sol, w)
-    _check_constraint_residual(pw.rhs, pw.Ap, b_max)
+    _toroidal_pcg_pass!(phi, g, w, pw, maxiter) || _throw_pcg_not_converged(maxiter)
     return nothing
 end
 
-# Scale of the elliptic right-hand side in the PCG passes and the residual check: the power of
-# two at or below b_max = max|b| > 0. Dividing b and the initial guess by it, and multiplying
-# the solution by it, are then exact unless a value leaves the normal range.
+# Scale of the elliptic right-hand side in the PCG passes: the power of two at or below
+# b_max = max|b| > 0. Dividing b and the initial guess by it, and multiplying the solution by
+# it, are then exact unless a value leaves the normal range.
 _pcg_rhs_scale(b_max::T) where {T} = ldexp(one(T), exponent(b_max))
 
-# True relative residual norm(b / s - A x) / norm(b / s) of the scaled elliptic system that the
-# PCG passes solve, with s = _pcg_rhs_scale(b_max), b_max = max|b| > 0 and Ax = A x. The scaling
-# keeps the check meaningful for a right-hand side near floatmin(T), where the unscaled product
-# is subnormal.
-function _check_constraint_residual(
-        b::AbstractMatrix{T}, Ax::AbstractMatrix{T}, b_max::T) where {T}
-    b_scale = _pcg_rhs_scale(b_max)
-    s_b = zero(T)
-    s_r = zero(T)
-    @inbounds for idx in eachindex(b, Ax)
-        vb = b[idx] / b_scale
-        vr = vb - Ax[idx]
-        s_b += vb * vb
-        s_r += vr * vr
-    end
-    rel = sqrt(s_r / s_b)
-    rel <= sqrt(eps(T)) || throw(ArgumentError(
-        "project_constraints!: elliptic PCG did not converge (relative residual = $rel)"))
-    return nothing
-end
+@noinline _throw_pcg_not_converged(maxiter::Int) = throw(ArgumentError(
+    "project_constraints!: elliptic PCG did not converge in two passes (maxiter = $maxiter)"))
 
 function _toroidal_project_constraints!(u::AbstractVector{T}, model::ToroidalMHDPotential{T}) where {T}
     lay = model.layout

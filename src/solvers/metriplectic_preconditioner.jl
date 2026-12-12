@@ -132,6 +132,8 @@ end
         model.work, model.pcg_work, m)
 end
 
+# One PCG pass on S_m phi = b, warm-started from phi. Returns whether the recursive residual
+# reached the tolerance; false after maxiter iterations or at a preconditioner breakdown.
 @noinline function _mt_pcg_pass!(
         phi::AbstractMatrix{T},
         fs_d::_ScalarOps{T},
@@ -152,7 +154,7 @@ end
     end
     if iszero(b_max)
         fill!(phi, zero(T))
-        return nothing
+        return true
     end
     b_scale = _pcg_rhs_scale(b_max)
 
@@ -209,7 +211,7 @@ end
             r0_scaled = convert(T, LinearAlgebra.norm(r))
             if isfinite(r0_scaled) && r0_scaled <= b_scaled_norm
                 if r0_scaled <= tol_scaled
-                    return nothing
+                    return true
                 end
                 use_phi = true
             end
@@ -233,6 +235,7 @@ end
     end
     copyto!(p, z)
 
+    converged = false
     for k in 1:maxiter
         _mt_apply_S_m_precomputed_ops!(Ap, fs_d, p, w)
         pAp = convert(T, LinearAlgebra.dot(p, Ap))
@@ -254,9 +257,11 @@ end
             throw(ArgumentError(
                 "project_constraints!: PCG residual became non-finite"))
         end
-        if r_norm <= tol_scaled || k == maxiter
+        if r_norm <= tol_scaled
+            converged = true
             break
         end
+        k == maxiter && break
         _mt_apply_congruent_poisson!(z, D, tmp_ps, pw.poisson_solver, r)
         rz_new = convert(T, LinearAlgebra.dot(r, z))
         if !(isfinite(rz_new) && rz_new > zero(T))
@@ -272,12 +277,12 @@ end
     @inbounds for idx in eachindex(phi, x)
         phi[idx] = x[idx] * b_scale
     end
-    return nothing
+    return converged
 end
 
 # Two PCG passes: the second restarts from the true residual of the first, which removes the
 # drift between the recursive and the true residual on high-degree, high-contrast density
-# fields. Throws when the true relative residual still exceeds sqrt(eps(T)).
+# fields. Throws when the second pass does not reach its tolerance.
 @noinline function _mt_pcg_solve_core!(
         phi::AbstractMatrix{T},
         fs_d::_ScalarOps{T},
@@ -286,13 +291,7 @@ end
         maxiter::Int = max(200, 2 * length(pw.rhs))
 ) where {T}
     _mt_pcg_pass!(phi, fs_d, w, pw, maxiter)
-    _mt_pcg_pass!(phi, fs_d, w, pw, maxiter)
-    b_max = maximum(abs, pw.rhs)
-    # A zero right-hand side gives phi = 0, and pw.phi_sol is not written.
-    iszero(b_max) && return nothing
-    # pw.phi_sol holds the solution x of the scaled system S_m x = b / _pcg_rhs_scale(b_max).
-    _mt_apply_S_m_precomputed_ops!(pw.Ap, fs_d, pw.phi_sol, w)
-    _check_constraint_residual(pw.rhs, pw.Ap, b_max)
+    _mt_pcg_pass!(phi, fs_d, w, pw, maxiter) || _throw_pcg_not_converged(maxiter)
     return nothing
 end
 

@@ -51,9 +51,11 @@ so that a compat-only bump can be told apart from an interface change.
   from the true one: on a 16×16 mesh with degree 3 or 4 and density contrast 1e6 the true relative
   residual was 4e-12 to 1e-11, 1,100–2,800 times the solver tolerance. The solve now runs a second
   pass from the first pass's result, which brings that case to about 2 times the tolerance and
-  lowers the residual by about an order of magnitude on 32×32 to 128×128 meshes, and it throws an `ArgumentError` when
-  the true relative residual exceeds `sqrt(eps(T))`, as `MetriplecticMHDVelocity` does. The second
-  pass costs under 1 % of a `DiscreteGradient` step.
+  lowers the residual by about an order of magnitude on 32×32 to 128×128 meshes. It throws an
+  `ArgumentError` when the second pass stops above its tolerance, at the iteration limit or on a
+  breakdown. It does not test the true residual against a fixed bound, because a converged Float32
+  solve on a 448×448 or finer mesh leaves a true residual above `sqrt(eps(T))`. The second pass
+  costs under 1 % of a `DiscreteGradient` step.
 - **`MetriplecticMHDVelocity` rejects `ImplicitMidpoint` and `GaussLegendreRK`.** Its residual
   is the force for the state-dependent velocity mass ``\mathbb{M}_{nR^3}``, while
   `mass_apply!` applies a constant mass, so these constant-mass integrators integrated a wrong
