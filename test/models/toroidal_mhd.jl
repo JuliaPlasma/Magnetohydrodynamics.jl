@@ -329,7 +329,8 @@ end
 
 @testset "ToroidalMHDPotential constraint PCG reaches the true residual and reports non-convergence" begin
     # A cold solve on 16x16, p = 3 with density contrast 1e6 leaves a true residual of
-    # S_m phi = b near 1e-11 after one PCG pass; the refinement pass brings it near 34 eps.
+    # S_m phi = b near 1e-11 after one PCG pass; the refinement pass brings it to a few tens of
+    # eps.
     m = ToroidalMHDPotential(UniformMesh(16, 9.5 .. 10.5), UniformMesh(16, -0.5 .. 0.5), 3)
     u = blob_toroidal_mhd(m; blobs = ((9.85, 0.02, 0.15, 1e6, 2.0),), phi0 = 0.05)
     phi = field_view(u, layout(m), :phi)
@@ -339,6 +340,17 @@ end
     Ap = similar(pw.rhs)
     Magnetohydrodynamics._apply_S_m_precomputed!(Ap, m.geom, phi, m.work)
     @test norm(Ap .- pw.rhs) / norm(pw.rhs) <= 100 * eps(Float64)
+
+    # An exact warm start stays exact: the solve scales by a power of two, so the scaled guess
+    # carries no rounding error that S_m could amplify above the PCG tolerance.
+    m32 = ToroidalMHDPotential(
+        UniformMesh(64, 9.5f0 .. 10.5f0), UniformMesh(64, -0.5f0 .. 0.5f0), 2)
+    u32 = blob_toroidal_mhd(m32; phi0 = 0.05f0)
+    phi32 = copy(field_view(u32, layout(m32), :phi))
+    Magnetohydrodynamics._apply_S_m_precomputed!(m32.pcg_work.rhs, m32.geom, phi32, m32.work)
+    phi32_in = copy(phi32)
+    Magnetohydrodynamics._toroidal_pcg_solve!(phi32, m32.geom, m32.work, m32.pcg_work)
+    @test phi32 == phi32_in
 
     # A PCG capped at one iteration per pass cannot converge, and the solve says so.
     for T in (Float64, Float32)

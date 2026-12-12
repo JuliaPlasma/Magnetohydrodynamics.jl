@@ -126,6 +126,7 @@ end
         fill!(phi, zero(T))
         return nothing
     end
+    b_scale = _pcg_rhs_scale(b_max)
 
     # Choose initial guess: reuse phi if finite and improves residual over zero, else start at 0.
     phi_finite = true
@@ -144,10 +145,10 @@ end
     D = pw.D
     tmp_ps = pw.tmp_ps
 
-    # Overflow/underflow-safe norm of b / b_max (always in [1, sqrt(length(b))]).
+    # Overflow/underflow-safe norm of b / b_scale (always in [1, 2 * sqrt(length(b)))).
     s_sq = zero(T)
     @inbounds for idx in eachindex(b)
-        vb = b[idx] / b_max
+        vb = b[idx] / b_scale
         s_sq += vb * vb
     end
     b_scaled_norm = sqrt(s_sq)
@@ -156,10 +157,11 @@ end
     use_phi = false
     if phi_finite
         # Scale the guess before applying S_m, so the residual is formed in the scaled system
-        # also where phi and b are subnormal.
+        # also where phi and b are subnormal. The scale is a power of two, so an exact guess
+        # stays exact.
         scaled_ok = true
         @inbounds for idx in eachindex(x, phi)
-            xv = phi[idx] / b_max
+            xv = phi[idx] / b_scale
             if !isfinite(xv)
                 scaled_ok = false
                 break
@@ -169,7 +171,7 @@ end
         if scaled_ok
             _apply_S_m_precomputed!(Ap, g, x, w)
             @inbounds for idx in eachindex(r, b, Ap)
-                rv = b[idx] / b_max - Ap[idx]
+                rv = b[idx] / b_scale - Ap[idx]
                 if !isfinite(rv)
                     scaled_ok = false
                     break
@@ -190,7 +192,7 @@ end
     if !use_phi
         fill!(x, zero(T))
         @inbounds for idx in eachindex(r, b)
-            rv = b[idx] / b_max
+            rv = b[idx] / b_scale
             isfinite(rv) || throw(ArgumentError(
                 "project_constraints!: elliptic right-hand side is non-finite"))
             r[idx] = rv
@@ -243,7 +245,7 @@ end
     end
 
     @inbounds for idx in eachindex(phi, x)
-        phi[idx] = x[idx] * b_max
+        phi[idx] = x[idx] * b_scale
     end
     return nothing
 end
@@ -260,22 +262,31 @@ end
 ) where {T}
     _toroidal_pcg_pass!(phi, g, w, pw, maxiter)
     _toroidal_pcg_pass!(phi, g, w, pw, maxiter)
-    # pw.phi_sol holds the solution x of the scaled system S_m x = b / max|b|.
+    b_max = maximum(abs, pw.rhs)
+    # A zero right-hand side gives phi = 0, and pw.phi_sol is not written.
+    iszero(b_max) && return nothing
+    # pw.phi_sol holds the solution x of the scaled system S_m x = b / _pcg_rhs_scale(b_max).
     _apply_S_m_precomputed!(pw.Ap, g, pw.phi_sol, w)
-    _check_constraint_residual(pw.rhs, pw.Ap)
+    _check_constraint_residual(pw.rhs, pw.Ap, b_max)
     return nothing
 end
 
-# True relative residual norm(b / b_max - A x) / norm(b / b_max) of the scaled elliptic system
-# that the PCG passes solve, with b_max = max|b| and Ax = A x. The scaling keeps the check
-# meaningful for a right-hand side near floatmin(T), where the unscaled product is subnormal.
-function _check_constraint_residual(b::AbstractMatrix{T}, Ax::AbstractMatrix{T}) where {T}
-    b_max = maximum(abs, b)
-    iszero(b_max) && return nothing
+# Scale of the elliptic right-hand side in the PCG passes and the residual check: the power of
+# two at or below b_max = max|b| > 0. Dividing b and the initial guess by it, and multiplying
+# the solution by it, are then exact unless a value leaves the normal range.
+_pcg_rhs_scale(b_max::T) where {T} = ldexp(one(T), exponent(b_max))
+
+# True relative residual norm(b / s - A x) / norm(b / s) of the scaled elliptic system that the
+# PCG passes solve, with s = _pcg_rhs_scale(b_max), b_max = max|b| > 0 and Ax = A x. The scaling
+# keeps the check meaningful for a right-hand side near floatmin(T), where the unscaled product
+# is subnormal.
+function _check_constraint_residual(
+        b::AbstractMatrix{T}, Ax::AbstractMatrix{T}, b_max::T) where {T}
+    b_scale = _pcg_rhs_scale(b_max)
     s_b = zero(T)
     s_r = zero(T)
     @inbounds for idx in eachindex(b, Ax)
-        vb = b[idx] / b_max
+        vb = b[idx] / b_scale
         vr = vb - Ax[idx]
         s_b += vb * vb
         s_r += vr * vr

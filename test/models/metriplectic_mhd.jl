@@ -1299,7 +1299,8 @@ end
 
 @testset "MetriplecticMHDPotential constraint PCG reaches the true residual and reports non-convergence" begin
     # A cold solve on 16x16, p = 3 with density contrast 1e6 leaves a true residual of
-    # S_m phi = b near 8e-12 after one PCG pass; the refinement pass brings it near 33 eps.
+    # S_m phi = b near 8e-12 after one PCG pass; the refinement pass brings it to a few tens of
+    # eps.
     model = MetriplecticMHDPotential(
         UniformMesh(16, 9.5 .. 10.5), UniformMesh(16, -0.5 .. 0.5), 3)
     u = blob_metriplectic_mhd(model; blobs = ((9.85, 0.02, 0.15, 1e6, 2.0),), phi0 = 0.05)
@@ -1311,6 +1312,18 @@ end
     Magnetohydrodynamics._mt_apply_S_m_precomputed_ops!(
         Ap, model.geom.fs_dir, phi, model.work)
     @test norm(Ap .- pw.rhs) / norm(pw.rhs) <= 100 * eps(Float64)
+
+    # An exact warm start stays exact: the solve scales by a power of two, so the scaled guess
+    # carries no rounding error that S_m could amplify above the PCG tolerance.
+    m32 = MetriplecticMHDPotential(
+        UniformMesh(64, 9.5f0 .. 10.5f0), UniformMesh(64, -0.5f0 .. 0.5f0), 2)
+    u32 = blob_metriplectic_mhd(m32; phi0 = 0.05f0)
+    phi32 = copy(field_view(u32, layout(m32), :phi))
+    Magnetohydrodynamics._mt_apply_S_m_precomputed_ops!(
+        m32.pcg_work.rhs, m32.geom.fs_dir, phi32, m32.work)
+    phi32_in = copy(phi32)
+    Magnetohydrodynamics._mt_pcg_solve_core!(phi32, m32.geom.fs_dir, m32.work, m32.pcg_work)
+    @test phi32 == phi32_in
 
     # A PCG capped at one iteration per pass cannot converge, and the solve says so.
     for T in (Float64, Float32)
