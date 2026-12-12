@@ -57,6 +57,9 @@ so that a compat-only bump can be told apart from an interface change.
   Newton Jacobian; a multi-stage step failed with a `DimensionMismatch`. `refresh!` now throws
   an `ArgumentError` that names the supported methods (`ImplicitMidpoint`, `DiscreteGradient`,
   `GaussLegendreRK(1)`), and each docstring states the restriction.
+- **`ChaconPreconditioner` linearises a `GaussLegendreRK(1)` step at its stage.** The stage
+  ``U_1`` is the midpoint itself, so `refresh!` now freezes the fields at ``U_1``, as the
+  toroidal and metriplectic preconditioners do, instead of at ``(u_{\mathrm{prev}} + U_1)/2``.
 - **The viscous heating solve of `MetriplecticStrangSplitting` reports `LINESEARCH_FAILED`** when
   its line search fails, instead of `MAXITERS`. No test reaches this exit (`K81`).
 

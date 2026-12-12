@@ -491,7 +491,9 @@ function GeometricSolvers.refresh!(
     _arrays_alias(x, pc.work.u_mid) && _throw_pc_refresh_alias("x")
     _arrays_alias(u_prev, pc.work.u_mid) && _throw_pc_refresh_alias("u_prev")
 
-    _refresh_core!(pc, x, u_prev, c)
+    # GaussLegendreRK(1) solves for the stage U_1 = x, which is the midpoint itself.
+    u_lin = p isa _GaussRKParams{1} ? x : u_prev
+    _refresh_core!(pc, x, u_lin, c)
     return nothing
 end
 
