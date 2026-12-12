@@ -959,8 +959,11 @@ end
     IdealMHDPreconditioner(model::IdealMHD{T})
 
 Block-diagonal `KroneckerMass` and exact `PoissonSolvers.PoissonSolverSpline` pressure-Schur
-right preconditioner for the midpoint or Runge–Kutta stage DAE Jacobian pencil
-``\mathbb{M}_{\mathrm{sys}} - c\,\partial r/\partial u`` of [`IdealMHD`](@ref).
+right preconditioner for the one-stage DAE Jacobian pencil
+``\mathbb{M}_{\mathrm{sys}} - c\,\partial r/\partial u`` of [`IdealMHD`](@ref) under
+[`ImplicitMidpoint`](@ref), [`DiscreteGradient`](@ref), and [`GaussLegendreRK`](@ref)`(1)`
+(``c = \Delta t / 2``). `refresh!` throws `ArgumentError` for `GaussLegendreRK(s)` with
+``s \ge 2``.
 
 Inverts the velocity and magnetic 1-form mass blocks via `SimpleSplines.mass_solve!` on
 `M1x`, `M1y`, and inverts the exact pressure Schur complement
@@ -1048,6 +1051,7 @@ function GeometricSolvers.refresh!(
         _throw_pc_params()
     end
     p.model === pc.model || _throw_pc_model_mismatch()
+    _check_one_stage_pc("IdealMHDPreconditioner", p)
 
     dt = p.dt
     if !(dt isa Real) || dt isa Bool || !isfinite(dt) || dt <= 0

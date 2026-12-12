@@ -974,6 +974,24 @@ end
                 pc, nothing, u, r, (; model = m_per, u_prev = u, dt = bad_dt)
             )
         end
+
+        # The pencil is one-stage: one-stage methods step, GaussLegendreRK(s >= 2) is rejected
+        u_st = _random_divfree_state(m_per, rng; guide_bx = T(0.5), guide_by = T(-0.3))
+        u_st .*= T(0.5) / norm(u_st)
+        project_constraints!(u_st, m_per)
+        for method in (ImplicitMidpoint(), DiscreteGradient(), GaussLegendreRK(1))
+            c_one = init_integrator(m_per, method, u_st, T(0.01);
+                linsolve = GMRES(; flexible = true, preconditioner = IdealMHDPreconditioner(m_per)))
+            u_one = copy(u_st)
+            @test step!(u_one, c_one).code == GeometricSolvers.SUCCESS
+            @test u_one != u_st
+        end
+        for s in (2, 3)
+            c_multi = init_integrator(m_per, GaussLegendreRK(s), u_st, T(0.01);
+                linsolve = GMRES(; flexible = true, preconditioner = IdealMHDPreconditioner(m_per)))
+            @test_throws Regex("^ArgumentError: refresh!: IdealMHDPreconditioner supports ImplicitMidpoint, DiscreteGradient and GaussLegendreRK\\(1\\), got GaussLegendreRK\\($s\\)") step!(
+                copy(u_st), c_multi)
+        end
         # Cross-precision underflow/overflow after convert(T, c) and dt / 2 underflow
         @test_throws r"^ArgumentError: refresh!: dt must yield" GeometricSolvers.refresh!(
             pc, nothing, u, r, (; model = m_per, u_prev = u, dt = nextfloat(zero(T)))

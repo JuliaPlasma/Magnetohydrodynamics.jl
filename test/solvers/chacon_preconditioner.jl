@@ -228,6 +228,35 @@ end
                 @test_throws r"^ArgumentError: refresh!: p\.model does not match" GeometricSolvers.refresh!(
                     pc, nothing, u0, u0, (; model = m_other, u_prev = u0, dt = T(0.1))
                 )
+                # The pencil is one-stage: one-stage methods step, GaussLegendreRK(s >= 2) is rejected
+                f_tol = T === Float64 ? T(1e-12) : T(1e-5)
+                for method in (ImplicitMidpoint(), DiscreteGradient(), GaussLegendreRK(1))
+                    c_one = init_integrator(m, method, u0, T(0.05); f_abstol = f_tol,
+                        linsolve = GMRES(; flexible = true, preconditioner = ChaconPreconditioner(m)))
+                    u_one = copy(u0)
+                    @test step!(u_one, c_one).code == GeometricSolvers.SUCCESS
+                    @test u_one != u0
+                end
+                for s in (2, 3)
+                    c_multi = init_integrator(m, GaussLegendreRK(s), u0, T(0.05);
+                        linsolve = GMRES(; flexible = true, preconditioner = ChaconPreconditioner(m)))
+                    @test_throws Regex("^ArgumentError: refresh!: ChaconPreconditioner supports ImplicitMidpoint, DiscreteGradient and GaussLegendreRK\\(1\\), got GaussLegendreRK\\($s\\)") step!(
+                        copy(u0), c_multi)
+                end
+                # GaussLegendreRK(1) linearises at its stage x, which is the midpoint itself;
+                # ImplicitMidpoint linearises at (u_prev + x) / 2
+                u_alt = convert(T, 2) .* u0
+                v_r = convert.(T, randn(MersenneTwister(2024), n))
+                c_rk1 = init_integrator(m, GaussLegendreRK(1), u0, one(T))
+                c_im = init_integrator(m, ImplicitMidpoint(), u0, one(T))
+                z_lin = map((c_rk1.params, c_im.params,
+                    (; model = m, u_prev = u_alt, dt = one(T)))) do p_lin
+                    pc_lin = ChaconPreconditioner(m)
+                    GeometricSolvers.refresh!(pc_lin, nothing, u_alt, u_alt, p_lin)
+                    GeometricSolvers.apply_preconditioner!(similar(v_r), pc_lin, v_r)
+                end
+                @test isapprox(z_lin[1], z_lin[3]; rtol = 8 * eps(T))
+                @test !isapprox(z_lin[2], z_lin[3]; rtol = 8 * eps(T))
                 for bad_dt in (zero(T), -T(0.1), T(NaN), T(Inf), true, nextfloat(zero(T)))
                     @test_throws r"^ArgumentError: refresh!: dt" GeometricSolvers.refresh!(
                         pc, nothing, u0, u0, (; model = m, u_prev = u0, dt = bad_dt)

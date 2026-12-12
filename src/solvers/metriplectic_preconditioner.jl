@@ -637,7 +637,8 @@ end
 Coupled physics-based right preconditioner for [`MetriplecticMHDPotential`](@ref),
 [`MetriplecticMHDClebsch`](@ref), and [`MetriplecticMHDAugmentedClebsch`](@ref) under
 [`DiscreteGradient`](@ref), [`ImplicitMidpoint`](@ref), and single-stage
-[`GaussLegendreRK`](@ref)`(1)` (Jacobian scaling ``c = \Delta t / 2``).
+[`GaussLegendreRK`](@ref)`(1)` (Jacobian scaling ``c = \Delta t / 2``); `refresh!` throws
+`ArgumentError` for `GaussLegendreRK(s)` with ``s \ge 2``.
 
 Applies exact `SimpleSplines.KroneckerMass` inverses ``\mathbb{M}_{\mu,\mathrm{free}}^{-1}``
 to the `Free()` dynamical fields (or upper-triangular pinned-boundary mass+BC inverses on
@@ -813,6 +814,7 @@ end
         _throw_pc_params()
     end
     p.model === pc.model || _throw_pc_model_mismatch()
+    _check_one_stage_pc("MetriplecticMHDPreconditioner", p)
 
     dt = p.dt
     if !(dt isa Real) || dt isa Bool || !isfinite(dt) || dt <= 0

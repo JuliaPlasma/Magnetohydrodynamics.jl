@@ -42,6 +42,27 @@ so that a compat-only bump can be told apart from an interface change.
   in `test/runtests.jl` (closing `K8` and `K10`). Widened `[compat]` in `Project.toml` and
   `scripts/Project.toml` to `PoissonSolvers = "0.8, 0.9"` and `SimpleSplines = "0.4, 0.5, 0.6"`.
 
+### Fixed
+
+- **`MetriplecticMHDVelocity` rejects `ImplicitMidpoint` and `GaussLegendreRK`.** Its residual
+  is the force for the state-dependent velocity mass ``\mathbb{M}_{nR^3}``, while
+  `mass_apply!` applies a constant mass, so these constant-mass integrators integrated a wrong
+  velocity equation (one step from the default `blob_metriplectic_mhd` state changed the
+  velocity 2–6× less than a `DiscreteGradient` step on `p = 2` meshes from 4×3 to 12×12).
+  `init_integrator` now throws `ArgumentError` for both and names `DiscreteGradient()`; the
+  model's `s`-stage sparse Jacobian prototype, which only these integrators used, is removed.
+- **All five preconditioners reject `GaussLegendreRK(s)` with ``s \ge 2``.**
+  `ChaconPreconditioner`, `IdealMHDPreconditioner`, `InertialMHDPreconditioner`,
+  `ToroidalMHDPreconditioner`, and `MetriplecticMHDPreconditioner` approximate the one-stage
+  Newton Jacobian; a multi-stage step failed with a `DimensionMismatch`. `refresh!` now throws
+  an `ArgumentError` that names the supported methods (`ImplicitMidpoint`, `DiscreteGradient`,
+  `GaussLegendreRK(1)`), and each docstring states the restriction.
+- **`ChaconPreconditioner` linearises a `GaussLegendreRK(1)` step at its stage.** The stage
+  ``U_1`` is the midpoint itself, so `refresh!` now freezes the fields at ``U_1``, as the
+  toroidal and metriplectic preconditioners do, instead of at ``(u_{\mathrm{prev}} + U_1)/2``.
+- **The viscous heating solve of `MetriplecticStrangSplitting` reports `LINESEARCH_FAILED`** when
+  its line search fails, instead of `MAXITERS`. No test reaches this exit (`K81`).
+
 ### New Features
 
 - **Metriplectic reduced MHD verification suite, example benchmarks, and `Documenter` manual

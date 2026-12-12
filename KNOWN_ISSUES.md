@@ -61,15 +61,17 @@
 
 ### K6 · `ChaconPreconditioner` loses precision in periodic constant-mode `δψ` at extreme `de` and overflows `-v / c` in `:coupled` near `floatmax(T)`
 
-- **location:** `src/solvers/chacon_preconditioner.jl:198-200`
+- **location:** `src/solvers/chacon_preconditioner.jl` `@. defl = u - u_mean`
 - **evidence:** Two extreme-scale IEEE 754 precision/range limits outside physical RMHD regimes:
-  (1) Because `_solve_schur_pcg!` (`src/solvers/chacon_preconditioner.jl:252-334`) solves the
-  unsplit periodic Schur system with `_apply_stiffness_defl!` (`lines 198-200`) rather than
-  projecting out the constant mode separately, a nonzero-mean `b_ψ` at extreme electron skin
+  (1) Because `_solve_schur_pcg!` (`src/solvers/chacon_preconditioner.jl`
+  `function _solve_schur_pcg!(`) solves the unsplit periodic Schur system with
+  `_apply_stiffness_defl!` (`src/solvers/chacon_preconditioner.jl` `@. defl = u - u_mean`) rather
+  than projecting out the constant mode separately, a nonzero-mean `b_ψ` at extreme electron skin
   depth (`de = 100.0f0` in `Float32`, `de = 1.0e6` in `Float64`, 6x6 periodic `:reduced` at
   zero background, `dt = T(0.1)`) leaves a relative Jacobian residual `norm(M*z - c*J*z - v) / norm(v)`
   of `2.03e-4` (`Float32`) and `4.20e-5` (`Float64`);
-  (2) In `:coupled` `_apply_chacon!` (`lines 550-556`), rescaling algebraic RHS blocks via
+  (2) In `:coupled` `_apply_chacon!` (`src/solvers/chacon_preconditioner.jl`
+  `@. w.vphi_tilde = -v_φ / c`), rescaling algebraic RHS blocks via
   `-v / c` overflows to `±Inf`/`NaN` when `v ~ floatmax(T) / 100` and `dt = T(1e-3)` (`c = 5e-4`),
   producing non-finite `z` in both `Float64` and `Float32`.
 - **kind:** found late
@@ -101,7 +103,7 @@
 
 ### K11 · `IdealMHDPreconditioner` `apply_preconditioner!` allocates on periodic `GradedMesh` inside `SimpleSplines.mass_solve!`
 
-- **location:** `src/models/ideal_mhd.jl:1102-1103`
+- **location:** `src/models/ideal_mhd.jl` `SimpleSplines.mass_solve!(z_bx, pc.M1x_op, r_bx, w.work_v1x)`
 - **evidence:** Cold `--check-bounds=auto` runs of `apply_preconditioner!` on `GradedMesh` +
   `Periodic()` allocate `31,232`–`35,328` bytes (`Float64`) and `24,960`–`27,648` bytes
   (`Float32`) per call inside `SimpleSplines.mass_solve!` on CHOLMOD `FactorizedMass`
@@ -112,21 +114,24 @@
 
 ### K12 · `IdealMHDPreconditioner` `refresh!` admits extreme positive `c` that overflows `inv(c)` or `inv(c)^2` in `apply_preconditioner!`
 
-- **location:** `src/models/ideal_mhd.jl:1027-1071`
+- **location:** `src/models/ideal_mhd.jl` `pc::IdealMHDPreconditioner{T}, u::AbstractVector, c`
 - **evidence:** Because `refresh!(pc, u, c)` and the five-argument `refresh!` check only
   `isfinite(c_T) && c_T > zero(T)`, passing extreme values outside physical time-step regimes
   (`c = nextfloat(zero(T))`, `c = floatmin(T)`, `c = 1.0f-20` in `Float32`, or
   `c = floatmax(T)`) causes `inv(c)`, `(w.p_sol .* inv_c) .* inv_c`, or `c * r_vx` in
-  `_apply_ideal_precond!` (`src/models/ideal_mhd.jl:1081, 1107-1126`) to overflow to `±Inf`/`NaN`
-  and return non-finite entries in `z`.
+  `_apply_ideal_precond!` (`src/models/ideal_mhd.jl` `function _apply_ideal_precond!(`) to
+  overflow to `±Inf`/`NaN` and return non-finite entries in `z`.
 - **kind:** found late
 - **found:** 2026-12-04 (`IdealMHDPreconditioner` exactness and guards clause)
 
 ### K13 · `IdealMHD` precision guards accept `Int64` vectors on `Float32` models, silently rounding large integers
 
-- **location:** `src/models/ideal_mhd.jl:307, 321, 625, 685`
-- **evidence:** `_check_ideal_unary` (`line 307`), `_check_ideal_jvp` (`line 321`), and
-  `_check_precision_input` (`lines 625, 685`) test `promote_type(T, eltype(u))`, which evaluates
+- **location:** `src/models/ideal_mhd.jl` `R = promote_type(T, eltype(u))`
+- **evidence:** `_check_ideal_unary` (`src/models/ideal_mhd.jl` `R = promote_type(T, eltype(u))`),
+  `_check_ideal_jvp` (`src/models/ideal_mhd.jl` `R = promote_type(T, eltype(u), eltype(v))`), and
+  `_check_precision_input` (`src/models/ideal_mhd.jl`
+  `_check_precision_input("reconstruct_potential", "u", u, T)`,
+  `_check_precision_input("invariants", "u", u, T)`) test `promote_type(T, eltype(u))`, which evaluates
   to `Float32` for `(Float32, Int64)`. Passing an `Int64` vector to `Float32` `IdealMHD`
   methods therefore succeeds without throwing and silently rounds integers beyond `2^24`.
 - **kind:** found late
@@ -134,7 +139,9 @@
 
 ### K14 · `IdealMHD` benchmark initial conditions exceed unscaled `div_v_norm` and `div_b_norm` bounds on very large domains
 
-- **location:** `src/models/ideal_mhd.jl:1268-1451`
+- **location:** `src/models/ideal_mhd.jl` `function alfven_wave_ideal_mhd(`,
+  `function orszag_tang_ideal_mhd(`, `function loop_advection_ideal_mhd(`,
+  `function current_sheet_ideal_mhd(`
 - **evidence:** On domains far larger than the canonical benchmark domains (such as `[0, 10000]^2`
   in `Float32`), `‖G'‖ * ‖M1‖` scales with domain area `L^2`, so weak divergence residuals
   (`div_v_norm = 6.1e-4`, `div_b_norm = 1.1e-3`) exceed the unscaled bound `64 * eps(T) * norm(V)`
@@ -145,7 +152,8 @@
 
 ### K15 · `IdealMHD` stores cold-path operator fields abstractly, so `IdealMHDPreconditioner(model)` is not `@inferred`
 
-- **location:** `src/models/ideal_mhd.jl:138-139, 166-168, 172, 994-1013`
+- **location:** `src/models/ideal_mhd.jl` `struct IdealMHD{T}`,
+  `function IdealMHDPreconditioner(`
 - **evidence:** `IdealMHD{T}` types `complex::DeRhamComplex{T}`, `space::MultiFieldSpace{T}`,
   `M1x_op`/`M1y_op`/`M2_op::KroneckerMass{T, 2}`, and `poisson_solver::PoissonSolverSpline{T, 2}`
   without their inner type parameters so `IdealMHD{T}` stays single-parameter and avoids
@@ -159,7 +167,7 @@
 
 ### K17 · `_verify_elliptic` pressure-gauge scale floor fails `verify_structure` on pure-pressure or extreme `P0 / ‖V, B‖` states
 
-- **location:** `src/models/ideal_mhd.jl:785-791`
+- **location:** `src/models/ideal_mhd.jl` `p_scale = max(convert(T, LinearAlgebra.norm(p)), one(T))`
 - **evidence:** `_verify_elliptic` floors `norm(p)` by `one(T)` assuming unit-scale velocity and
   magnetic fields on normalized `û`. On out-of-domain states where `V = B = 0` and `P0 = 0.1`
   (`alfven_wave_ideal_mhd(m; B0 = 0, amplitude = 0, P0 = 0.1)`), `u` consists only of
@@ -172,22 +180,25 @@
 
 ### K18 · `InertialMHDPreconditioner` `refresh!` admits extreme positive `c` that overflows `inv(c)` or `inv(c)^2` in `apply_preconditioner!`
 
-- **location:** `src/models/inertial_mhd.jl:1272-1316`
+- **location:** `src/models/inertial_mhd.jl` `pc::InertialMHDPreconditioner{T}, u::AbstractVector, c`
 - **evidence:** Because `refresh!(pc, u, c)` and the five-argument `refresh!` check only
   `isfinite(c_T) && c_T > zero(T)`, passing extreme values outside physical time-step regimes
   (`c = nextfloat(zero(T))`, `c = floatmin(T)`, or `c = floatmax(T)`) or right-hand sides near
   `floatmax(T) / 2` causes `inv(c)`, `(w.p_sol .* inv_c) .* inv_c`, or `c * r_vx` in
-  `_apply_inertial_precond!` (`src/models/inertial_mhd.jl:1326, 1355-1395`) to overflow to
-  `±Inf`/`NaN` and return non-finite entries in `z`.
+  `_apply_inertial_precond!` (`src/models/inertial_mhd.jl` `function _apply_inertial_precond!(`)
+  to overflow to `±Inf`/`NaN` and return non-finite entries in `z`.
 - **kind:** found late
 - **found:** 2026-12-05 (`InertialMHDPreconditioner` exactness and guards clause)
 
 ### K19 · `InertialMHD` precision guards accept `Int64` vectors on `Float32` models, silently rounding large integers
 
-- **location:** `src/models/inertial_mhd.jl:389-390, 403-404, 793, 855`
-- **evidence:** `_check_inertial_unary` (`lines 389-390`), `_check_inertial_jvp`
-  (`lines 403-404`), and `_check_precision_input` (`lines 793, 855`) test
-  `promote_type(T, eltype(u))`, which evaluates to `Float32` for `(Float32, Int64)`. Passing
+- **location:** `src/models/inertial_mhd.jl` `R = promote_type(T, eltype(u))`
+- **evidence:** `_check_inertial_unary` (`src/models/inertial_mhd.jl`
+  `R = promote_type(T, eltype(u))`), `_check_inertial_jvp` (`src/models/inertial_mhd.jl`
+  `R = promote_type(T, eltype(u), eltype(v))`), and `_check_precision_input`
+  (`src/models/inertial_mhd.jl` `_check_precision_input("reconstruct_potential", "u", u, T)`,
+  `_check_precision_input("invariants", "u", u, T)`) test `promote_type(T, eltype(u))`, which
+  evaluates to `Float32` for `(Float32, Int64)`. Passing
   `fill(Int64(10^9), n)` to `Float32` `InertialMHD` `residual!` therefore succeeds without
   throwing (`norm(r) = 4.0453345e10`) and silently rounds integers beyond `2^24`.
 - **kind:** found late
@@ -195,7 +206,7 @@
 
 ### K20 · `_verify_elliptic` pressure-gauge scale floor fails `verify_structure` on pure-pressure zero-flow `InertialMHD` states
 
-- **location:** `src/models/inertial_mhd.jl:1019-1025`
+- **location:** `src/models/inertial_mhd.jl` `p_scale = max(convert(T, LinearAlgebra.norm(p)), one(T))`
 - **evidence:** `_verify_elliptic` floors `norm(p)` by `one(T)` assuming unit-scale velocity and
   magnetic fields on normalized `û`. On out-of-domain pure-pressure states with `V = B = B_bar = 0`
   and `P0 = 1` projected via `project_constraints!`, `u` holds only `O(eps(T))` constant-projection
@@ -205,7 +216,8 @@
 
 ### K21 · `InertialMHD` stores cold-path operator fields abstractly and parameterizes `S_B_chol`, so cold constructors are not `@inferred`
 
-- **location:** `src/models/inertial_mhd.jl:181-227, 373, 1240-1267`
+- **location:** `src/models/inertial_mhd.jl` `struct InertialMHD{T, SB`,
+  `field_space(model::InertialMHD) = model.space`, `function InertialMHDPreconditioner(`
 - **evidence:** `InertialMHD{T, SB}` types `complex::DeRhamComplex{T}`, `space::MultiFieldSpace{T}`,
   `M1x_op`/`M1y_op`/`M2_op::KroneckerMass{T, 2}`, and `poisson_solver::PoissonSolverSpline{T, 2}`
   without their inner type parameters and branches `SB` between `Nothing` (`de == 0`) and
@@ -219,7 +231,7 @@
 
 ### K22 · `reconnection_inertial_mhd` accepts homogeneous `Dirichlet()` `InertialMHD` models without throwing
 
-- **location:** `src/models/inertial_mhd.jl:1489`
+- **location:** `src/models/inertial_mhd.jl` `function reconnection_inertial_mhd(`
 - **evidence:** Matching the four `IdealMHD` benchmark constructors, `reconnection_inertial_mhd`
   does not reject `Dirichlet()` `InertialMHD` models even though the benchmark formulas are defined
   for periodic domains (`reconnection_inertial_mhd(m_dir)` returns a `verify_structure`-passing
@@ -229,12 +241,14 @@
 
 ### K24 · `reconnection_inertial_mhd` unequal-aspect test checks only `B`, leaving `sy` scaling unguarded against `sy = two_pi / (xmax - xmin)`
 
-- **location:** `test/models/inertial_mhd.jl:1509-1554`, `src/models/inertial_mhd.jl:1507`
+- **location:** `test/models/inertial_mhd.jl` `# Unequal-aspect periodic domain [0, 4] x [-1, 5]`,
+  `src/models/inertial_mhd.jl` `sy = two_pi / (ymax - ymin)`
 - **evidence:** In `test/models/inertial_mhd.jl`, the shifted periodic domain `[0, 4] × [-1, 3]`
   has equal axis lengths `xmax - xmin == ymax - ymin == 4`, and the unequal-aspect periodic domain
   `[0, 4] × [-1, 5]` evaluates only `:bx` and `:by` (which depend on `sx` alone). Replacing
   `sy = two_pi / (ymax - ymin)` with `sy = two_pi / (xmax - xmin)` at
-  `src/models/inertial_mhd.jl:1507` therefore passes `test/models/inertial_mhd.jl` (`164/164` in
+  `src/models/inertial_mhd.jl` `sy = two_pi / (ymax - ymin)` therefore passes
+  `test/models/inertial_mhd.jl` (`164/164` in
   the reconnection testset), even though on `[0, 4] × [-1, 5]` the wrong `sy` shifts the projected
   velocity `V` by relative L2 error `1.278` in `vx` and `0.652` in `vy` in both `Float64` and
   `Float32`. Comparing projected `V` on `[0, 4] × [-1, 5]` against its exact Helmholtz projection
@@ -294,7 +308,10 @@
 
 ### K30 · Three extreme-parameter `ToroidalMHDPotential` and `ToroidalMHDPreconditioner` edge probes were not run in final review
 
-- **location:** `src/solvers/toroidal_preconditioner.jl:548-552, 612-629`, `src/models/toroidal_mhd.jl:2047-2516`
+- **location:** `src/solvers/toroidal_preconditioner.jl`
+  `inv_sqrt_nR3 = _inv_sqrt_nR3(model.n_bg, model.R0)`,
+  `pc::ToroidalMHDPreconditioner{T}, prob, x::AbstractVector, Fx, p`, `src/models/toroidal_mhd.jl`
+  `# verify_structure hooks for ToroidalMHDPotential and ToroidalMHDClebsch`
 - **evidence:** Five-argument `refresh!` at `dt = floatmin(T) / 2`, `ToroidalMHDPreconditioner`
   on a tiny-`n_bg` model near `inv_sqrt_nR3` overflow/underflow, and `verify_structure` at
   `gamma = 1 + 1e-12` could not be executed in the second review pass after its REPL session
@@ -305,7 +322,7 @@
 
 ### K31 · `Int32` widening test for `residual!` on `Float32` `ToroidalMHDPotential` uses a `Float32`-exact input
 
-- **location:** `test/models/toroidal_mhd.jl:280-287`
+- **location:** `test/models/toroidal_mhd.jl` `u_i32 = fill(Int32(10^9), n)`
 - **evidence:** `u_i32 = fill(Int32(10^9), n)` is exactly representable in `Float32`
   (`10^9 = 5^9 * 2^9`, 21 mantissa bits), whereas `v_i32 = Int32[Int32(10^8 + i) for i in 1:n]`
   requires more than 24 bits. The `residual!` assertion therefore checks `Float64` versus
@@ -329,7 +346,8 @@
 
 ### K33 · `_eval_congruent_scaling!` overflows `inv(n_bg)` in `Float32` for subnormal `n_bg`
 
-- **location:** `src/solvers/toroidal_preconditioner.jl:46, 57`
+- **location:** `src/solvers/toroidal_preconditioner.jl` `inv_nbg = inv(n_bg)`,
+  `d_val = ((nv * inv_nbg)^neg_exp) * inv_sqrt_nR3`
 - **evidence:** `_eval_congruent_scaling!` computes `inv_nbg = inv(n_bg)` and
   `((nv * inv_nbg)^neg_exp) * inv_sqrt_nR3`, overflowing `Float32` to `Inf32` for subnormal
   `n_bg < 1 / floatmax(Float32) ≈ 2.94f-39` even when `nv / n_bg` is `O(1)`. With
@@ -366,9 +384,12 @@
 
 ### K36 · `ToroidalMHDClebsch` `ForwardDiff` JVP tests check `<= 16 * eps(T)` instead of `8 * eps(T)`
 
-- **location:** `test/models/toroidal_mhd.jl:1347, 1353-1354`
+- **location:** `test/models/toroidal_mhd.jl`
+  `@testset "ToroidalMHDClebsch analytic jvp! and dg_jvp! vs ForwardDiff"`
 - **evidence:** Matching the `ToroidalMHDClebsch` Scenario 1 clause bound,
-  `test/models/toroidal_mhd.jl:1347, 1353-1354` asserts `norm(Jv .- Jv_ad) <= 16 * eps(T) * max(norm(Jv_ad), one(T))`
+  `test/models/toroidal_mhd.jl`
+  `@testset "ToroidalMHDClebsch analytic jvp! and dg_jvp! vs ForwardDiff"` asserts
+  `norm(Jv .- Jv_ad) <= 16 * eps(T) * max(norm(Jv_ad), one(T))`
   and the same for `dg_jvp!` rather than `8 * eps(real(T))`. Independent `ForwardDiff` probes
   across `Float64` and `Float32` on uniform and graded meshes measure relative errors between
   `0.833 * eps(T)` and `1.494 * eps(T)` (`<= 8 * eps(T)`).
@@ -377,7 +398,8 @@
 
 ### K37 · `Float32` `16x16` `ToroidalMHDPreconditioner(::ToroidalMHDClebsch)` FGMRES test compares only against downcast `Float64` `UMFPACKFactorization`
 
-- **location:** `test/models/toroidal_mhd.jl:2148`
+- **location:** `test/models/toroidal_mhd.jl`
+  `# 16x16 blob_toroidal_mhd(model_clebsch) step: FGMRES strictly reduces total GMRES iterations`
 - **evidence:** Matching the Scenario 3 `UMFPACKFactorization` clause, the `Float32` `16x16`
   FGMRES accuracy test checks `u_pc32` against downcast `Float32.(u_umf)` (`<= 1.0f-4`) without
   also comparing against native `Float32` `LUFactorization()`. An independent native `Float32`
@@ -387,7 +409,9 @@
 
 ### K38 · Dissipative `ToroidalMHDPotential` and `ToroidalMHDPreconditioner` cold constructors return a small `Union` under `@inferred`
 
-- **location:** `src/models/toroidal_mhd.jl:517-536`, `src/solvers/toroidal_preconditioner.jl:557-571`
+- **location:** `src/models/toroidal_mhd.jl` `diss_work = _has_active_dissipation(diss) ?`,
+  `src/solvers/toroidal_preconditioner.jl`
+  `visc_data = if model isa ToroidalMHDPotential && model.diss_work !== nothing &&`
 - **evidence:** Because `ToroidalMHDDissipation(0, 0, 0)` and active `ToroidalMHDDissipation(D, eta, chi)` share
   the concrete type `ToroidalMHDDissipation{T}` while zero dissipation allocates no dissipation workspace
   or viscous Schur data to reduce bit-for-bit to ideal `ToroidalMHDPotential` and
@@ -601,7 +625,7 @@
 
 ### K56 · Consistent `L^2_V` projection `T_hat` can undershoot negative on coarse `4×3` `p = 2` grids with sharp default `blob_metriplectic_mhd`
 
-- **location:** `src/models/metriplectic_velocity_mhd.jl:1300`
+- **location:** `src/models/metriplectic_velocity_mhd.jl` `@noinline function _vel_compute_functional_derivs!(`
 - **evidence:** On a coarse `4×3` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`),
   `blob_metriplectic_mhd(m; phi0 = 0.02)` (default sharp width `w = 0.08`, `A_T = 20`) has
   strictly positive pointwise density and temperature (`min_density = 0.10002`,
@@ -613,7 +637,8 @@
 
 ### K57 · `OnsagerDiffusion` entropy production rate scales quartically (`~ w^4`), overflowing `Float64` (`w >= 1e100`) and `Float32` (`w >= 1e15`)
 
-- **location:** `src/models/metriplectic_velocity_mhd.jl:1925-1943`
+- **location:** `src/models/metriplectic_velocity_mhd.jl`
+  `qs_0[i, j] = wV * (XmR * JmR + XmZ * JmZ + XqR_s * JqR_s + XqZ_s * JqZ_s)`
 - **evidence:** Because `Hn ~ |w|^2`, `Xm ~ |w|^2`, and `Jm ~ |w|^2`, the Onsager entropy
   production density `XmR * JmR + XmZ * JmZ` scales as `|w|^4`. On a `4×3` `p = 2` mesh with
   `OnsagerDiffusion(0.02, 0.01; coupling = :type_a)`, `residual!` remains finite up to
@@ -625,9 +650,12 @@
 
 ### K58 · `leray_project!` loses precision or PCG convergence under extreme `Float64` density contrasts (`C >= 1.3e156`) on random inputs or interior DOFs
 
-- **location:** `src/models/metriplectic_velocity_mhd.jl:825-1147`
+- **location:** `src/models/metriplectic_velocity_mhd.jl` `function _vel_eval_congruent_scaling!(`
+  through `@noinline function _leray_project_matrices!(`
 - **evidence:** Outside the deterministic extreme-contrast unit tests
-  (`test/models/metriplectic_velocity_mhd.jl:445-463`), `leray_project!` at single-DOF contrast
+  (`test/models/metriplectic_velocity_mhd.jl`
+  `# Extreme single-DOF density contrast exercises symmetric power-of-2`), `leray_project!` at
+  single-DOF contrast
   `C = 1.3e156` in `Float64` reaches relative `L^2_n` idempotency error `47.1 * eps(Float64)` on
   `6/100` random velocity draws with `n[1, 1] = 1.3e156` (`Float32` at `C = 1.3f20` passes
   `100/100` with max `4.88 * eps(Float32)`). Placing `1.3e156` on an interior DOF
@@ -962,3 +990,16 @@
   iterations (`residual_norm = 3.82134f-8`, `T_next = Float32[3.85591f9, 3.87768f9, 6.13241f9, 6.134f9]`).
 - **kind:** found late
 - **found:** 2026-12-11 (`dual_mass_heat_step!` extreme weak-cut `D = 0` clause)
+
+### K81 · No test reaches the `LINESEARCH_FAILED` exit of the viscous heating solve
+
+- **location:** `src/integrators/metriplectic_splitting.jl` `return GeometricSolvers.LINESEARCH_FAILED, it`
+- **evidence:** `_viscous_solve_heating!` is internal, and its one caller
+  (`src/integrators/metriplectic_splitting.jl` `function _viscous_substep_core!(`) builds its
+  heating load from the state, so no test sets the inputs of the solve directly.
+  `grep -rn "LINESEARCH_FAILED" test` finds two hits, both on `dual_mass_heat_step!` results, and
+  the three `heat_iterations` hits in `test/integrators/metriplectic_splitting.jl` read steps
+  that return `SUCCESS` or `NONFINITE`. No assertion reads the status of this exit, so a revert
+  of it to `MAXITERS` fails no test.
+- **kind:** missing test
+- **found:** 2026-12-12
