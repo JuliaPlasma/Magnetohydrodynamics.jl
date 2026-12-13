@@ -135,9 +135,9 @@ end
     integrate!(c_g1, 12)
     @test norm(c_mp.u .- c_g1.u) <= 1e-12
 
-    # Float32 temporal convergence (order 2s for ImplicitMidpoint and GaussLegendreRK(1:3)).
+    # Float32 temporal convergence (order 2s for ImplicitMidpoint and GaussLegendreRK(1:2)).
     # Compute the reference in Float64 on the identical Float32-widened domain so Float32
-    # reference roundoff (~1e-6) does not contaminate the 6th-order GLRK(3) error norm.
+    # reference roundoff (~1e-6) does not contaminate the error norms.
     B32 = BSplineBasis(UniformMesh(6, 0.0f0 .. Float32(2π)), 2, Periodic()) ⊗
           BSplineBasis(UniformMesh(6, 0.0f0 .. Float32(2π)), 2, Periodic())
     fs32 = FieldSpace(B32)
@@ -157,8 +157,7 @@ end
     for (method, expected_order, step_counts) in (
         (ImplicitMidpoint(), 2.0, (8, 16, 32)),
         (GaussLegendreRK(1), 2.0, (8, 16, 32)),
-        (GaussLegendreRK(2), 4.0, (6, 8, 10)),
-        (GaussLegendreRK(3), 6.0, (5, 6, 7))
+        (GaussLegendreRK(2), 4.0, (6, 8, 10))
     )
         dts32 = [Tf32 / ns for ns in step_counts]
         errs32 = Float64[]
@@ -173,6 +172,23 @@ end
         end
         slope32 = _slope(dts32, errs32)
         @test abs(slope32 - expected_order) <= 0.15
+    end
+
+    # GaussLegendreRK(3) reaches the Float32 error floor, about 1e-6 from the rounding of its
+    # residual, before its 6th order shows in a slope: at 5, 6 and 7 steps the floor moves the
+    # slope by up to 0.1. In Float32 it reproduces the Float64 run of the same steps to within
+    # that floor instead; its order is tested in Float64 above.
+    for ns in (5, 6, 7)
+        c32 = init_integrator(
+            m32, GaussLegendreRK(3), u0_32, Tf32 / ns;
+            f_abstol = 1.0f-6, predictor = HermiteExtrapolation())
+        @test integrate!(c32, ns).converged === true
+        @test eltype(c32.u) === Float32
+        c64 = init_integrator(
+            m_ref32, GaussLegendreRK(3), Float64.(u0_32), Float64(Tf32) / ns;
+            f_abstol = 1e-14, predictor = HermiteExtrapolation())
+        @test integrate!(c64, ns).converged === true
+        @test norm(Float64.(c32.u) .- c64.u) / norm(u_ref32) <= 10 * 1e-6
     end
 end
 
