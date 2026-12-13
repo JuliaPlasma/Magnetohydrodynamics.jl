@@ -474,8 +474,8 @@ Run pre-flight structural verification checks on `model` at `state`:
 3. analytic [`jvp!`](@ref) accuracy against exact polynomial central differences (one-step
    central differences for quadratic residuals, two-step Richardson extrapolation for cubic
    residuals);
-4. semi-discrete conservation (and energy dissipation law when dissipation is active) of all
-   model invariants at `state`.
+4. semi-discrete conservation of the model invariants at `state`; with active dissipation a
+   model may skip these checks or replace them with a dissipation law of its own.
 
 Each check passes when `abs_err <= max(atol, rtol * scale)` (equivalently `abs_err <= atol`
 or `rel_err <= rtol`). When both `atol` and `rtol` are `nothing`, `atol = zero(T)` and

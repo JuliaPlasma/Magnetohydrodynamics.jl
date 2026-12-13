@@ -51,6 +51,16 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Fixed
 
+- **An active `AbstractMetriplecticDissipation` subtype that lacks one of the four tendency
+  hooks of `MetriplecticMHDPotential` throws an `ArgumentError` that names the hook.** The
+  residual, JVP, discrete-gradient residual and discrete-gradient JVP hooks fell back to adding
+  nothing. A subtype that forgot the discrete-gradient residual therefore ran the ideal
+  dynamics: `verify_structure` passed, every `DiscreteGradient` step reported `SUCCESS`, and the
+  entropy did not change. Every built-in operator defines all four hooks, so no built-in model
+  changes; the optional hooks (wall pins, adaptation, workspace) keep their defaults. The
+  `verify_structure` docstring no longer claims that every model checks a dissipation law, and
+  the heading of the manual's dissipation table counts its seven operators.
+
 - **A sparse Jacobian with `UMFPACKFactorization()` no longer drops entries silently.** Its
   pattern holds the entries that are nonzero at fixed probe states, and the Jacobian fills of
   `ImplicitMidpoint`, `GaussLegendreRK`, `DiscreteGradient` and the dissipative substep of
