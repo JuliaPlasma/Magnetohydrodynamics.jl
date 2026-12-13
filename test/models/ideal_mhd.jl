@@ -750,7 +750,7 @@ end
                 @test isapprox(inv_u.kinetic_energy, ke_ref; rtol = T(32) * eps(T))
                 @test isapprox(inv_u.magnetic_energy, me_ref; rtol = T(32) * eps(T))
                 @test isapprox(inv_u.energy, ke_ref + me_ref; rtol = T(32) * eps(T))
-                # Cross helicity has no sign and cancels: its rounding scales with the
+                # Cross helicity has no fixed sign and cancels: its rounding scales with the
                 # Cauchy–Schwarz magnitude of the two dot products, not with its value
                 ch_cs = norm(vec(vx)) * norm(M1x * vec(bx)) +
                         norm(vec(vy)) * norm(M1y * vec(by))

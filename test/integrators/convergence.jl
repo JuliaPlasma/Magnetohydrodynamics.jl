@@ -188,9 +188,7 @@ end
             m_ref32, GaussLegendreRK(3), Float64.(u0_32), Float64(Tf32) / ns;
             f_abstol = 1e-14, predictor = HermiteExtrapolation())
         @test integrate!(c64, ns).converged === true
-        err32 = norm(Float64.(c32.u) .- u_ref32) / norm(u_ref32)
-        err64 = norm(c64.u .- u_ref32) / norm(u_ref32)
-        @test abs(err32 - err64) <= 10 * 1e-6
+        @test norm(Float64.(c32.u) .- c64.u) / norm(u_ref32) <= 10 * 1e-6
     end
 end
 

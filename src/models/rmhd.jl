@@ -1377,7 +1377,8 @@ function _rmhd_verify_fields(
             φ, ψ_osc, j, rhs, tmp, model, model.helmholtz_solver, ω, ψ̄, false)
         if model.periodic
             # The solve leaves a rounding residue in the mean; remove it as
-            # _eval_rmhd_invariants does, so the operator energies below evaluate the same field.
+            # _eval_rmhd_invariants does, so that _rmhd_verify_invariants evaluates its
+            # operator energies on the same field.
             ψ_osc .-= convert(T, LinearAlgebra.dot(model.iota, ψ_osc)) / model.area
         end
         ψ_used = if model.periodic
