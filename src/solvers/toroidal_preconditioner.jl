@@ -104,11 +104,14 @@ end
     return nothing
 end
 
-@noinline function _toroidal_pcg_solve!(
+# One PCG pass on S_m phi = b, warm-started from phi. Returns whether the recursive residual
+# reached the tolerance; false after maxiter iterations or at a preconditioner breakdown.
+@noinline function _toroidal_pcg_pass!(
         phi::AbstractMatrix{T},
         g::_ToroidalGeom{T},
         w::_ToroidalMHDWorkspace{T},
-        pw::_ToroidalPCGWorkspace{T}
+        pw::_ToroidalPCGWorkspace{T},
+        maxiter::Int
 ) where {T}
     b = pw.rhs
 
@@ -123,8 +126,9 @@ end
     end
     if iszero(b_max)
         fill!(phi, zero(T))
-        return nothing
+        return true
     end
+    b_scale = _pcg_rhs_scale(b_max)
 
     # Choose initial guess: reuse phi if finite and improves residual over zero, else start at 0.
     phi_finite = true
@@ -143,10 +147,10 @@ end
     D = pw.D
     tmp_ps = pw.tmp_ps
 
-    # Overflow/underflow-safe norm of b / b_max (always in [1, sqrt(length(b))]).
+    # Overflow/underflow-safe norm of b / b_scale (always in [1, 2 * sqrt(length(b)))).
     s_sq = zero(T)
     @inbounds for idx in eachindex(b)
-        vb = b[idx] / b_max
+        vb = b[idx] / b_scale
         s_sq += vb * vb
     end
     b_scaled_norm = sqrt(s_sq)
@@ -154,24 +158,34 @@ end
 
     use_phi = false
     if phi_finite
-        copyto!(x, phi)
-        _apply_S_m_precomputed!(Ap, g, x, w)
+        # Scale the guess before applying S_m, so the residual is formed in the scaled system
+        # also where phi and b are subnormal. The scale is a power of two, so an exact guess
+        # stays exact.
         scaled_ok = true
-        @inbounds for idx in eachindex(r, b, Ap, x)
-            rv = (b[idx] - Ap[idx]) / b_max
-            xv = x[idx] / b_max
-            if !(isfinite(rv) && isfinite(xv))
+        @inbounds for idx in eachindex(x, phi)
+            xv = phi[idx] / b_scale
+            if !isfinite(xv)
                 scaled_ok = false
                 break
             end
-            r[idx] = rv
             x[idx] = xv
+        end
+        if scaled_ok
+            _apply_S_m_precomputed!(Ap, g, x, w)
+            @inbounds for idx in eachindex(r, b, Ap)
+                rv = b[idx] / b_scale - Ap[idx]
+                if !isfinite(rv)
+                    scaled_ok = false
+                    break
+                end
+                r[idx] = rv
+            end
         end
         if scaled_ok
             r0_scaled = convert(T, LinearAlgebra.norm(r))
             if isfinite(r0_scaled) && r0_scaled <= b_scaled_norm
                 if r0_scaled <= tol_scaled
-                    return nothing
+                    return true
                 end
                 use_phi = true
             end
@@ -180,7 +194,7 @@ end
     if !use_phi
         fill!(x, zero(T))
         @inbounds for idx in eachindex(r, b)
-            rv = b[idx] / b_max
+            rv = b[idx] / b_scale
             isfinite(rv) || throw(ArgumentError(
                 "project_constraints!: elliptic right-hand side is non-finite"))
             r[idx] = rv
@@ -196,7 +210,7 @@ end
     end
     copyto!(p, z)
 
-    maxiter = max(200, 2 * length(b))
+    converged = false
     for k in 1:maxiter
         _apply_S_m_precomputed!(Ap, g, p, w)
         pAp = convert(T, LinearAlgebra.dot(p, Ap))
@@ -218,9 +232,11 @@ end
             throw(ArgumentError(
                 "project_constraints!: PCG residual became non-finite"))
         end
-        if r_norm <= tol_scaled || k == maxiter
+        if r_norm <= tol_scaled
+            converged = true
             break
         end
+        k == maxiter && break
         _apply_congruent_poisson!(z, D, tmp_ps, pw.poisson_solver, r)
         rz_new = convert(T, LinearAlgebra.dot(r, z))
         if !(isfinite(rz_new) && rz_new > zero(T))
@@ -234,10 +250,34 @@ end
     end
 
     @inbounds for idx in eachindex(phi, x)
-        phi[idx] = x[idx] * b_max
+        phi[idx] = x[idx] * b_scale
     end
+    return converged
+end
+
+# Two PCG passes: the second restarts from the true residual of the first. It continues a first
+# pass that stopped at maxiter or at a breakdown, and it removes the drift between the recursive
+# and the true residual of a first pass that converged. Throws when the second pass does not
+# reach its tolerance.
+@noinline function _toroidal_pcg_solve!(
+        phi::AbstractMatrix{T},
+        g::_ToroidalGeom{T},
+        w::_ToroidalMHDWorkspace{T},
+        pw::_ToroidalPCGWorkspace{T};
+        maxiter::Int = max(200, 2 * length(pw.rhs))
+) where {T}
+    _toroidal_pcg_pass!(phi, g, w, pw, maxiter)
+    _toroidal_pcg_pass!(phi, g, w, pw, maxiter) || _throw_pcg_not_converged(maxiter)
     return nothing
 end
+
+# Scale of the elliptic right-hand side in the PCG passes: the power of two at or below
+# b_max = max|b| > 0. Dividing b and the initial guess by it, and multiplying the solution by
+# it, are then exact unless a value leaves the normal range.
+_pcg_rhs_scale(b_max::T) where {T} = ldexp(one(T), exponent(b_max))
+
+@noinline _throw_pcg_not_converged(maxiter::Int) = throw(ArgumentError(
+    "project_constraints!: elliptic PCG did not converge in two passes (maxiter = $maxiter)"))
 
 function _toroidal_project_constraints!(u::AbstractVector{T}, model::ToroidalMHDPotential{T}) where {T}
     lay = model.layout

@@ -132,11 +132,14 @@ end
         model.work, model.pcg_work, m)
 end
 
-@noinline function _mt_pcg_solve_core!(
+# One PCG pass on S_m phi = b, warm-started from phi. Returns whether the recursive residual
+# reached the tolerance; false after maxiter iterations or at a preconditioner breakdown.
+@noinline function _mt_pcg_pass!(
         phi::AbstractMatrix{T},
         fs_d::_ScalarOps{T},
         w::_MetriplecticMHDWorkspace{T},
-        pw::_MetriplecticPCGWorkspace{T}
+        pw::_MetriplecticPCGWorkspace{T},
+        maxiter::Int
 ) where {T}
     b = pw.rhs
 
@@ -151,8 +154,9 @@ end
     end
     if iszero(b_max)
         fill!(phi, zero(T))
-        return nothing
+        return true
     end
+    b_scale = _pcg_rhs_scale(b_max)
 
     phi_finite = true
     @inbounds for idx in eachindex(phi)
@@ -172,7 +176,7 @@ end
 
     s_sq = zero(T)
     @inbounds for idx in eachindex(b)
-        vb = b[idx] / b_max
+        vb = b[idx] / b_scale
         s_sq += vb * vb
     end
     b_scaled_norm = sqrt(s_sq)
@@ -180,24 +184,34 @@ end
 
     use_phi = false
     if phi_finite
-        copyto!(x, phi)
-        _mt_apply_S_m_precomputed_ops!(Ap, fs_d, x, w)
+        # Scale the guess before applying S_m, so the residual is formed in the scaled system
+        # also where phi and b are subnormal. The scale is a power of two, so an exact guess
+        # stays exact.
         scaled_ok = true
-        @inbounds for idx in eachindex(r, b, Ap, x)
-            rv = (b[idx] - Ap[idx]) / b_max
-            xv = x[idx] / b_max
-            if !(isfinite(rv) && isfinite(xv))
+        @inbounds for idx in eachindex(x, phi)
+            xv = phi[idx] / b_scale
+            if !isfinite(xv)
                 scaled_ok = false
                 break
             end
-            r[idx] = rv
             x[idx] = xv
+        end
+        if scaled_ok
+            _mt_apply_S_m_precomputed_ops!(Ap, fs_d, x, w)
+            @inbounds for idx in eachindex(r, b, Ap)
+                rv = b[idx] / b_scale - Ap[idx]
+                if !isfinite(rv)
+                    scaled_ok = false
+                    break
+                end
+                r[idx] = rv
+            end
         end
         if scaled_ok
             r0_scaled = convert(T, LinearAlgebra.norm(r))
             if isfinite(r0_scaled) && r0_scaled <= b_scaled_norm
                 if r0_scaled <= tol_scaled
-                    return nothing
+                    return true
                 end
                 use_phi = true
             end
@@ -206,7 +220,7 @@ end
     if !use_phi
         fill!(x, zero(T))
         @inbounds for idx in eachindex(r, b)
-            rv = b[idx] / b_max
+            rv = b[idx] / b_scale
             isfinite(rv) || throw(ArgumentError(
                 "project_constraints!: elliptic right-hand side is non-finite"))
             r[idx] = rv
@@ -221,7 +235,7 @@ end
     end
     copyto!(p, z)
 
-    maxiter = max(200, 2 * length(b))
+    converged = false
     for k in 1:maxiter
         _mt_apply_S_m_precomputed_ops!(Ap, fs_d, p, w)
         pAp = convert(T, LinearAlgebra.dot(p, Ap))
@@ -243,9 +257,11 @@ end
             throw(ArgumentError(
                 "project_constraints!: PCG residual became non-finite"))
         end
-        if r_norm <= tol_scaled || k == maxiter
+        if r_norm <= tol_scaled
+            converged = true
             break
         end
+        k == maxiter && break
         _mt_apply_congruent_poisson!(z, D, tmp_ps, pw.poisson_solver, r)
         rz_new = convert(T, LinearAlgebra.dot(r, z))
         if !(isfinite(rz_new) && rz_new > zero(T))
@@ -259,8 +275,24 @@ end
     end
 
     @inbounds for idx in eachindex(phi, x)
-        phi[idx] = x[idx] * b_max
+        phi[idx] = x[idx] * b_scale
     end
+    return converged
+end
+
+# Two PCG passes: the second restarts from the true residual of the first. It continues a first
+# pass that stopped at maxiter or at a breakdown, and it removes the drift between the recursive
+# and the true residual of a first pass that converged. Throws when the second pass does not
+# reach its tolerance.
+@noinline function _mt_pcg_solve_core!(
+        phi::AbstractMatrix{T},
+        fs_d::_ScalarOps{T},
+        w::_MetriplecticMHDWorkspace{T},
+        pw::_MetriplecticPCGWorkspace{T};
+        maxiter::Int = max(200, 2 * length(pw.rhs))
+) where {T}
+    _mt_pcg_pass!(phi, fs_d, w, pw, maxiter)
+    _mt_pcg_pass!(phi, fs_d, w, pw, maxiter) || _throw_pcg_not_converged(maxiter)
     return nothing
 end
 
