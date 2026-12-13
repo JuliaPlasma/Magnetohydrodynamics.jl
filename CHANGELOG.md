@@ -55,9 +55,9 @@ so that a compat-only bump can be told apart from an interface change.
   iterate's density.** Both substep residuals apply ``S_m`` at the new density ``m_x``, as the
   `DiscreteGradient` residual does, but the preconditioner evaluated its density scaling at the
   midpoint ``(m_{\mathrm{prev}} + m_x)/2``, the `ImplicitMidpoint` point. The two scalings
-  differed by 0.5–2 % after one step from a blob with flow; the number of Krylov iterations did
-  not change measurably (within ±8 % over three steps on 8×8 and 16×16 meshes, in both
-  directions), and the converged states agree to the Newton tolerance.
+  differed by 0.5–2 % after one step from a blob with flow; the number of Jacobian–vector
+  products did not change measurably (within ±8 % over three steps on 8×8 and 16×16 meshes, in
+  both directions), and the converged states agree to the Newton tolerance.
 
 - **`project_constraints!` of `MetriplecticMHDPotential`, `MetriplecticMHDClebsch`,
   `MetriplecticMHDAugmentedClebsch`, `ToroidalMHDPotential` and `ToroidalMHDClebsch` refines its

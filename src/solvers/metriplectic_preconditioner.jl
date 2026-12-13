@@ -668,8 +668,9 @@ end
 
 Coupled physics-based right preconditioner for [`MetriplecticMHDPotential`](@ref),
 [`MetriplecticMHDClebsch`](@ref), and [`MetriplecticMHDAugmentedClebsch`](@ref) under
-[`DiscreteGradient`](@ref), [`ImplicitMidpoint`](@ref), and single-stage
-[`GaussLegendreRK`](@ref)`(1)` (Jacobian scaling ``c = \Delta t / 2``); `refresh!` throws
+[`DiscreteGradient`](@ref), [`ImplicitMidpoint`](@ref), single-stage
+[`GaussLegendreRK`](@ref)`(1)` and both substeps of [`MetriplecticStrangSplitting`](@ref)
+(Jacobian scaling ``c = \Delta t / 2`` of the step or substep being solved); `refresh!` throws
 `ArgumentError` for `GaussLegendreRK(s)` with ``s \ge 2``. The five-argument `refresh!`
 evaluates the density scaling ``D`` at the iterate ``x`` for [`DiscreteGradient`](@ref),
 `GaussLegendreRK(1)` and both substeps of [`MetriplecticStrangSplitting`](@ref), and at the
