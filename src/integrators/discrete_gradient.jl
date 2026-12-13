@@ -128,9 +128,11 @@ function _dg_sparse_jac!(
         @inbounds e_k[k] = one(T)
         _dg_step_jvp!(col_buf, x, e_k, p)
         @inbounds e_k[k] = zero(T)
-        @inbounds for idx in colptr[k]:(colptr[k + 1] - 1)
+        range = colptr[k]:(colptr[k + 1] - 1)
+        @inbounds for idx in range
             nzval[idx] = col_buf[rowval[idx]]
         end
+        _check_sparse_column(col_buf, nzval, range, k)
     end
     return J
 end
