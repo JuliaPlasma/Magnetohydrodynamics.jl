@@ -166,6 +166,50 @@ end
 # Model-agnostic sparse Jacobian pattern probe (UMFPACKFactorization path)
 # ---------------------------------------------------------------------------
 
+# The probe patterns keep the entries that are nonzero at fixed probe states, and the sparse
+# Jacobian fills write only those entries. A state can make an entry nonzero that is zero at every
+# probe, for example a coefficient that vanishes below a threshold, and the pattern then drops it.
+# Each fill computes whole Jacobian columns, so it counts the entries of a column on and off the
+# pattern and throws when they differ: GeometricSolvers fixes the pattern of an UMFPACK factor
+# when the integrator is initialised. An entry counts above n eps times the largest entry of its
+# column, the rounding bound of a sum of n terms, so the rounding residue of a structurally zero
+# entry does not count.
+@inline _sparse_miss_tol(n::Int, cmax::T) where {T} = n * eps(T) * cmax
+
+@inline function _count_above(col::AbstractVector, tol)
+    nz = 0
+    @inbounds for v in col
+        nz += abs(v) > tol
+    end
+    return nz
+end
+
+@inline function _count_above(nzval::AbstractVector, range::UnitRange{Int}, tol)
+    nz = 0
+    @inbounds for idx in range
+        nz += abs(nzval[idx]) > tol
+    end
+    return nz
+end
+
+# Throws when the full column `col` of column k has an entry above the tolerance outside the
+# pattern entries `nzval[range]`, which hold the values of `col` at the pattern rows.
+@inline function _check_sparse_column(
+        col::AbstractVector, nzval::AbstractVector, range::UnitRange{Int}, k::Int)
+    tol = _sparse_miss_tol(length(col), maximum(abs, col))
+    _count_above(nzval, range, tol) == _count_above(col, tol) ||
+        _throw_sparse_pattern_miss(k)
+    return nothing
+end
+
+@noinline function _throw_sparse_pattern_miss(k::Int)
+    throw(ArgumentError(
+        "sparse Jacobian: column $k has a nonzero entry outside jacobian_prototype. The " *
+        "pattern holds the entries that are nonzero at fixed probe states, and this state makes " *
+        "an entry nonzero that is zero at every probe (for example a coefficient that vanishes " *
+        "below a threshold). Use LUFactorization() or the default matrix-free GMRES."))
+end
+
 function _build_sparse_jacobian_prototype(model::AbstractFieldModel, s::Int)
     T = eltype(model)
     n = state_length(model)
@@ -291,10 +335,14 @@ function _midpoint_sparse_jac!(
         mass_apply!(col_buf, p.model, e_k)
         jvp!(res_buf, p.model, u_mid, e_k)
         @inbounds e_k[k] = zero(T)
-        @inbounds for idx in colptr[k]:(colptr[k + 1] - 1)
-            r = rowval[idx]
-            nzval[idx] = col_buf[r] - c * res_buf[r]
+        @inbounds for i in eachindex(col_buf, res_buf)
+            col_buf[i] -= c * res_buf[i]
         end
+        range = colptr[k]:(colptr[k + 1] - 1)
+        @inbounds for idx in range
+            nzval[idx] = col_buf[rowval[idx]]
+        end
+        _check_sparse_column(col_buf, nzval, range, k)
     end
     return J
 end

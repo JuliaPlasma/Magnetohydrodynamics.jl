@@ -124,11 +124,19 @@ end
     return nothing
 end
 
+# The four tendency hooks below have no default for an active operator: an operator that
+# lacks one of them for this model and workspace throws, rather than adding nothing.
+@noinline function _throw_missing_metriplectic_hook(hook::Symbol, diss)
+    throw(ArgumentError(
+        "MetriplecticMHDPotential: the active dissipation $(typeof(diss)) defines no method " *
+        "of $hook for this model and workspace"))
+end
+
 @inline function _add_metriplectic_residual!(
-        r_m, r_stilde, r_varpi, model, ::AbstractMetriplecticDissipation, diss_work,
+        r_m, r_stilde, r_varpi, model, diss::AbstractMetriplecticDissipation, diss_work,
         m, stilde, varpi, phi, H_m_hat, T_hat, w, ::Type{R}
 ) where {R}
-    return nothing
+    return _throw_missing_metriplectic_hook(:_add_metriplectic_residual!, diss)
 end
 
 @inline function _apply_composite_residual!(
@@ -168,11 +176,11 @@ end
 end
 
 @inline function _add_metriplectic_jvp!(
-        Jv_m, Jv_stilde, Jv_varpi, model, ::AbstractMetriplecticDissipation, diss_work,
+        Jv_m, Jv_stilde, Jv_varpi, model, diss::AbstractMetriplecticDissipation, diss_work,
         m, stilde, varpi, phi, H_m_hat, T_hat,
         dm, dstilde, dvarpi, dphi, dH_m_hat, dT_hat, w, ::Type{R}
 ) where {R}
-    return nothing
+    return _throw_missing_metriplectic_hook(:_add_metriplectic_jvp!, diss)
 end
 
 @inline function _apply_composite_jvp!(
@@ -218,11 +226,11 @@ end
 end
 
 @inline function _add_metriplectic_dg_residual!(
-        F_m, F_stilde, F_varpi, model, ::AbstractMetriplecticDissipation, diss_work,
+        F_m, F_stilde, F_varpi, model, diss::AbstractMetriplecticDissipation, diss_work,
         m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
         phi_mid_pad, H_m_bar_hat, T_bar_hat, dt_R, w, ::Type{R}
 ) where {R}
-    return nothing
+    return _throw_missing_metriplectic_hook(:_add_metriplectic_dg_residual!, diss)
 end
 
 @inline function _apply_composite_dg_residual!(
@@ -269,12 +277,12 @@ end
 end
 
 @inline function _add_metriplectic_dg_jvp!(
-        Jv_m, Jv_stilde, Jv_varpi, model, ::AbstractMetriplecticDissipation, diss_work,
+        Jv_m, Jv_stilde, Jv_varpi, model, diss::AbstractMetriplecticDissipation, diss_work,
         m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
         phi_mid_pad, H_m_bar_hat, T_bar_hat,
         dm, dstilde, dvarpi, dphi, dH_m_bar_hat, dT_bar_hat, dt_R, w, ::Type{R}
 ) where {R}
-    return nothing
+    return _throw_missing_metriplectic_hook(:_add_metriplectic_dg_jvp!, diss)
 end
 
 @inline function _apply_composite_dg_jvp!(

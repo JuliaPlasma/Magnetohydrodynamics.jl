@@ -1170,6 +1170,11 @@ function _test_cdp_validation(::Type{T}) where {T <: AbstractFloat}
     sol_pos = ConvexDissipationPotential(convert(T, 0.02), convert(T, 0.5))
     @_check eltype(sol_kw) === T && eltype(sol_pos) === T
     @_check sol_kw == sol_pos && hash(sol_kw) == hash(sol_pos)
+    # The type parameters are the potential's and the gradient's types, not the precision, so
+    # no ConvexDissipationPotential{T}(kappa, alpha_fs) form exists.
+    _check_throws(
+        r"^MethodError: no method matching \(?(Magnetohydrodynamics\.)?ConvexDissipationPotential\{",
+        () -> ConvexDissipationPotential{T}(convert(T, 0.02), convert(T, 0.5)))
 
     re_k = r"^ArgumentError: ConvexDissipationPotential: kappa must be"
     _check_throws(re_k, () -> ConvexDissipationPotential(-convert(T, 0.01), convert(T, 0.5)))

@@ -88,6 +88,36 @@ struct _WallPinningMetriplecticDiss <: AbstractMetriplecticDissipation
 end
 Magnetohydrodynamics._pins_wall_m(d::_WallPinningMetriplecticDiss) = d.pin_m
 Magnetohydrodynamics._pins_wall_stilde(d::_WallPinningMetriplecticDiss) = d.pin_stilde
+# The stub only pins walls; it states that it adds no tendency, since an active operator
+# without these four hooks throws.
+function Magnetohydrodynamics._add_metriplectic_residual!(
+        r_m, r_stilde, r_varpi, model, ::_WallPinningMetriplecticDiss, diss_work,
+        m, stilde, varpi, phi, H_m_hat, T_hat, w, ::Type{R}
+) where {R}
+    return nothing
+end
+function Magnetohydrodynamics._add_metriplectic_jvp!(
+        Jv_m, Jv_stilde, Jv_varpi, model, ::_WallPinningMetriplecticDiss, diss_work,
+        m, stilde, varpi, phi, H_m_hat, T_hat,
+        dm, dstilde, dvarpi, dphi, dH_m_hat, dT_hat, w, ::Type{R}
+) where {R}
+    return nothing
+end
+function Magnetohydrodynamics._add_metriplectic_dg_residual!(
+        F_m, F_stilde, F_varpi, model, ::_WallPinningMetriplecticDiss, diss_work,
+        m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
+        phi_mid_pad, H_m_bar_hat, T_bar_hat, dt_R, w, ::Type{R}
+) where {R}
+    return nothing
+end
+function Magnetohydrodynamics._add_metriplectic_dg_jvp!(
+        Jv_m, Jv_stilde, Jv_varpi, model, ::_WallPinningMetriplecticDiss, diss_work,
+        m_prev, st_prev, vp_prev, p_prev, m_next, st_next, vp_next, p_next,
+        phi_mid_pad, H_m_bar_hat, T_bar_hat,
+        dm, dstilde, dvarpi, dphi, dH_m_bar_hat, dT_bar_hat, dt_R, w, ::Type{R}
+) where {R}
+    return nothing
+end
 
 struct _WrongDiss <: AbstractDissipation end
 
@@ -928,6 +958,34 @@ end
             # Empty CompositeDissipation attaches cleanly
             mod_c = MetriplecticMHDPotential(mR, mZ, 2; dissipation = c_empty)
             @test mod_c.dissipation === nothing
+
+            # An active operator without the tendency hooks throws at each entry point, alone and
+            # inside a CompositeDissipation, instead of running the ideal dynamics
+            for diss_nohook in (d1, CompositeDissipation(d1))
+                mod_nh = MetriplecticMHDPotential(mR, mZ, 2; dissipation = diss_nohook)
+                @test mod_nh.dissipation !== nothing
+                u_nh = blob_metriplectic_mhd(mod_nh; phi0 = convert(T, 0.02))
+                u_nh2 = u_nh .* convert(T, 1.001)
+                v_nh = fill(convert(T, 0.25), state_length(mod_nh))
+                out_nh = similar(u_nh)
+                dt_nh = convert(T, 1e-3)
+                # The type prints with the test module's prefix
+                nohook(h) = Regex(
+                    "^ArgumentError: MetriplecticMHDPotential: the active dissipation " *
+                    "(?:\\S+\\.)?_DummyMetriplecticDiss defines no method of $h for this model " *
+                    "and workspace")
+                @test_throws nohook("_add_metriplectic_residual!") residual!(
+                    out_nh, mod_nh, u_nh)
+                @test_throws nohook("_add_metriplectic_jvp!") jvp!(out_nh, mod_nh, u_nh, v_nh)
+                @test_throws nohook("_add_metriplectic_dg_residual!") Magnetohydrodynamics.dg_residual!(
+                    out_nh, mod_nh, u_nh, u_nh2, dt_nh)
+                @test_throws nohook("_add_metriplectic_dg_jvp!") Magnetohydrodynamics.dg_jvp!(
+                    out_nh, mod_nh, u_nh, u_nh2, v_nh, dt_nh)
+                c_nh = init_integrator(mod_nh, DiscreteGradient(), copy(u_nh), dt_nh)
+                @test_throws nohook("_add_metriplectic_dg_residual!") step!(copy(u_nh), c_nh)
+                @test_throws nohook("_add_metriplectic_residual!") verify_structure(
+                    mod_nh, u_nh)
+            end
 
             # Active CompositeDissipation forwards workspace and all four tendency/JVP hooks
             ev1 = Symbol[]

@@ -990,3 +990,21 @@
   of it to `MAXITERS` fails no test.
 - **kind:** missing test
 - **found:** 2026-12-12
+
+### K82 · A `Float32` `DiscreteGradient` step of `MetriplecticMHDAugmentedClebsch` does not resolve its entropy production or its energy conservation
+
+- **location:** `test/models/metriplectic_clebsch_mhd.jl`
+  `# Physical JorekViscosity(0.01; order = 2) DiscreteGradient with LUFactorization`
+- **evidence:** On the 3×3 mesh, `p = 2`, `JorekViscosity(0.01; order = 2)`, gentle blob,
+  `dt = 1e-4`, `LUFactorization` (the setup of that test), the finite-difference Jacobian of the
+  model's `dg_residual!` at the Float64 solution has a condition number of
+  `2.5e13` (`2.1e10` row-scaled), with near-null directions in `pi_a` and `pi_b` that couple into
+  `stilde`. Float64 gives `dS = 2.668e-3` and `dE/E = 1.2e-9`, with a spread of `3e-15` in `dS`
+  over 52 starts perturbed by 4 `eps`. In Float32 the Newton residual reaches its rounding floor
+  after 2 iterations (`5.5e-4`, against `2.0e-2` at the rounded Float64 solution), yet the state
+  differs from the Float64 step by 1.7 % of the step, almost all in `pi_a` and `pi_b`. Over the
+  52 perturbed starts the Float32 `dS` lies in `[-7.6e-4, 3.3e-3]` and `dE/E` reaches `1.1e-3`; a
+  tighter `f_abstol` with `f_reltol = 0` ends in `MAXITERS`. The mass stays within `2e-7`. A
+  remedy is a scaling or a reduction of the near-null `pi` directions before the linear solve.
+- **kind:** defect
+- **found:** 2026-12-13

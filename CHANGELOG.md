@@ -11,6 +11,13 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **`ConvexDissipationPotential{T}(kappa, alpha_fs)` is removed.** The type parameters of
+  `ConvexDissipationPotential` are the types of the potential and its gradient, not a precision, so
+  the object that `ConvexDissipationPotential{Float64}(kappa, alpha_fs)` returned was not an
+  instance of `ConvexDissipationPotential{Float64}`. Use `ConvexDissipationPotential(kappa,
+  alpha_fs)` or the keyword form: the precision follows the arguments, and a model converts the
+  coefficients to its own element type. `eltype` still gives the precision of the SOL limiter.
+
 - **Model compile-time optimisation and CI group split.** Factored mesh- and dissipation-independent
   hot-path operators (`_ScalarOps`, `_BracketOps`, `_DirichletPoisson2D`, and per-model geometry
   bundles) out of `ReducedMHD`, `ToroidalMHDPotential`, `ToroidalMHDClebsch`,
@@ -57,6 +64,34 @@ so that a compat-only bump can be told apart from an interface change.
   breakdown. It does not test the true residual against a fixed bound, because a converged Float32
   solve on a 448×448 or finer mesh leaves a true residual above `sqrt(eps(T))`. The second pass
   costs under 1 % of a `DiscreteGradient` step.
+
+- **An active `AbstractMetriplecticDissipation` subtype that lacks one of the four tendency
+  hooks of `MetriplecticMHDPotential` throws an `ArgumentError` that names the hook.** The
+  residual, JVP, discrete-gradient residual and discrete-gradient JVP hooks fell back to adding
+  nothing. A subtype that forgot the discrete-gradient residual therefore ran the ideal
+  dynamics: `verify_structure` passed, every `DiscreteGradient` step reported `SUCCESS`, and the
+  entropy did not change. Every built-in operator defines all four hooks, so no built-in model
+  changes; the optional hooks (wall pins, adaptation, workspace) keep their defaults. The
+  `verify_structure` docstring no longer claims that every model checks a dissipation law, and
+  the heading of the manual's dissipation table counts its seven operators.
+
+- **A sparse Jacobian with `UMFPACKFactorization()` no longer drops entries silently.** Its
+  pattern holds the entries that are nonzero at fixed probe states, and the Jacobian fills of
+  `ImplicitMidpoint`, `GaussLegendreRK`, `DiscreteGradient` and the dissipative substep of
+  `MetriplecticStrangSplitting` wrote only those entries. A state could make an entry nonzero that
+  is zero at every probe: with `StateDependentClosure(alpha = z -> c * max(0, z.T - 0.5))` on
+  `MetriplecticMHDPotential`, the probes' temperature (below 0.11) removes every dissipative entry
+  of the `stilde` rows. Newton then converged with several times the iterations of
+  `LUFactorization()`, or stopped `NONFINITE` where `LUFactorization()` succeeded. Each fill now
+  compares the entries of every Jacobian column on and off the pattern, and throws an
+  `ArgumentError` that names the column when an entry outside it exceeds `n·eps` times the largest
+  entry of the column, the rounding bound of a sum of `n` terms. The rounding residue that some
+  states leave in a structurally zero entry stays below that bound (at most 0.05 `eps` relative,
+  measured on the 16×16 configurations of the test suite); the threshold closure above leaves
+  entries of at least `8e7 eps` relative already at `c = 1e-10`. The pattern of an
+  UMFPACK factor is fixed when the integrator is initialised, so such a step needs
+  `LUFactorization()` or the default `GMRES`. The check does not change the fill time measurably
+  (10×10 and 16×16, `p = 2`).
 
 - **`verify_structure` on a periodic `ReducedMHD` with `formulation = :reduced` and `de > 0`
   evaluates the energy consistency check on the field that `invariants` evaluates.** The
