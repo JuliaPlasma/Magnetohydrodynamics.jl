@@ -44,6 +44,16 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Fixed
 
+- **An active `AbstractMetriplecticDissipation` subtype that lacks one of the four tendency
+  hooks of `MetriplecticMHDPotential` throws an `ArgumentError` that names the hook.** The
+  residual, JVP, discrete-gradient residual and discrete-gradient JVP hooks fell back to adding
+  nothing. A subtype that forgot the discrete-gradient residual therefore ran the ideal
+  dynamics: `verify_structure` passed, every `DiscreteGradient` step reported `SUCCESS`, and the
+  entropy did not change. Every built-in operator defines all four hooks, so no built-in model
+  changes; the optional hooks (wall pins, adaptation, workspace) keep their defaults. The
+  `verify_structure` docstring no longer claims that every model checks a dissipation law, and
+  the heading of the manual's dissipation table counts its seven operators.
+
 - **The blob initial states of `MetriplecticMHDPotential`, `MetriplecticMHDClebsch` and
   `MetriplecticMHDAugmentedClebsch` keep `stilde / m` in the requested specific-entropy range
   where the lumped-mass fallback fires.** The fallback lumped `m` but kept the consistent

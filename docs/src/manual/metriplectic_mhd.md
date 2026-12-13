@@ -67,7 +67,7 @@ julia> verify_structure(pot, u_pot).passed &&
 true
 ```
 
-## Composing the Six Metriplectic Dissipation Classes
+## Composing the Seven Metriplectic Dissipation Classes
 
 All metriplectic dissipation operators subtype [`AbstractMetriplecticDissipation`](@ref) and
 compose arbitrarily via [`CompositeDissipation`](@ref):
