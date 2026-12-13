@@ -998,7 +998,7 @@
 - **evidence:** On the 3×3 mesh, `p = 2`, `JorekViscosity(0.01; order = 2)`, gentle blob,
   `dt = 1e-4`, `LUFactorization` (the setup of that test), the finite-difference Jacobian of the
   model's `dg_residual!` at the Float64 solution has a condition number of
-  `2.5e13` (`1.0e10` row-scaled), with near-null directions in `pi_a` and `pi_b` that couple into
+  `2.5e13` (`2.1e10` row-scaled), with near-null directions in `pi_a` and `pi_b` that couple into
   `stilde`. Float64 gives `dS = 2.668e-3` and `dE/E = 1.2e-9`, with a spread of `3e-15` in `dS`
   over 52 starts perturbed by 4 `eps`. In Float32 the Newton residual reaches its rounding floor
   after 2 iterations (`5.5e-4`, against `2.0e-2` at the rounded Float64 solution), yet the state
