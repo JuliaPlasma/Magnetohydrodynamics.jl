@@ -3344,7 +3344,8 @@ function ConvexDissipationPotential(kappa::Real, alpha_fs::Real)
     return _sol_dissipation_potential(T, kappa, alpha_fs)
 end
 
-# The SOL heat-flux limiter in precision T, with kappa and alpha_fs validated and converted to T.
+# A `ConvexDissipationPotential` wrapping the SOL heat-flux limiter in precision T,
+# with kappa and alpha_fs validated and converted to T.
 function _sol_dissipation_potential(::Type{T}, kappa, alpha_fs) where {T <: AbstractFloat}
     k_T = _validate_toroidal_diss_coeff("ConvexDissipationPotential", "kappa", kappa, T)
     a_T = _validate_relax_pos_real("ConvexDissipationPotential", "alpha_fs", alpha_fs, T)
