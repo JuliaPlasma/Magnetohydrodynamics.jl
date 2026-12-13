@@ -3267,7 +3267,6 @@ end
 @doc raw"""
     ConvexDissipationPotential(; kappa, alpha_fs)
     ConvexDissipationPotential(kappa::Real, alpha_fs::Real)
-    ConvexDissipationPotential{T}(kappa, alpha_fs)
     ConvexDissipationPotential(potential; gradient = nothing)
 
 Non-quadratic GENERIC dissipation potential operator ``\Xi^*(\vec{X}; z)`` for
@@ -3313,14 +3312,6 @@ mass conserved while total energy and entropy are no longer closed-system invari
 struct ConvexDissipationPotential{P, G} <: AbstractMetriplecticDissipation
     potential::P
     gradient::G
-    function ConvexDissipationPotential{T}(kappa, alpha_fs) where {T <: AbstractFloat}
-        isconcretetype(T) || throw(ArgumentError(
-            "ConvexDissipationPotential: type parameter T must be a concrete AbstractFloat type, got $T"))
-        k_T = _validate_toroidal_diss_coeff("ConvexDissipationPotential", "kappa", kappa, T)
-        a_T = _validate_relax_pos_real("ConvexDissipationPotential", "alpha_fs", alpha_fs, T)
-        lim = _SOLFluxLimiter{T}(k_T, a_T)
-        return new{_SOLFluxLimiter{T}, Nothing}(lim, nothing)
-    end
     function ConvexDissipationPotential(potential; gradient = nothing)
         if !_is_callable_nonscalar(potential)
             throw(ArgumentError(
@@ -3350,7 +3341,14 @@ function ConvexDissipationPotential(kappa::Real, alpha_fs::Real)
             "ConvexDissipationPotential: float(kappa) and float(alpha_fs) must be AbstractFloats"))
     end
     T = promote_type(typeof(k_f), typeof(a_f))
-    return ConvexDissipationPotential{T}(kappa, alpha_fs)
+    return _sol_dissipation_potential(T, kappa, alpha_fs)
+end
+
+# The SOL heat-flux limiter in precision T, with kappa and alpha_fs validated and converted to T.
+function _sol_dissipation_potential(::Type{T}, kappa, alpha_fs) where {T <: AbstractFloat}
+    k_T = _validate_toroidal_diss_coeff("ConvexDissipationPotential", "kappa", kappa, T)
+    a_T = _validate_relax_pos_real("ConvexDissipationPotential", "alpha_fs", alpha_fs, T)
+    return ConvexDissipationPotential(_SOLFluxLimiter{T}(k_T, a_T))
 end
 
 function ConvexDissipationPotential(; kappa, alpha_fs)
@@ -3383,10 +3381,7 @@ function _adapt_metriplectic_dissipation(
         d::ConvexDissipationPotential{_SOLFluxLimiter{S}, Nothing},
         ::Type{T}, pR::Int, pZ::Int
 ) where {S <: AbstractFloat, T <: AbstractFloat}
-    k_T = _validate_toroidal_diss_coeff("ConvexDissipationPotential", "kappa", d.potential.kappa, T)
-    a_T = _validate_relax_pos_real(
-        "ConvexDissipationPotential", "alpha_fs", d.potential.alpha_fs, T)
-    return ConvexDissipationPotential{T}(k_T, a_T)
+    return _sol_dissipation_potential(T, d.potential.kappa, d.potential.alpha_fs)
 end
 
 function _adapt_metriplectic_dissipation(

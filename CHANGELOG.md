@@ -11,6 +11,13 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **`ConvexDissipationPotential{T}(kappa, alpha_fs)` is removed.** The type parameters of
+  `ConvexDissipationPotential` are the types of the potential and its gradient, not a precision, so
+  the object that `ConvexDissipationPotential{Float64}(kappa, alpha_fs)` returned was not an
+  instance of `ConvexDissipationPotential{Float64}`. Use `ConvexDissipationPotential(kappa,
+  alpha_fs)` or the keyword form: the precision follows the arguments, and a model converts the
+  coefficients to its own element type. `eltype` still gives the precision of the SOL limiter.
+
 - **Model compile-time optimisation and CI group split.** Factored mesh- and dissipation-independent
   hot-path operators (`_ScalarOps`, `_BracketOps`, `_DirichletPoisson2D`, and per-model geometry
   bundles) out of `ReducedMHD`, `ToroidalMHDPotential`, `ToroidalMHDClebsch`,
