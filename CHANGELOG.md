@@ -44,6 +44,24 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Fixed
 
+- **A sparse Jacobian with `UMFPACKFactorization()` no longer drops entries silently.** Its
+  pattern holds the entries that are nonzero at fixed probe states, and the Jacobian fills of
+  `ImplicitMidpoint`, `GaussLegendreRK`, `DiscreteGradient` and the dissipative substep of
+  `MetriplecticStrangSplitting` wrote only those entries. A state could make an entry nonzero that
+  is zero at every probe: with `StateDependentClosure(alpha = z -> c * max(0, z.T - 0.5))` on
+  `MetriplecticMHDPotential`, the probes' temperature (below 0.11) removes every dissipative entry
+  of the `stilde` rows. Newton then converged with several times the iterations of
+  `LUFactorization()`, or stopped `NONFINITE` where `LUFactorization()` succeeded. Each fill now
+  compares the entries of every Jacobian column on and off the pattern, and throws an
+  `ArgumentError` that names the column when an entry outside it exceeds `n·eps` times the largest
+  entry of the column, the rounding bound of a sum of `n` terms. The rounding residue that some
+  states leave in a structurally zero entry stays below that bound (at most 0.05 `eps` relative,
+  measured on the 16×16 configurations of the test suite); the threshold closure above leaves
+  entries of at least `8e7 eps` relative already at `c = 1e-10`. The pattern of an
+  UMFPACK factor is fixed when the integrator is initialised, so such a step needs
+  `LUFactorization()` or the default `GMRES`. The check does not change the fill time measurably
+  (10×10 and 16×16, `p = 2`).
+
 - **The blob initial states of `MetriplecticMHDPotential`, `MetriplecticMHDClebsch` and
   `MetriplecticMHDAugmentedClebsch` keep `stilde / m` in the requested specific-entropy range
   where the lumped-mass fallback fires.** The fallback lumped `m` but kept the consistent

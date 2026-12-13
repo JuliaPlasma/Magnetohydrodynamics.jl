@@ -130,7 +130,11 @@ catastrophic cancellation and overflow/underflow.
    ``P^{-1}`` solves the Newton step ``F'(u) P^{-1} y = -F(u)``, ``\delta u = P^{-1} y``
    (Knoll and Keyes 2004).
 2. **Sparse direct reference:** `GeometricSolvers.UMFPACKFactorization()` with a precomputed
-   sparse Jacobian prototype (useful for small-grid verification and debugging).
+   sparse Jacobian prototype (useful for small-grid verification and debugging). The prototype
+   holds the entries that are nonzero at fixed probe states. A state can make an entry nonzero
+   that is zero at every probe, for example through a dissipation coefficient that vanishes below
+   a threshold; the Jacobian fill then throws an `ArgumentError` rather than drop the entry, and
+   the step needs `LUFactorization()` or `GMRES`.
 3. **Dense direct reference:** `GeometricSolvers.LUFactorization()` for tiny grids and
    unit-test reference solves.
 

@@ -34,6 +34,7 @@ if "integrators" in GROUPS
     @safetestset "RMHD Conservation" include("integrators/rmhd_conservation.jl")
     @safetestset "Integrator Convergence" include("integrators/convergence.jl")
     @safetestset "DiscreteGradient" include("integrators/discrete_gradient.jl")
+    @safetestset "Sparse Jacobian Pattern" include("integrators/sparse_jacobian_pattern.jl")
     @safetestset "ChaconPreconditioner" include("solvers/chacon_preconditioner.jl")
     @safetestset "Metriplectic Splitting and Positivity Solvers" include("integrators/metriplectic_splitting.jl")
 end
