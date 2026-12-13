@@ -1,0 +1,119 @@
+using GeometricSolvers
+using LinearAlgebra
+using Magnetohydrodynamics
+using SimpleSplines
+using SparseArrays
+using Test
+
+const MHD = Magnetohydrodynamics
+
+const _MISS = r"^ArgumentError: sparse Jacobian: column \d+ has a nonzero entry outside jacobian_prototype"
+
+function _rmhd_model()
+    L = 2π
+    B = BSplineBasis(UniformMesh(4, 0.0 .. L), 2, Periodic()) ⊗
+        BSplineBasis(UniformMesh(4, 0.0 .. L), 2, Periodic())
+    return ReducedMHD(FieldSpace(B); de = 0.2, formulation = :reduced)
+end
+
+# The prototype without its entry (i, k): the largest entry of column k in the dense Jacobian J.
+function _drop_largest(proto::SparseMatrixCSC, J::AbstractMatrix, k::Int)
+    rows = rowvals(proto)[nzrange(proto, k)]
+    i = rows[argmax(abs.(J[rows, k]))]
+    @test !iszero(J[i, k])
+    keep = [(r, c) for c in axes(proto, 2)
+            for r in rowvals(proto)[nzrange(proto, c)]
+            if (r, c) != (i, k)]
+    return sparse(first.(keep), last.(keep), ones(length(keep)), size(proto)...)
+end
+
+# A sparse fill with the full prototype reproduces the dense Jacobian; with one true entry of
+# column k removed from the prototype it throws instead of dropping that entry.
+function _check_fill(sparse_jac!, dense_jac!, proto, x, p; k::Int = 3)
+    N = size(proto, 1)
+    J = zeros(N, N)
+    dense_jac!(J, x, p)
+    Js = copy(proto)
+    sparse_jac!(Js, x, p)
+    @test isapprox(Matrix(Js), J; rtol = 8 * eps())
+    @test_throws _MISS sparse_jac!(_drop_largest(proto, J, k), x, p)
+    return nothing
+end
+
+@testset "An off-pattern entry counts above n eps times the column maximum" begin
+    # Column of length n = 4 with pattern rows 1 and 3; row 4 is outside the pattern. The rounding
+    # residue of a structurally zero entry is below n eps max|col| and passes; an entry of twice
+    # the bound throws.
+    n = 4
+    bound = n * eps() * 3.0
+    for (v4, throws) in ((0.05 * eps() * 3.0, false), (2 * bound, true), (0.0, false))
+        col = [3.0, 0.0, -1.5, v4]
+        nzval = [col[1], col[3]]
+        if throws
+            @test_throws _MISS MHD._check_sparse_column(col, nzval, 1:2, 7)
+        else
+            @test MHD._check_sparse_column(col, nzval, 1:2, 7) === nothing
+        end
+    end
+end
+
+@testset "Sparse fills reject a Jacobian entry outside the prototype" begin
+    m = _rmhd_model()
+    u0 = orszag_tang(m)
+    dt = 0.04
+    n = length(u0)
+
+    c_mid = init_integrator(
+        m, ImplicitMidpoint(), u0, dt; linsolve = UMFPACKFactorization())
+    copyto!(c_mid.params.u_prev, u0)
+    _check_fill(MHD._midpoint_sparse_jac!, MHD._midpoint_dense_jac!,
+        MHD._build_sparse_jacobian_prototype(m, 1), copy(u0), c_mid.params)
+
+    c_gl = init_integrator(m, GaussLegendreRK(2), u0, dt; linsolve = UMFPACKFactorization())
+    copyto!(c_gl.params.u_prev, u0)
+    _check_fill(MHD._gauss_rk_sparse_jac!, MHD._gauss_rk_dense_jac!,
+        MHD._build_sparse_jacobian_prototype(m, 2), repeat(u0, 2), c_gl.params; k = n + 3)
+
+    c_dg = init_integrator(m, DiscreteGradient(), u0, dt; linsolve = UMFPACKFactorization())
+    copyto!(c_dg.params.u_prev, u0)
+    _check_fill(MHD._dg_sparse_jac!, MHD._dg_dense_jac!,
+        MHD._build_dg_sparse_jacobian_prototype(m), u0 .+ 1e-3 .* sin.(1:n), c_dg.params)
+
+    mR = UniformMesh(5, 9.5 .. 10.5)
+    mZ = UniformMesh(5, -0.5 .. 0.5)
+    mt = MetriplecticMHDPotential(mR, mZ, 2; dissipation = JorekViscosity(0.05))
+    v0 = blob_metriplectic_mhd(mt; phi0 = 0.04)
+    c_st = init_integrator(mt, MetriplecticStrangSplitting(), v0, dt;
+        linsolve = UMFPACKFactorization())
+    p_st = c_st.params.diss_params
+    copyto!(p_st.u_prev, v0)
+    p_st.dt = dt / 2
+    _check_fill(MHD._strang_sub_sparse_jac!, MHD._strang_sub_dense_jac!,
+        MHD._build_strang_sparse_prototype(mt, MHD._mt_diss_dg_jvp!), copy(v0), p_st)
+end
+
+# alpha = c max(0, T - Tc) vanishes at the probe states of the pattern builders, whose
+# temperature is far below Tc, and is active on the physical state.
+struct _ThresholdAlpha
+    c::Float64
+    Tc::Float64
+end
+(f::_ThresholdAlpha)(z) = f.c * max(zero(z.T), z.T - f.Tc)
+
+@testset "UMFPACK step with a coefficient that vanishes at the probe states" begin
+    mR = UniformMesh(5, 9.5 .. 10.5)
+    mZ = UniformMesh(5, -0.5 .. 0.5)
+    m = MetriplecticMHDPotential(mR, mZ, 2;
+        dissipation = StateDependentClosure(alpha = _ThresholdAlpha(1e-6, 0.5)))
+    u0 = blob_metriplectic_mhd(m;
+        blobs = ((9.85, 0.08, 0.19, 0.6, 3.0), (10.18, -0.11, 0.16, 0.35, 1.5)), phi0 = 0.02)
+    for method in (ImplicitMidpoint(), DiscreteGradient(), MetriplecticStrangSplitting())
+        u = copy(u0)
+        c_umf = init_integrator(m, method, u, 0.04; linsolve = UMFPACKFactorization())
+        @test_throws _MISS step!(u, c_umf)
+        u_lu = copy(u0)
+        c_lu = init_integrator(m, method, u_lu, 0.04; linsolve = LUFactorization())
+        @test step!(u_lu, c_lu).code == GeometricSolvers.SUCCESS
+        @test u_lu != u0
+    end
+end

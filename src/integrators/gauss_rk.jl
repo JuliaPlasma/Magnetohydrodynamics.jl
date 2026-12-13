@@ -195,6 +195,15 @@ function _gauss_rk_jvp!(
     return Jv
 end
 
+# Entry (p_stage, r) of the stage-q block column: -dt A[p][q] J_r + [p == q] M_r
+@inline function _gauss_rk_entry(A, dt, col_m, col_jr, p_stage::Int, q::Int, r::Int)
+    val = -dt * A[p_stage][q] * col_jr[r]
+    if p_stage == q
+        val += col_m[r]
+    end
+    return val
+end
+
 function _gauss_rk_sparse_jac!(
         J::SparseArrays.SparseMatrixCSC{T, Int},
         U::AbstractVector{T},
@@ -219,16 +228,30 @@ function _gauss_rk_sparse_jac!(
             Uq = view(U, (off_q + 1):(off_q + n))
             jvp!(col_jr, p.model, Uq, e_k)
             gcol = off_q + k
-            @inbounds for idx in colptr[gcol]:(colptr[gcol + 1] - 1)
+            range = colptr[gcol]:(colptr[gcol + 1] - 1)
+            @inbounds for idx in range
                 grow = rowval[idx]
                 p_stage = (grow - 1) ÷ n + 1
                 r = grow - (p_stage - 1) * n
-                val = -dt * A[p_stage][q] * col_jr[r]
-                if p_stage == q
-                    val += col_m[r]
-                end
-                nzval[idx] = val
+                nzval[idx] = _gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)
             end
+            # The whole column gcol, every stage block, against the pattern entries
+            cmax = zero(T)
+            @inbounds for p_stage in 1:S
+                for r in 1:n
+                    v = abs(_gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r))
+                    cmax = max(cmax, v)
+                end
+            end
+            tol = _sparse_miss_tol(S * n, cmax)
+            n_above = 0
+            @inbounds for p_stage in 1:S
+                for r in 1:n
+                    v = abs(_gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r))
+                    n_above += v > tol
+                end
+            end
+            _count_above(nzval, range, tol) == n_above || _throw_sparse_pattern_miss(gcol)
         end
         @inbounds e_k[k] = zero(T)
     end
