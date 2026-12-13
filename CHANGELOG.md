@@ -57,6 +57,16 @@ so that a compat-only bump can be told apart from an interface change.
   breakdown. It does not test the true residual against a fixed bound, because a converged Float32
   solve on a 448×448 or finer mesh leaves a true residual above `sqrt(eps(T))`. The second pass
   costs under 1 % of a `DiscreteGradient` step.
+
+- **`verify_structure` on a periodic `ReducedMHD` with `formulation = :reduced` and `de > 0`
+  evaluates the energy consistency check on the field that `invariants` evaluates.** The
+  Helmholtz solve leaves a rounding residue in the mean of `ψ`; `invariants` removes it, and the
+  check's operator energy did not, so it compared `½ ψᵀKψ` of two different fields. On a constant
+  state, where every energy is rounding, the check then failed: with SimpleSplines 0.6.2 and later,
+  whose periodic assembly leaves that residue nonzero, the state `ones` on a 6×7 mesh reported an
+  energy error of `7.2e-4` in `Float32` and `5.2e-14` in `Float64`, against the bound of
+  `128 eps`. The check now removes the same mean; the errors are `2.3e-10` and `7.0e-19`.
+
 - **The blob initial states of `MetriplecticMHDPotential`, `MetriplecticMHDClebsch` and
   `MetriplecticMHDAugmentedClebsch` keep `stilde / m` in the requested specific-entropy range
   where the lumped-mass fallback fires.** The fallback lumped `m` but kept the consistent
