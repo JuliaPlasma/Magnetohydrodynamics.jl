@@ -1008,3 +1008,20 @@
   remedy is a scaling or a reduction of the near-null `pi` directions before the linear solve.
 - **kind:** defect
 - **found:** 2026-12-13
+
+### K83 · Under `JorekViscosity`, `MetriplecticMHDPreconditioner` inverts the viscous Schur block also for the reversible `MetriplecticStrangSplitting` substep, whose Jacobian has no dissipative term
+
+- **location:** `src/solvers/metriplectic_preconditioner.jl`
+  `# (S_m + c * B_eta) * z_phi = r_vp - r_phi / c,`
+- **evidence:** The preconditioner chooses its viscous apply from `pc.visc_data`, which its
+  constructor sets from the model's dissipation, and not from the params `p` that `refresh!`
+  receives. Both substep solvers of `MetriplecticStrangSplitting` share one `linsolve`
+  (`src/integrators/metriplectic_splitting.jl` `rev_solver = _init_strang_sub_solver(`), so the
+  reversible substep is also preconditioned with ``(S_m + c B_\eta)``. Its JVP
+  (`src/integrators/metriplectic_splitting.jl` `function _mt_rev_dg_jvp!(`) has no dissipative
+  term; only the dissipative twin calls
+  `src/integrators/metriplectic_splitting.jl` `_add_metriplectic_dg_jvp!(`. The mismatch
+  affects the preconditioner's quality, not the converged state. Its cost in Krylov iterations is
+  not measured.
+- **kind:** defect
+- **found:** #30
