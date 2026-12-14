@@ -600,16 +600,17 @@ end
 # ---------------------------------------------------------------------------
 
 # The status of a retried solve, with the iterations, step failures and calls of the discarded
-# first solve added.
+# first solve added. The call counts saturate at `typemax(Int16)`, as in every `SolverStatus`.
 @inline function _add_discarded_solve(
         retry::GeometricSolvers.SolverStatus{T}, first::GeometricSolvers.SolverStatus{T}
 ) where {T}
-    st = GeometricSolvers.with_calls(retry, Int(first.f_calls) + Int(retry.f_calls),
-        Int(first.jvp_calls) + Int(retry.jvp_calls))
+    f_calls = Int16(min(Int(first.f_calls) + Int(retry.f_calls), Int(typemax(Int16))))
+    jvp_calls = Int16(min(Int(first.jvp_calls) + Int(retry.jvp_calls), Int(typemax(Int16))))
     return GeometricSolvers.SolverStatus{T}(
-        st.code, st.f_calls, first.iterations + st.iterations, st.fnorm, st.stepnorm,
-        first.step_failures + st.step_failures, st.promoted, st.stationary, st.jvp_calls,
-        st.rank, st.nullnorm, st.gradratio, st.rate, st.contracted, st.reused)
+        retry.code, f_calls, first.iterations + retry.iterations, retry.fnorm,
+        retry.stepnorm, first.step_failures + retry.step_failures, retry.promoted,
+        retry.stationary, jvp_calls, retry.rank, retry.nullnorm, retry.gradratio, retry.rate,
+        retry.contracted, retry.reused)
 end
 
 """
@@ -735,7 +736,8 @@ by `nsteps` implicit time steps of size `dt`, stopping early on solver failure w
 
 Returns a `NamedTuple` `(; status, steps, total_iterations, total_jvp_calls, converged)` where
 `total_jvp_calls` accumulates `GeometricSolvers.jvp_calls(cache.solver)` for matrix-free
-solvers and `0` for direct solvers.
+solvers, with the calls of a solve that a step discarded for its retry, and `0` for direct
+solvers.
 """
 function integrate!(
         u::AbstractVector,
