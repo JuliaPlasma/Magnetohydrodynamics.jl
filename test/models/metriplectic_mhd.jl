@@ -1784,6 +1784,28 @@ end
             @test isapprox(z_im5, z_mid_ref; rtol = convert(T, 16) * eps(T))
             @test norm(z_im5 .- z_x_ref) > convert(T, 1e-2) * norm(z_mid_ref)
 
+            # Both MetriplecticStrangSplitting substeps apply S_m at m_next = x, so the
+            # 5-arg refresh! scales at m_x; the dissipative substep carries dt / 2.
+            cache_st = init_integrator(model, MetriplecticStrangSplitting(), u_prev_5, dt)
+            for (sp, c_sp) in ((cache_st.params.rev_params, c_half),
+                (cache_st.params.diss_params, c_half / convert(T, 2)))
+                copyto!(sp.u_prev, u_prev_5)
+                pc_st_x = MetriplecticMHDPreconditioner(model)
+                GeometricSolvers.refresh!(pc_st_x, x_5, c_sp)
+                pc_st_mid = MetriplecticMHDPreconditioner(model)
+                GeometricSolvers.refresh!(pc_st_mid, u_mid_5, c_sp)
+                pc_st5 = MetriplecticMHDPreconditioner(model)
+                GeometricSolvers.refresh!(pc_st5, nothing, x_5, r1, sp)
+                z_st_x = similar(r1)
+                z_st_mid = similar(r1)
+                z_st5 = similar(r1)
+                GeometricSolvers.apply_preconditioner!(z_st_x, pc_st_x, r1)
+                GeometricSolvers.apply_preconditioner!(z_st_mid, pc_st_mid, r1)
+                GeometricSolvers.apply_preconditioner!(z_st5, pc_st5, r1)
+                @test isapprox(z_st5, z_st_x; rtol = convert(T, 16) * eps(T))
+                @test norm(z_st5 .- z_st_mid) > convert(T, 1e-2) * norm(z_st_x)
+            end
+
             # Congruent density scaling D matches analytic ((n / n_bg)^(-gamma_p)) * (n_bg * R0^3)^(-1/2)
             # across density_exponent values and changes apply_preconditioner!
             m_nodes_ref = (pc.E_R * field_view(u, layout(model), :m)) * pc.E_Z_T

@@ -668,9 +668,13 @@ end
 
 Coupled physics-based right preconditioner for [`MetriplecticMHDPotential`](@ref),
 [`MetriplecticMHDClebsch`](@ref), and [`MetriplecticMHDAugmentedClebsch`](@ref) under
-[`DiscreteGradient`](@ref), [`ImplicitMidpoint`](@ref), and single-stage
-[`GaussLegendreRK`](@ref)`(1)` (Jacobian scaling ``c = \Delta t / 2``); `refresh!` throws
-`ArgumentError` for `GaussLegendreRK(s)` with ``s \ge 2``.
+[`DiscreteGradient`](@ref), [`ImplicitMidpoint`](@ref), single-stage
+[`GaussLegendreRK`](@ref)`(1)` and both substeps of [`MetriplecticStrangSplitting`](@ref)
+(Jacobian scaling ``c = \Delta t / 2`` of the step or substep being solved); `refresh!` throws
+`ArgumentError` for `GaussLegendreRK(s)` with ``s \ge 2``. The five-argument `refresh!`
+evaluates the density scaling ``D`` at the iterate ``x`` for [`DiscreteGradient`](@ref),
+`GaussLegendreRK(1)` and both substeps of [`MetriplecticStrangSplitting`](@ref), and at the
+midpoint ``(u_{\mathrm{prev}} + x)/2`` for [`ImplicitMidpoint`](@ref).
 
 Applies exact `SimpleSplines.KroneckerMass` inverses ``\mathbb{M}_{\mu,\mathrm{free}}^{-1}``
 to the `Free()` dynamical fields (or upper-triangular pinned-boundary mass+BC inverses on
@@ -869,7 +873,9 @@ end
     w = pc.work
     m_x = field_view(x, lay, :m)
     scale_D = pc.visc_data === nothing ? pc.inv_sqrt_nR3 : one(T)
-    if p isa _DiscreteGradientParams || p isa _GaussRKParams{1}
+    # Each residual named here applies S_m at m_next = x; the ImplicitMidpoint one at m_mid.
+    if p isa _DiscreteGradientParams || p isa _GaussRKParams{1} ||
+       p isa _StrangSubstepParams
         _mt_eval_congruent_scaling!(
             w.D_trial, w.tmp_nodes, w.m_nodes, pc.E_R, pc.E_Z_T, pc.inv_R2_nodes,
             m_x, pc.model.n_bg, pc.density_exponent, scale_D, "refresh!"

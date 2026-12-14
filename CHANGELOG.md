@@ -51,6 +51,13 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Fixed
 
+- **`MetriplecticMHDPreconditioner` scales both `MetriplecticStrangSplitting` substeps at the
+  iterate's density.** Both substep residuals apply ``S_m`` at the new density ``m_x``, as the
+  `DiscreteGradient` residual does, but the preconditioner evaluated its density scaling at the
+  midpoint ``(m_{\mathrm{prev}} + m_x)/2``, the `ImplicitMidpoint` point. The two scalings
+  differed by about the density change over half a step; the number of Jacobian–vector products
+  does not change measurably, and the converged states agree to the Newton tolerance.
+
 - **`project_constraints!` of `MetriplecticMHDPotential`, `MetriplecticMHDClebsch`,
   `MetriplecticMHDAugmentedClebsch`, `ToroidalMHDPotential` and `ToroidalMHDClebsch` refines its
   elliptic solve and reports non-convergence.** The preconditioned CG for ``S_m \phi = b`` left its
