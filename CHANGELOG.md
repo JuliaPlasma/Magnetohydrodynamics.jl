@@ -51,6 +51,13 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Fixed
 
+- **A step that retries after a `NONFINITE` solve counts both solves.** When the solve from an
+  extrapolated guess stops `NONFINITE`, `step!` solves again from the current state. The status it
+  returned, and the `total_iterations` and `total_jvp_calls` of `integrate!`, counted only the
+  retry. They now include the iterations, step failures and calls of the discarded solve, for
+  `ImplicitMidpoint`, `DiscreteGradient`, `GaussLegendreRK` and the reversible substep of
+  `MetriplecticStrangSplitting`. The computed states do not change.
+
 - **`MetriplecticMHDPreconditioner` scales both `MetriplecticStrangSplitting` substeps at the
   iterate's density.** Both substep residuals apply ``S_m`` at the new density ``m_x``, as the
   `DiscreteGradient` residual does, but the preconditioner evaluated its density scaling at the

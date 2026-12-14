@@ -2264,8 +2264,12 @@ function _strang_rev_step!(
     _, status = GeometricSolvers.solve!(cache.solver, cache.trial, p_rev)
     if status.code == GeometricSolvers.NONFINITE &&
        !(cache.history.predictor isa PreviousState) && cache.history.count > 0
+        if GeometricSolvers.matrix_free(cache.solver.method.linsolve)
+            cache.params.last_jvp_calls += Int(GeometricSolvers.jvp_calls(cache.solver))
+        end
         copyto!(cache.trial, u_in)
-        _, status = GeometricSolvers.solve!(cache.solver, cache.trial, p_rev)
+        _, retry = GeometricSolvers.solve!(cache.solver, cache.trial, p_rev)
+        status = _add_discarded_solve(retry, status)
     end
     if status.code == GeometricSolvers.SUCCESS
         copyto!(u_out, cache.trial)

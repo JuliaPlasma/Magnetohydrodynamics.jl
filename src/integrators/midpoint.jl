@@ -63,6 +63,8 @@ mutable struct IntegratorCache{
     solver::SLV
     history::_PredictorHistory{T, P}
     steps::Int
+    # Jacobian–vector products of a first solve that the last `step!` discarded for its retry
+    discarded_jvp_calls::Int
 end
 
 Base.eltype(::IntegratorCache{T}) where {T} = T
@@ -563,6 +565,7 @@ function init_integrator(
         params,
         solver,
         history,
+        0,
         0
     )
 end
@@ -596,6 +599,19 @@ end
 # step!, reset!, integrate!
 # ---------------------------------------------------------------------------
 
+# The status of a retried solve, with the iterations, step failures and calls of the discarded
+# first solve added.
+@inline function _add_discarded_solve(
+        retry::GeometricSolvers.SolverStatus{T}, first::GeometricSolvers.SolverStatus{T}
+) where {T}
+    st = GeometricSolvers.with_calls(retry, Int(first.f_calls) + Int(retry.f_calls),
+        Int(first.jvp_calls) + Int(retry.jvp_calls))
+    return GeometricSolvers.SolverStatus{T}(
+        st.code, st.f_calls, first.iterations + st.iterations, st.fnorm, st.stepnorm,
+        first.step_failures + st.step_failures, st.promoted, st.stationary, st.jvp_calls,
+        st.rank, st.nullnorm, st.gradratio, st.rate, st.contracted, st.reused)
+end
+
 """
     step!(u::AbstractVector, cache::IntegratorCache;
           dt = cache.dt, throw_on_failure::Bool = false) -> GeometricSolvers.SolverStatus
@@ -609,7 +625,9 @@ Computes the initial guess into `cache.trial`, solves into `cache.trial` without
 during nonlinear iterations, and updates `u` (applying [`project_constraints!`](@ref)) and
 predictor history only when `status.code == GeometricSolvers.SUCCESS`. If `u` contains a
 non-finite entry, returns `SolverStatus{T}(NONFINITE, ...)` without mutating `u` (or throws
-`ErrorException` when `throw_on_failure = true`).
+`ErrorException` when `throw_on_failure = true`). When a solve from an extrapolated guess stops
+`NONFINITE`, the step solves again from `u`; the returned status then counts the iterations,
+step failures and calls of both solves.
 """
 function step!(
         u::AbstractVector,
@@ -620,6 +638,7 @@ function step!(
     dt_T = _validate_dt("step!", dt, T)
     _check_state_vec("step!", "u", u, cache.n, T)
     _check_cache_no_alias("step!", u, cache)
+    cache.discarded_jvp_calls = 0
 
     if !all(isfinite, u)
         st = GeometricSolvers.SolverStatus{T}(
@@ -638,8 +657,12 @@ function step!(
     _, status = GeometricSolvers.solve!(cache.solver, cache.trial, cache.params)
     if status.code == GeometricSolvers.NONFINITE &&
        !(cache.history.predictor isa PreviousState) && cache.history.count > 0
+        if GeometricSolvers.matrix_free(cache.solver.method.linsolve)
+            cache.discarded_jvp_calls = Int(GeometricSolvers.jvp_calls(cache.solver))
+        end
         _fill_previous_trial!(cache, u)
-        _, status = GeometricSolvers.solve!(cache.solver, cache.trial, cache.params)
+        _, retry = GeometricSolvers.solve!(cache.solver, cache.trial, cache.params)
+        status = _add_discarded_solve(retry, status)
     end
 
     if status.code == GeometricSolvers.SUCCESS
@@ -696,6 +719,7 @@ function reset!(cache::IntegratorCache{T}, u0::AbstractVector) where {T}
     cache.params.dt = cache.dt
     _reset_history!(cache.history)
     cache.steps = 0
+    cache.discarded_jvp_calls = 0
     return cache
 end
 
@@ -750,7 +774,8 @@ function integrate!(
         status = step!(u, cache; dt = dt_T, throw_on_failure = throw_on_failure)
         total_iterations += Int(status.iterations)
         if is_mf && (status.iterations > 0 || status.f_calls > 0)
-            total_jvp_calls += Int(GeometricSolvers.jvp_calls(cache.solver))
+            total_jvp_calls += Int(GeometricSolvers.jvp_calls(cache.solver)) +
+                               cache.discarded_jvp_calls
         end
         if status.code == GeometricSolvers.SUCCESS
             steps += 1
