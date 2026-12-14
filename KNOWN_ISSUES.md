@@ -1025,3 +1025,17 @@
   not measured.
 - **kind:** defect
 - **found:** #30
+
+### K84 · The status that `MetriplecticStrangSplitting`'s `step!` returns reports `f_calls = 0` and `jvp_calls = 0`
+
+- **location:** `src/integrators/metriplectic_splitting.jl` `function step!(`
+- **evidence:** Every status that this `step!` returns, on success and on each failure, is built
+  with the 6-argument `GeometricSolvers.SolverStatus{T}` constructor, which sets `f_calls` and
+  `jvp_calls` to 0. The same holds for the non-finite return of
+  `src/integrators/metriplectic_splitting.jl` `function _strang_rev_step!(`. So the residual and
+  JVP calls of the three substeps, and of a discarded solve before a `NONFINITE` retry, never
+  reach `status.f_calls` or `status.jvp_calls`. The `total_jvp_calls` of `integrate!` is exact,
+  because it reads `cache.params.last_jvp_calls`. A fix sums the saturated counts of the substep
+  statuses into each returned status.
+- **kind:** defect
+- **found:** #31

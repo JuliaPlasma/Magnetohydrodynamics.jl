@@ -153,14 +153,16 @@ end
 
 # The :nonlinear_scale ODE with its own count of jvp! calls, whose residual is non-finite once, at
 # the residual call `nan_at` (0: never). It makes a solve iterate with JVPs and then stop NONFINITE.
+# With `nan_project`, the projection makes the reconstructed state non-finite.
 mutable struct _NaNOnceModel{T} <: AbstractFieldModel
     lambda::T
     jvps::Int
     residuals::Int
     nan_at::Int
+    nan_project::Bool
 end
 
-_NaNOnceModel(lambda::T) where {T} = _NaNOnceModel{T}(lambda, 0, 0, 0)
+_NaNOnceModel(lambda::T) where {T} = _NaNOnceModel{T}(lambda, 0, 0, 0, false)
 
 Base.eltype(::_NaNOnceModel{T}) where {T} = T
 Base.eltype(::Type{_NaNOnceModel{T}}) where {T} = T
@@ -169,7 +171,11 @@ function Magnetohydrodynamics.mass_apply!(
         out::AbstractVector, ::_NaNOnceModel, u::AbstractVector)
     return copyto!(out, u)
 end
-Magnetohydrodynamics.project_constraints!(u::AbstractVector, ::_NaNOnceModel) = u
+function Magnetohydrodynamics.project_constraints!(
+        u::AbstractVector, m::_NaNOnceModel{T}) where {T}
+    m.nan_project && (u[1] = T(NaN))
+    return u
+end
 
 function Magnetohydrodynamics.residual!(
         r::AbstractVector, m::_NaNOnceModel{T}, u::AbstractVector) where {T}
@@ -1382,7 +1388,8 @@ end
 
         u_before = copy(u)
         m.jvps = 0
-        m.nan_at = m.residuals + 3
+        residuals = m.residuals
+        m.nan_at = residuals + 3
         r = integrate!(u, c, 1)
         @test m.residuals >= m.nan_at
         @test r.converged
@@ -1390,9 +1397,30 @@ end
         @test isapprox(u, c_ref.u; rtol = 8 * eps(T))
         @test r.total_jvp_calls == m.jvps
         @test r.status.jvp_calls == m.jvps
+        @test r.status.f_calls == m.residuals - residuals
         @test r.total_jvp_calls > r_ref.total_jvp_calls
         @test r.total_iterations > r_ref.total_iterations
         @test c.discarded_jvp_calls == m.jvps - r_ref.total_jvp_calls
+
+        # The next step does not count the discarded solve of the step before.
+        m.jvps = 0
+        r = integrate!(u, c, 1)
+        @test r.converged
+        @test r.total_jvp_calls == m.jvps
+        @test c.discarded_jvp_calls == 0
+
+        # A retry whose reconstructed state is non-finite returns the calls of both solves.
+        u_before = copy(u)
+        m.jvps = 0
+        residuals = m.residuals
+        m.nan_at = residuals + 3
+        m.nan_project = true
+        st = step!(u, c)
+        @test st.code == GeometricSolvers.NONFINITE
+        @test u == u_before
+        @test c.discarded_jvp_calls > 0
+        @test st.jvp_calls == m.jvps
+        @test st.f_calls == m.residuals - residuals
 
         reset!(c, u_before)
         @test c.discarded_jvp_calls == 0

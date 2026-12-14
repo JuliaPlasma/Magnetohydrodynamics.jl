@@ -672,11 +672,17 @@ function step!(
         if !all(isfinite, cache.next_buf)
             st = GeometricSolvers.SolverStatus{T}(
                 GeometricSolvers.NONFINITE,
+                status.f_calls,
                 status.iterations,
                 T(NaN),
                 status.stepnorm,
                 status.step_failures,
-                status.promoted
+                status.promoted,
+                false,
+                status.jvp_calls,
+                Int32(-1),
+                T(NaN),
+                T(NaN)
             )
             if throw_on_failure
                 throw(ErrorException(
