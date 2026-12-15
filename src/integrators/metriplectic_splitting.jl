@@ -1973,7 +1973,7 @@ mutable struct _StrangSubstepParams{T, M <: MetriplecticMHDPotential{T}, MODE}
 end
 
 # Combined parameter container stored in IntegratorCache.params
-mutable struct _StrangParams{T, M <: MetriplecticMHDPotential{T}, SD}
+struct _StrangParams{T, M <: MetriplecticMHDPotential{T}, SD}
     rev_params::_StrangSubstepParams{T, M, :reversible}
     diss_params::_StrangSubstepParams{T, M, :dissipative}
     diss_solver::SD
