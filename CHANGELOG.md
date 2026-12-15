@@ -62,7 +62,7 @@ so that a compat-only bump can be told apart from an interface change.
   same way, but only part of the count reaches the caller: the iterations and step failures of the
   discarded solve enter the status of `step!` and `total_iterations`, and its JVP calls enter
   `total_jvp_calls`. That status still reports `f_calls = 0` and `jvp_calls = 0` on every path
-  (`K84`). The computed states do not change.
+  that reaches the reversible substep (`K84`). The computed states do not change.
 
 - **`MetriplecticMHDPreconditioner` scales both `MetriplecticStrangSplitting` substeps at the
   iterate's density.** Both substep residuals apply ``S_m`` at the new density ``m_x``, as the
