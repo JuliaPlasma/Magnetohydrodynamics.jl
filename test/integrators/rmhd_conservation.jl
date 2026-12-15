@@ -151,6 +151,50 @@ function Magnetohydrodynamics.project_constraints!(
     return u
 end
 
+# The :nonlinear_scale ODE with its own count of jvp! calls, whose residual is non-finite once, at
+# the residual call `nan_at` (0: never). It makes a solve iterate with JVPs and then stop NONFINITE.
+# With `nan_project`, the projection makes the reconstructed state non-finite.
+mutable struct _NaNOnceModel{T} <: AbstractFieldModel
+    lambda::T
+    jvps::Int
+    residuals::Int
+    nan_at::Int
+    nan_project::Bool
+end
+
+_NaNOnceModel(lambda::T) where {T} = _NaNOnceModel{T}(lambda, 0, 0, 0, false)
+
+Base.eltype(::_NaNOnceModel{T}) where {T} = T
+Base.eltype(::Type{_NaNOnceModel{T}}) where {T} = T
+Magnetohydrodynamics.state_length(::_NaNOnceModel) = 2
+function Magnetohydrodynamics.mass_apply!(
+        out::AbstractVector, ::_NaNOnceModel, u::AbstractVector)
+    return copyto!(out, u)
+end
+function Magnetohydrodynamics.project_constraints!(
+        u::AbstractVector, m::_NaNOnceModel{T}) where {T}
+    m.nan_project && (u[1] = T(NaN))
+    return u
+end
+
+function Magnetohydrodynamics.residual!(
+        r::AbstractVector, m::_NaNOnceModel{T}, u::AbstractVector) where {T}
+    m.residuals += 1
+    r[1] = m.lambda * (u[1] + T(0.25) * u[1] * u[2])
+    r[2] = m.lambda * (u[2] - T(0.5) * u[1] * u[2])
+    m.residuals == m.nan_at && (r[1] = T(NaN))
+    return r
+end
+
+function Magnetohydrodynamics.jvp!(
+        Jv::AbstractVector, m::_NaNOnceModel{T}, u::AbstractVector, v::AbstractVector
+) where {T}
+    m.jvps += 1
+    Jv[1] = m.lambda * (v[1] * (one(T) + T(0.25) * u[2]) + T(0.25) * u[1] * v[2])
+    Jv[2] = m.lambda * (-T(0.5) * u[2] * v[1] + v[2] * (one(T) - T(0.5) * u[1]))
+    return Jv
+end
+
 function _rigid_energy(m::_MockODEModel{T}, u::AbstractVector{T}) where {T}
     half = inv(convert(T, 2))
     return half * (m.c1 * u[1]^2 + m.c2 * u[2]^2 + m.c3 * u[3]^2)
@@ -1321,4 +1365,64 @@ end
     d_raw = _invariant_drifts(inv0_raw, invariants(m_raw, c_raw.u), Float64)
     @test maximum(values(d_cyc)) <= 1e-11
     @test maximum(values(d_raw)) > 1e4 * 1e-11
+end
+
+@testset "A NONFINITE retry counts the discarded solve" begin
+    for T in (Float64, Float32),
+        method in (ImplicitMidpoint(), DiscreteGradient(), GaussLegendreRK(1))
+
+        dt = T(0.3)
+        m = _NaNOnceModel(T(-2.0))
+        u = T[0.7, -0.4]
+        c = init_integrator(
+            m, method, u, dt; predictor = LinearExtrapolation(), f_abstol = 100 * eps(T))
+        @test integrate!(u, c, 1).converged
+
+        # The retry solves from u, as a step without a predictor does: its reference.
+        m_ref = _NaNOnceModel(T(-2.0))
+        c_ref = init_integrator(
+            m_ref, method, u, dt; predictor = PreviousState(), f_abstol = 100 * eps(T))
+        r_ref = integrate!(c_ref, 1)
+        @test r_ref.converged
+        @test r_ref.total_jvp_calls == m_ref.jvps
+
+        u_before = copy(u)
+        m.jvps = 0
+        residuals = m.residuals
+        m.nan_at = residuals + 3
+        r = integrate!(u, c, 1)
+        @test m.residuals >= m.nan_at
+        @test r.converged
+        @test u != u_before
+        @test isapprox(u, c_ref.u; rtol = 8 * eps(T))
+        @test r.total_jvp_calls == m.jvps
+        @test r.status.jvp_calls == m.jvps
+        @test r.status.f_calls == m.residuals - residuals
+        @test r.total_jvp_calls > r_ref.total_jvp_calls
+        @test r.total_iterations > r_ref.total_iterations
+        @test c.discarded_jvp_calls == m.jvps - r_ref.total_jvp_calls
+
+        # The next step does not count the discarded solve of the step before.
+        m.jvps = 0
+        r = integrate!(u, c, 1)
+        @test r.converged
+        @test r.total_jvp_calls == m.jvps
+        @test c.discarded_jvp_calls == 0
+
+        # A retry whose reconstructed state is non-finite returns the calls of both solves.
+        u_before = copy(u)
+        m.jvps = 0
+        residuals = m.residuals
+        m.nan_at = residuals + 3
+        m.nan_project = true
+        st = step!(u, c)
+        @test st.code == GeometricSolvers.NONFINITE
+        @test u == u_before
+        @test c.discarded_jvp_calls > 0
+        @test st.jvp_calls == m.jvps
+        @test st.f_calls == m.residuals - residuals
+
+        reset!(c, u_before)
+        @test c.discarded_jvp_calls == 0
+    end
 end
