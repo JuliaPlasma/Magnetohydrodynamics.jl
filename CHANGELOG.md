@@ -61,15 +61,17 @@ so that a compat-only bump can be told apart from an interface change.
   solves, where it reported 0. The reversible substep of `MetriplecticStrangSplitting` retries the
   same way. The status of its `step!` now sums the iterations, step failures, `f_calls` and
   `jvp_calls` of every solve of the step, the discarded one included, on success, after a failed
-  reversible substep, after a failed second dissipative half-step and after a non-finite state; the
-  call counts saturate at `typemax(Int16)`. These paths reported 0 calls before (`K84`, now
-  closed). A failed first dissipative half-step still returns the status of that solve unchanged,
-  and the `NONFINITE` status of a substep whose solve succeeded but whose projected state is not
-  finite keeps the counts of that solve. `IntegratorCache` has one field for the JVP calls,
-  `last_jvp_calls`: those of every solve of the last `step!`, a discarded one included, and 0 for a
-  direct solver. `step!` of every integrator sets it and `integrate!` adds it on every step, so
-  `total_jvp_calls` is unchanged. The field is undocumented and was never released. The computed
-  states do not change, and a warm `step!` and `integrate!` still allocate 0 B.
+  reversible substep and after a failed second dissipative half-step; the call counts saturate at
+  `typemax(Int16)`. With `viscous_substep = true` the dissipative half-steps run a CG and a heating
+  solve, not a Newton solver: their iterations enter `iterations`, and they add nothing to
+  `f_calls` or `jvp_calls`. These paths reported 0 calls before (`K84`, now closed). A failed first
+  dissipative half-step still returns the status of that solve unchanged, and the `NONFINITE` status
+  of a substep whose solve succeeded but whose projected state is not finite keeps the counts of
+  that solve. `IntegratorCache` has one field for the JVP calls, `last_jvp_calls`: those of every
+  solve of the last `step!`, a discarded one included, and 0 for a direct solver. `step!` of every
+  integrator sets it and `integrate!` adds it on every step, so `total_jvp_calls` is unchanged. The
+  field is undocumented and was never released. The computed states do not change, and a warm
+  `step!` and `integrate!` still allocate 0 B.
 
 - **`MetriplecticMHDPreconditioner` scales both `MetriplecticStrangSplitting` substeps at the
   iterate's density.** Both substep residuals apply ``S_m`` at the new density ``m_x``, as the

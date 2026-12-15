@@ -4154,3 +4154,53 @@ end
         @test c_fail0.last_jvp_calls == jvp2
     end
 end
+
+@testset "MetriplecticStrangSplitting: the status of a step merges the statuses of its substeps (Float64 & Float32)" begin
+    merged = Magnetohydrodynamics._strang_merged_status
+    for T in (Float64, Float32)
+        function substep_status(
+                f_calls, iterations, stepnorm, step_failures, promoted, jvp_calls)
+            return GeometricSolvers.SolverStatus{T}(
+                GeometricSolvers.SUCCESS, Int16(f_calls), Int32(iterations), convert(T, 0.25),
+                convert(T, stepnorm), Int32(step_failures), promoted, false, Int16(jvp_calls),
+                Int32(-1), T(NaN), T(NaN))
+        end
+        s1 = substep_status(20000, 3, 0.5, 1, false, 15000)
+        s2 = substep_status(7, 11, 2.0, 0, true, 9)
+        s3 = substep_status(20000, 5, 0.125, 2, false, 20000)
+
+        # The code and the residual norm given; the rest summed, maximised or combined.
+        st = @inferred merged(GeometricSolvers.MAXITERS, convert(T, 0.75), s1, s2)
+        @test st isa GeometricSolvers.SolverStatus{T}
+        @test st.code == GeometricSolvers.MAXITERS
+        @test st.fnorm == convert(T, 0.75)
+        @test st.f_calls == 20007
+        @test st.jvp_calls == 15009
+        @test st.iterations == 14
+        @test st.stepnorm == convert(T, 2.0)
+        @test st.step_failures == 1
+        @test st.promoted
+
+        # The calls saturate at typemax(Int16) and do not wrap.
+        st = @inferred merged(GeometricSolvers.SUCCESS, convert(T, 0.5), s1, s2, s3)
+        @test st.code == GeometricSolvers.SUCCESS
+        @test st.fnorm == convert(T, 0.5)
+        @test st.f_calls == typemax(Int16)
+        @test st.jvp_calls == typemax(Int16)
+        @test st.iterations == 19
+        @test st.stepnorm == convert(T, 2.0)
+        @test st.step_failures == 3
+        @test st.promoted
+
+        # One status keeps its counts.
+        st = @inferred merged(GeometricSolvers.NONFINITE, T(NaN), s1)
+        @test st.code == GeometricSolvers.NONFINITE
+        @test isnan(st.fnorm)
+        @test st.f_calls == 20000
+        @test st.jvp_calls == 15000
+        @test st.iterations == 3
+        @test st.stepnorm == convert(T, 0.5)
+        @test st.step_failures == 1
+        @test !st.promoted
+    end
+end

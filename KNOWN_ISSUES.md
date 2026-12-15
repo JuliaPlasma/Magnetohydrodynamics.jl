@@ -1025,3 +1025,20 @@
   not measured.
 - **kind:** defect
 - **found:** #30
+
+### K85 · The non-finite check of `next_buf` in `step!` of `MetriplecticStrangSplitting` cannot be reached
+
+- **location:** `src/integrators/metriplectic_splitting.jl` `if !all(isfinite, cache.next_buf)`
+- **evidence:** `step!` reaches the check only after the second dissipative half-step returns
+  `SUCCESS`, and every `SUCCESS` of `_strang_diss_halfstep!`
+  (`src/integrators/metriplectic_splitting.jl` `function _strang_diss_halfstep!(`) leaves a finite
+  `u_out`. Without dissipation it copies `mid_buf`, which `_strang_rev_step!` checks before it
+  returns `SUCCESS`. With a solver it checks `u_out` after `project_constraints!`. With
+  `viscous_substep = true`, `_viscous_substep_core!`
+  (`src/integrators/metriplectic_splitting.jl` `function _viscous_substep_core!(`) checks the input
+  state, and each of its three `SUCCESS` returns writes only the checked input, the checked
+  `pw.tmp_ps`, zeros, or `x`, `pw.tmp_ps` and `w.tmp_f2`, which it checks before the write. The
+  layout of `MetriplecticMHDPotential` holds no other field (`FieldLayout{4, 3, 1}`). No fixture
+  reaches the branch, so no test covers its status.
+- **kind:** dead code
+- **found:** #32
