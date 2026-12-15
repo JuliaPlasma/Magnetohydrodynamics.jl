@@ -1938,6 +1938,17 @@ Second-order temporal accuracy requires converged substep solves; when
 `rayleigh_ritz = true`, whereas `rayleigh_ritz = false` certifies neither energy
 conservation nor second-order temporal accuracy). Works with [`init_integrator`](@ref),
 [`step!`](@ref), [`integrate!`](@ref), and [`reset!`](@ref) with 0-byte warm stepping.
+
+The status that [`step!`](@ref) returns sums the iterations, step failures, `f_calls` and
+`jvp_calls` of the solves that the step ran, a discarded solve included: when the reversible
+solve from an extrapolated guess stops `NONFINITE`, the step solves again from the input state
+of that substep and counts both solves. The call counts saturate at `typemax(Int16)`. With
+`viscous_substep = true`, a dissipative half-step runs no Newton solve: its CG and heating
+iterations enter `iterations`, and it adds no `f_calls` or `jvp_calls`. A failed first
+dissipative half-step returns the status of that half-step alone. The field `last_jvp_calls` of
+the [`IntegratorCache`](@ref) holds the JVP calls of every solve of the last `step!`, a discarded
+solve included, without saturation, and 0 for a direct solver; [`integrate!`](@ref) adds it to
+`total_jvp_calls`.
 """
 struct MetriplecticStrangSplitting <: AbstractTimeIntegrator
     viscous_substep::Bool

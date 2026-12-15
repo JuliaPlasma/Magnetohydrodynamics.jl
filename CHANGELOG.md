@@ -70,8 +70,10 @@ so that a compat-only bump can be told apart from an interface change.
   that solve. `IntegratorCache` has one field for the JVP calls, `last_jvp_calls`: those of every
   solve of the last `step!`, a discarded one included, and 0 for a direct solver. `step!` of every
   integrator sets it and `integrate!` adds it on every step, so `total_jvp_calls` is unchanged. The
-  field is undocumented and was never released. The computed states do not change, and a warm
-  `step!` and `integrate!` still allocate 0 B.
+  field has no docstring of its own and was never released. The docstring of
+  `MetriplecticStrangSplitting` now states what the status of its `step!` counts and what
+  `last_jvp_calls` holds. The computed states do not change, and a warm `step!` and `integrate!`
+  still allocate 0 B.
 
 - **`MetriplecticMHDPreconditioner` scales both `MetriplecticStrangSplitting` substeps at the
   iterate's density.** Both substep residuals apply ``S_m`` at the new density ``m_x``, as the
