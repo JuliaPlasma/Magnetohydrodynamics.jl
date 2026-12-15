@@ -4028,7 +4028,18 @@ end
         u_ref = copy(u)
         st_ref = step!(u_ref, c_ref)
         @test st_ref.code == GeometricSolvers.SUCCESS
-        jvp_ref = c_ref.params.last_jvp_calls
+        jvp_ref = c_ref.last_jvp_calls
+
+        # The retry, independently: a fresh solver from the state.
+        c_retry = strang_cache(PreviousState())
+        x_retry = copy(u)
+        p_retry = c_retry.params.rev_params
+        copyto!(p_retry.u_prev, u)
+        p_retry.dt = dt
+        _, st_retry = GeometricSolvers.solve!(c_retry.solver, x_retry, p_retry)
+        @test st_retry.code == GeometricSolvers.SUCCESS
+        jvp_retry = Int(GeometricSolvers.jvp_calls(c_retry.solver))
+        @test jvp_ref == jvp_retry
 
         u_before = copy(u)
         r = integrate!(u, c, 1)
@@ -4036,6 +4047,110 @@ end
         @test u != u_before
         @test isapprox(u, u_ref; rtol = 8 * eps(T))
         @test r.total_jvp_calls == jvp_first + jvp_ref
+        @test c.last_jvp_calls == jvp_first + jvp_retry
         @test r.total_iterations == st_first.iterations + st_ref.iterations
+        # The returned status counts the calls of the discarded solve and of the retry.
+        @test r.status.f_calls == st_first.f_calls + st_retry.f_calls
+        @test r.status.jvp_calls == jvp_first + jvp_retry
+    end
+end
+
+@testset "MetriplecticStrangSplitting: the status counts the calls of the solves of its step (Float64 & Float32)" begin
+    for T in (Float64, Float32)
+        mR, mZ = _mt4_meshes(T, 4, 4)
+        dt = convert(T, 0.04)
+        abstol = T === Float64 ? 1e-13 : 2.0f-6
+        mod = MetriplecticMHDPotential(
+            mR, mZ, 2; dissipation = JorekViscosity(convert(T, 0.08)))
+        u0 = _mt4_blob_state(mod; phi0 = convert(T, 0.05), vp_amp = convert(T, 0.04))
+        function strang_cache(; kwargs...)
+            pc = MetriplecticMHDPreconditioner(mod)
+            ls = GMRES(; maxiter = 100, restart = 50, flexible = true,
+                preconditioner = pc, forcing = EisenstatWalkerChoice2())
+            return init_integrator(mod, MetriplecticStrangSplitting(), u0, dt;
+                linsolve = ls, f_abstol = abstol, kwargs...)
+        end
+
+        # The three solves of a step, independently, on the solvers of a fresh cache: the
+        # dissipative half-step, the reversible step and the dissipative half-step.
+        c_ind = strang_cache()
+        p_diss = c_ind.params.diss_params
+        p_rev = c_ind.params.rev_params
+        diss_solver = c_ind.params.diss_solver
+        x1 = copy(u0)
+        copyto!(p_diss.u_prev, u0)
+        p_diss.dt = dt / 2
+        _, st1 = GeometricSolvers.solve!(diss_solver, x1, p_diss)
+        jvp1 = Int(GeometricSolvers.jvp_calls(diss_solver))
+        project_constraints!(x1, mod)
+        x2 = copy(x1)
+        copyto!(p_rev.u_prev, x1)
+        p_rev.dt = dt
+        _, st2 = GeometricSolvers.solve!(c_ind.solver, x2, p_rev)
+        jvp2 = Int(GeometricSolvers.jvp_calls(c_ind.solver))
+        project_constraints!(x2, mod)
+        x3 = copy(x2)
+        copyto!(p_diss.u_prev, x2)
+        _, st3 = GeometricSolvers.solve!(diss_solver, x3, p_diss)
+        jvp3 = Int(GeometricSolvers.jvp_calls(diss_solver))
+        project_constraints!(x3, mod)
+        @test all(st -> st.code == GeometricSolvers.SUCCESS, (st1, st2, st3))
+        @test all(>(0), (jvp1, jvp2, jvp3))
+
+        c = strang_cache()
+        u = copy(u0)
+        st = step!(u, c)
+        @test st.code == GeometricSolvers.SUCCESS
+        @test u != u0
+        @test isapprox(u, x3; rtol = 8 * eps(T))
+        @test st.f_calls == st1.f_calls + st2.f_calls + st3.f_calls
+        @test st.jvp_calls == jvp1 + jvp2 + jvp3
+        @test c.last_jvp_calls == jvp1 + jvp2 + jvp3
+
+        # A failed first dissipative half-step returns the status of its solve.
+        c_fail = strang_cache(; max_iterations = 1)
+        u = copy(u0)
+        st = step!(u, c_fail)
+        @test st.code == GeometricSolvers.MAXITERS
+        @test u == u0
+        c_ind1 = strang_cache(; max_iterations = 1)
+        p_diss = c_ind1.params.diss_params
+        x1 = copy(u0)
+        copyto!(p_diss.u_prev, u0)
+        p_diss.dt = dt / 2
+        _, st1 = GeometricSolvers.solve!(c_ind1.params.diss_solver, x1, p_diss)
+        jvp1 = Int(GeometricSolvers.jvp_calls(c_ind1.params.diss_solver))
+        @test st1.code == GeometricSolvers.MAXITERS
+        @test jvp1 > 0
+        @test st.f_calls == st1.f_calls
+        @test st.jvp_calls == jvp1
+        @test c_fail.last_jvp_calls == jvp1
+
+        # A failed reversible substep, with no dissipation, counts the calls of its solve.
+        mod0 = MetriplecticMHDPotential(mR, mZ, 2)
+        function strang_cache0()
+            pc = MetriplecticMHDPreconditioner(mod0)
+            ls = GMRES(; maxiter = 100, restart = 50, flexible = true,
+                preconditioner = pc, forcing = EisenstatWalkerChoice2())
+            return init_integrator(mod0, MetriplecticStrangSplitting(), u0, dt;
+                linsolve = ls, f_abstol = abstol, max_iterations = 1)
+        end
+        c_fail0 = strang_cache0()
+        u = copy(u0)
+        st = step!(u, c_fail0)
+        @test st.code == GeometricSolvers.MAXITERS
+        @test u == u0
+        c_ind0 = strang_cache0()
+        p_rev = c_ind0.params.rev_params
+        x2 = copy(u0)
+        copyto!(p_rev.u_prev, u0)
+        p_rev.dt = dt
+        _, st2 = GeometricSolvers.solve!(c_ind0.solver, x2, p_rev)
+        jvp2 = Int(GeometricSolvers.jvp_calls(c_ind0.solver))
+        @test st2.code == GeometricSolvers.MAXITERS
+        @test jvp2 > 0
+        @test st.f_calls == st2.f_calls
+        @test st.jvp_calls == jvp2
+        @test c_fail0.last_jvp_calls == jvp2
     end
 end

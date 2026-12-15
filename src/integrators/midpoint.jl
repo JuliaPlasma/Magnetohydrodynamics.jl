@@ -63,8 +63,9 @@ mutable struct IntegratorCache{
     solver::SLV
     history::_PredictorHistory{T, P}
     steps::Int
-    # Jacobian–vector products of a first solve that the last `step!` discarded for its retry
-    discarded_jvp_calls::Int
+    # Jacobian–vector products of every solve of the last `step!`, a discarded one included;
+    # 0 for a direct solver
+    last_jvp_calls::Int
 end
 
 Base.eltype(::IntegratorCache{T}) where {T} = T
@@ -639,7 +640,7 @@ function step!(
     dt_T = _validate_dt("step!", dt, T)
     _check_state_vec("step!", "u", u, cache.n, T)
     _check_cache_no_alias("step!", u, cache)
-    cache.discarded_jvp_calls = 0
+    cache.last_jvp_calls = 0
 
     if !all(isfinite, u)
         st = GeometricSolvers.SolverStatus{T}(
@@ -655,15 +656,19 @@ function step!(
     cache.params.dt = dt_T
     _predict_trial!(cache, u, dt_T)
 
+    is_mf = GeometricSolvers.matrix_free(cache.solver.method.linsolve)
     _, status = GeometricSolvers.solve!(cache.solver, cache.trial, cache.params)
     if status.code == GeometricSolvers.NONFINITE &&
        !(cache.history.predictor isa PreviousState) && cache.history.count > 0
-        if GeometricSolvers.matrix_free(cache.solver.method.linsolve)
-            cache.discarded_jvp_calls = Int(GeometricSolvers.jvp_calls(cache.solver))
+        if is_mf
+            cache.last_jvp_calls = Int(GeometricSolvers.jvp_calls(cache.solver))
         end
         _fill_previous_trial!(cache, u)
         _, retry = GeometricSolvers.solve!(cache.solver, cache.trial, cache.params)
         status = _add_discarded_solve(retry, status)
+    end
+    if is_mf
+        cache.last_jvp_calls += Int(GeometricSolvers.jvp_calls(cache.solver))
     end
 
     if status.code == GeometricSolvers.SUCCESS
@@ -726,7 +731,7 @@ function reset!(cache::IntegratorCache{T}, u0::AbstractVector) where {T}
     cache.params.dt = cache.dt
     _reset_history!(cache.history)
     cache.steps = 0
-    cache.discarded_jvp_calls = 0
+    cache.last_jvp_calls = 0
     return cache
 end
 
@@ -741,9 +746,9 @@ by `nsteps` implicit time steps of size `dt`, stopping early on solver failure w
 `throw_on_failure == false`.
 
 Returns a `NamedTuple` `(; status, steps, total_iterations, total_jvp_calls, converged)` where
-`total_jvp_calls` accumulates `GeometricSolvers.jvp_calls(cache.solver)` for matrix-free
-solvers, with the calls of a solve that a step discarded for its retry, and `0` for direct
-solvers.
+`total_jvp_calls` accumulates `GeometricSolvers.jvp_calls(cache.solver)` of every solve for
+matrix-free solvers, a solve that a step discarded for its retry included, and is `0` for
+direct solvers.
 """
 function integrate!(
         u::AbstractVector,
@@ -773,7 +778,6 @@ function integrate!(
         )
     end
 
-    is_mf = GeometricSolvers.matrix_free(cache.solver.method.linsolve)
     steps = 0
     total_iterations = 0
     total_jvp_calls = 0
@@ -781,10 +785,7 @@ function integrate!(
     for _ in 1:n_int
         status = step!(u, cache; dt = dt_T, throw_on_failure = throw_on_failure)
         total_iterations += Int(status.iterations)
-        if is_mf && (status.iterations > 0 || status.f_calls > 0)
-            total_jvp_calls += Int(GeometricSolvers.jvp_calls(cache.solver)) +
-                               cache.discarded_jvp_calls
-        end
+        total_jvp_calls += cache.last_jvp_calls
         if status.code == GeometricSolvers.SUCCESS
             steps += 1
         else

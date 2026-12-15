@@ -1984,7 +1984,6 @@ mutable struct _StrangParams{T, M <: MetriplecticMHDPotential{T}, SD}
     use_viscous_substep::Bool
     cg_maxiter::Int
     rayleigh_ritz::Bool
-    last_jvp_calls::Int
 end
 
 @inline function _check_params_no_alias(
@@ -2243,8 +2242,7 @@ function _build_solver(
         has_diss,
         use_vs,
         method.cg_maxiter,
-        method.rayleigh_ritz,
-        0
+        method.rayleigh_ritz
     )
     return params, rev_solver, n
 end
@@ -2265,7 +2263,7 @@ function _strang_rev_step!(
     if status.code == GeometricSolvers.NONFINITE &&
        !(cache.history.predictor isa PreviousState) && cache.history.count > 0
         if GeometricSolvers.matrix_free(cache.solver.method.linsolve)
-            cache.params.last_jvp_calls += Int(GeometricSolvers.jvp_calls(cache.solver))
+            cache.last_jvp_calls += Int(GeometricSolvers.jvp_calls(cache.solver))
         end
         copyto!(cache.trial, u_in)
         _, retry = GeometricSolvers.solve!(cache.solver, cache.trial, p_rev)
@@ -2275,17 +2273,35 @@ function _strang_rev_step!(
         copyto!(u_out, cache.trial)
         project_constraints!(u_out, cache.model)
         if !all(isfinite, u_out)
-            return GeometricSolvers.SolverStatus{T}(
-                GeometricSolvers.NONFINITE,
-                status.iterations,
-                T(NaN),
-                status.stepnorm,
-                status.step_failures,
-                status.promoted
-            )
+            return _strang_merged_status(GeometricSolvers.NONFINITE, T(NaN), status)
         end
     end
     return status
+end
+
+# A status of `step!` built from the substep statuses `sts`: the code and residual norm given, the
+# iterations, step failures and calls summed, the largest step norm, and promoted if any substep
+# was. The calls saturate at `typemax(Int16)`, as in every `SolverStatus`.
+@inline function _strang_merged_status(
+        code::GeometricSolvers.ReturnCode, fnorm::T,
+        sts::Vararg{GeometricSolvers.SolverStatus{T}, N}
+) where {T, N}
+    f_calls = Int16(min(sum(s -> Int(s.f_calls), sts), Int(typemax(Int16))))
+    jvp_calls = Int16(min(sum(s -> Int(s.jvp_calls), sts), Int(typemax(Int16))))
+    return GeometricSolvers.SolverStatus{T}(
+        code,
+        f_calls,
+        mapreduce(s -> s.iterations, +, sts),
+        fnorm,
+        maximum(s -> s.stepnorm, sts),
+        mapreduce(s -> s.step_failures, +, sts),
+        any(s -> s.promoted, sts),
+        false,
+        jvp_calls,
+        Int32(-1),
+        T(NaN),
+        T(NaN)
+    )
 end
 
 # Execute one dissipative half-step Phi_diss(dt_half): u_in -> u_out
@@ -2324,14 +2340,7 @@ function _strang_diss_halfstep!(
         copyto!(u_out, sp.diss_trial)
         project_constraints!(u_out, cache.model)
         if !all(isfinite, u_out)
-            return GeometricSolvers.SolverStatus{T}(
-                GeometricSolvers.NONFINITE,
-                status.iterations,
-                T(NaN),
-                status.stepnorm,
-                status.step_failures,
-                status.promoted
-            )
+            return _strang_merged_status(GeometricSolvers.NONFINITE, T(NaN), status)
         end
     end
     return status
@@ -2348,7 +2357,7 @@ function step!(
     _check_cache_no_alias("step!", u, cache)
 
     sp = cache.params
-    sp.last_jvp_calls = 0
+    cache.last_jvp_calls = 0
 
     if !all(isfinite, u)
         st = GeometricSolvers.SolverStatus{T}(
@@ -2371,7 +2380,7 @@ function step!(
     # 1. First dissipative half-step: u -> stage_buf
     st1 = _strang_diss_halfstep!(sp.stage_buf, cache, u, dt_half)
     if is_mf && diss_solver !== nothing
-        sp.last_jvp_calls += Int(GeometricSolvers.jvp_calls(diss_solver))
+        cache.last_jvp_calls += Int(GeometricSolvers.jvp_calls(diss_solver))
     end
     if st1.code != GeometricSolvers.SUCCESS
         if throw_on_failure
@@ -2384,52 +2393,31 @@ function step!(
     # 2. Reversible full step: stage_buf -> mid_buf
     st2 = _strang_rev_step!(sp.mid_buf, cache, sp.stage_buf, dt_T)
     if is_mf
-        sp.last_jvp_calls += Int(GeometricSolvers.jvp_calls(cache.solver))
+        cache.last_jvp_calls += Int(GeometricSolvers.jvp_calls(cache.solver))
     end
     if st2.code != GeometricSolvers.SUCCESS
         if throw_on_failure
             throw(ErrorException(
                 "step!: reversible substep failed (code = $(st2.code), iterations = $(st2.iterations))"))
         end
-        return GeometricSolvers.SolverStatus{T}(
-            st2.code,
-            st1.iterations + st2.iterations,
-            st2.fnorm,
-            max(st1.stepnorm, st2.stepnorm),
-            st1.step_failures + st2.step_failures,
-            st1.promoted || st2.promoted
-        )
+        return _strang_merged_status(st2.code, st2.fnorm, st1, st2)
     end
 
     # 3. Second dissipative half-step: mid_buf -> next_buf
     st3 = _strang_diss_halfstep!(cache.next_buf, cache, sp.mid_buf, dt_half)
     if is_mf && diss_solver !== nothing
-        sp.last_jvp_calls += Int(GeometricSolvers.jvp_calls(diss_solver))
+        cache.last_jvp_calls += Int(GeometricSolvers.jvp_calls(diss_solver))
     end
     if st3.code != GeometricSolvers.SUCCESS
         if throw_on_failure
             throw(ErrorException(
                 "step!: second dissipative half-step failed (code = $(st3.code), iterations = $(st3.iterations))"))
         end
-        return GeometricSolvers.SolverStatus{T}(
-            st3.code,
-            st1.iterations + st2.iterations + st3.iterations,
-            st3.fnorm,
-            max(st1.stepnorm, st2.stepnorm, st3.stepnorm),
-            st1.step_failures + st2.step_failures + st3.step_failures,
-            st1.promoted || st2.promoted || st3.promoted
-        )
+        return _strang_merged_status(st3.code, st3.fnorm, st1, st2, st3)
     end
 
     if !all(isfinite, cache.next_buf)
-        st_nf = GeometricSolvers.SolverStatus{T}(
-            GeometricSolvers.NONFINITE,
-            st1.iterations + st2.iterations + st3.iterations,
-            T(NaN),
-            max(st1.stepnorm, st2.stepnorm, st3.stepnorm),
-            st1.step_failures + st2.step_failures + st3.step_failures,
-            st1.promoted || st2.promoted || st3.promoted
-        )
+        st_nf = _strang_merged_status(GeometricSolvers.NONFINITE, T(NaN), st1, st2, st3)
         if throw_on_failure
             throw(ErrorException(
                 "step!: reconstructed state contains non-finite entries (status = NONFINITE)"))
@@ -2442,14 +2430,8 @@ function step!(
     _push_history!(cache.history, sp.stage_buf, dt_T)
     cache.steps += 1
 
-    return GeometricSolvers.SolverStatus{T}(
-        GeometricSolvers.SUCCESS,
-        st1.iterations + st2.iterations + st3.iterations,
-        max(st1.fnorm, st2.fnorm, st3.fnorm),
-        max(st1.stepnorm, st2.stepnorm, st3.stepnorm),
-        st1.step_failures + st2.step_failures + st3.step_failures,
-        st1.promoted || st2.promoted || st3.promoted
-    )
+    return _strang_merged_status(
+        GeometricSolvers.SUCCESS, max(st1.fnorm, st2.fnorm, st3.fnorm), st1, st2, st3)
 end
 
 function reset!(
@@ -2468,9 +2450,9 @@ function reset!(
     fill!(sp.stage_buf, zero(T))
     fill!(sp.mid_buf, zero(T))
     fill!(sp.diss_trial, zero(T))
-    sp.last_jvp_calls = 0
     _reset_history!(cache.history)
     cache.steps = 0
+    cache.last_jvp_calls = 0
     return cache
 end
 
@@ -2509,7 +2491,7 @@ function integrate!(
     for _ in 1:n_int
         status = step!(u, cache; dt = dt_T, throw_on_failure = throw_on_failure)
         total_iterations += Int(status.iterations)
-        total_jvp_calls += cache.params.last_jvp_calls
+        total_jvp_calls += cache.last_jvp_calls
         if status.code == GeometricSolvers.SUCCESS
             steps += 1
         else
