@@ -1036,6 +1036,9 @@
   JVP calls of the three substeps, and of a discarded solve before a `NONFINITE` retry, never
   reach `status.f_calls` or `status.jvp_calls`. The `total_jvp_calls` of `integrate!` is exact,
   because it reads `cache.params.last_jvp_calls`. A fix sums the saturated counts of the substep
-  statuses into each returned status.
+  statuses into each returned status. The same follow-up pull request replaces the two counters
+  of one quantity: `IntegratorCache` keeps one `last_jvp_calls` field, which every `step!` sets,
+  in place of the `discarded_jvp_calls` field of the midpoint family and the `last_jvp_calls`
+  of the Strang params. `integrate!` then adds that field on every step.
 - **kind:** defect
 - **found:** #31

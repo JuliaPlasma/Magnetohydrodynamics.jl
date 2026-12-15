@@ -3984,3 +3984,58 @@ end
             L_al, 1.0; workspace = ws_dm_al)
     end
 end
+
+@testset "MetriplecticStrangSplitting: a NONFINITE retry counts the discarded solve (Float64 & Float32)" begin
+    # The predictor history, shifted by `offset` from the state, gives the extrapolated guess.
+    # On this setup (4x4 uniform mesh, p = 2, no dissipation, blob state, dt = 0.04, flexible
+    # GMRES with MetriplecticMHDPreconditioner and EisenstatWalkerChoice2), an offset from 3 to
+    # 1e3 makes the first reversible solve stop NONFINITE after at least one iteration, in
+    # Float64 and Float32. At 1e4 it stops at the guess, before any JVP; at 0.1 and 1 it
+    # converges without a retry.
+    offset = 30
+    for T in (Float64, Float32)
+        mR, mZ = _mt4_meshes(T, 4, 4)
+        mod = MetriplecticMHDPotential(mR, mZ, 2)
+        u = _mt4_blob_state(mod; phi0 = convert(T, 0.05), vp_amp = convert(T, 0.04))
+        dt = convert(T, 0.04)
+        abstol = T === Float64 ? 1e-13 : 2.0f-6
+        function strang_cache(predictor)
+            pc = MetriplecticMHDPreconditioner(mod)
+            ls = GMRES(; maxiter = 100, restart = 50, flexible = true,
+                preconditioner = pc, forcing = EisenstatWalkerChoice2())
+            return init_integrator(mod, MetriplecticStrangSplitting(), u, dt;
+                linsolve = ls, predictor = predictor, f_abstol = abstol)
+        end
+        c = strang_cache(LinearExtrapolation())
+        @test integrate!(u, c, 2).converged
+        c.history.u1 .= u .- convert(T, offset)
+
+        # The discarded solve, independently: a fresh solver from the same extrapolated guess.
+        c_first = strang_cache(PreviousState())
+        guess = similar(u)
+        Magnetohydrodynamics._predict_at!(guess, u, c.history, dt, one(T))
+        p_first = c_first.params.rev_params
+        copyto!(p_first.u_prev, u)
+        p_first.dt = dt
+        _, st_first = GeometricSolvers.solve!(c_first.solver, guess, p_first)
+        @test st_first.code == GeometricSolvers.NONFINITE
+        @test st_first.iterations > 0
+        jvp_first = Int(GeometricSolvers.jvp_calls(c_first.solver))
+        @test jvp_first > 0
+
+        # The retry solves from the state, as a step without a predictor does: its reference.
+        c_ref = strang_cache(PreviousState())
+        u_ref = copy(u)
+        st_ref = step!(u_ref, c_ref)
+        @test st_ref.code == GeometricSolvers.SUCCESS
+        jvp_ref = c_ref.params.last_jvp_calls
+
+        u_before = copy(u)
+        r = integrate!(u, c, 1)
+        @test r.converged
+        @test u != u_before
+        @test isapprox(u, u_ref; rtol = 8 * eps(T))
+        @test r.total_jvp_calls == jvp_first + jvp_ref
+        @test r.total_iterations == st_first.iterations + st_ref.iterations
+    end
+end
