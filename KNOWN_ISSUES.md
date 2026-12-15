@@ -1026,24 +1026,19 @@
 - **kind:** defect
 - **found:** #30
 
-### K84 · The status that `MetriplecticStrangSplitting`'s `step!` returns reports `f_calls = 0` and `jvp_calls = 0`, except after a failed first dissipative solve
+### K85 · The non-finite check of `next_buf` in `step!` of `MetriplecticStrangSplitting` cannot be reached
 
-- **location:** `src/integrators/metriplectic_splitting.jl` `function step!(`
-- **evidence:** This `step!` builds its status with the 6-argument
-  `GeometricSolvers.SolverStatus{T}` constructor, which sets `f_calls` and `jvp_calls` to 0, on
-  success, after a failed reversible substep, after a failed second dissipative half-step and
-  after a non-finite state. The same holds for the non-finite return of
-  `src/integrators/metriplectic_splitting.jl` `function _strang_rev_step!(`. So the residual and
-  JVP calls of the substeps, and of a discarded solve before a `NONFINITE` retry, reach
-  `status.f_calls` and `status.jvp_calls` on none of these paths. The exception is a failed first
-  dissipative half-step: `step!` returns its status unchanged, and when the dissipative nonlinear
-  solve fails, `src/integrators/metriplectic_splitting.jl` `function _strang_diss_halfstep!(`
-  returns that solve's status, with that solve's call counts. Its viscous-substep path builds a
-  6-argument status, with 0 calls. The `total_jvp_calls` of `integrate!` is exact,
-  because it reads `cache.params.last_jvp_calls`. A fix sums the saturated counts of the substep
-  statuses into each returned status. The same follow-up pull request replaces the two counters
-  of one quantity: `IntegratorCache` keeps one `last_jvp_calls` field, which every `step!` sets,
-  in place of the `discarded_jvp_calls` field of the midpoint family and the `last_jvp_calls`
-  of the Strang params. `integrate!` then adds that field on every step.
-- **kind:** defect
-- **found:** #31
+- **location:** `src/integrators/metriplectic_splitting.jl` `if !all(isfinite, cache.next_buf)`
+- **evidence:** `step!` reaches the check only after the second dissipative half-step returns
+  `SUCCESS`, and every `SUCCESS` of `_strang_diss_halfstep!`
+  (`src/integrators/metriplectic_splitting.jl` `function _strang_diss_halfstep!(`) leaves a finite
+  `u_out`. Without dissipation it copies `mid_buf`, which `_strang_rev_step!` checks before it
+  returns `SUCCESS`. With a solver it checks `u_out` after `project_constraints!`. With
+  `viscous_substep = true`, `_viscous_substep_core!`
+  (`src/integrators/metriplectic_splitting.jl` `function _viscous_substep_core!(`) checks the input
+  state, and each of its three `SUCCESS` returns writes only the checked input, the checked
+  `pw.tmp_ps`, zeros, or `x`, `pw.tmp_ps` and `w.tmp_f2`, which it checks before the write. The
+  layout of `MetriplecticMHDPotential` holds no other field (`FieldLayout{4, 3, 1}`). No fixture
+  reaches the branch, so no test covers its status.
+- **kind:** dead code
+- **found:** #32

@@ -1400,14 +1400,14 @@ end
         @test r.status.f_calls == m.residuals - residuals
         @test r.total_jvp_calls > r_ref.total_jvp_calls
         @test r.total_iterations > r_ref.total_iterations
-        @test c.discarded_jvp_calls == m.jvps - r_ref.total_jvp_calls
+        @test c.last_jvp_calls == m.jvps
 
         # The next step does not count the discarded solve of the step before.
         m.jvps = 0
         r = integrate!(u, c, 1)
         @test r.converged
         @test r.total_jvp_calls == m.jvps
-        @test c.discarded_jvp_calls == 0
+        @test c.last_jvp_calls == m.jvps
 
         # A retry whose reconstructed state is non-finite returns the calls of both solves.
         u_before = copy(u)
@@ -1418,11 +1418,11 @@ end
         st = step!(u, c)
         @test st.code == GeometricSolvers.NONFINITE
         @test u == u_before
-        @test c.discarded_jvp_calls > 0
+        @test c.last_jvp_calls == m.jvps
         @test st.jvp_calls == m.jvps
         @test st.f_calls == m.residuals - residuals
 
         reset!(c, u_before)
-        @test c.discarded_jvp_calls == 0
+        @test c.last_jvp_calls == 0
     end
 end
