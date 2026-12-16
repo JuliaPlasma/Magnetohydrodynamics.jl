@@ -1530,7 +1530,7 @@ function reconnection_inertial_mhd(
     bx_fn = (x, y) -> zero(T)
     by_fn = (x, y) -> begin
         xi64 = Float64(sx * (convert(T, x) - xc))
-        s = 0.0
+        s = zero(Float64)
         @inbounds for k in 1:nf
             s += neg_k_ak[k] * sin(k * xi64)
         end
