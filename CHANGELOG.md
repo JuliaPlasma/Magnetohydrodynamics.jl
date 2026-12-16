@@ -42,7 +42,8 @@ so that a compat-only bump can be told apart from an interface change.
   `scripts/run_all_examples.jl` model group name from `dissipative_mhd` to `toroidal_mhd`.
 
 - **Dependency compatibility.** Tightened `[compat]` in `Project.toml` and `scripts/Project.toml`
-  to `SimpleSplines = "0.6"` (for `DeRhamComplex`) and `PoissonSolvers = "0.9.1"`.
+  to `SimpleSplines = "0.6"` (for `DeRhamComplex`) and `PoissonSolvers = "0.10.2"` (for
+  `PoissonSolvers.issolvable`).
 - **CI test groups and dependency compatibility.** Added `test/ci-groups.toml` splitting the test
   suite into five CI groups (`core`, `quality` with `once = ["quality"]`, `rmhd`, `slow`, and
   `integrators`) and moved the slow model, I/O, quality, and integrator test files out of `core`
@@ -50,6 +51,13 @@ so that a compat-only bump can be told apart from an interface change.
   `scripts/Project.toml` to `PoissonSolvers = "0.8, 0.9"` and `SimpleSplines = "0.4, 0.5, 0.6"`.
 
 ### Fixed
+
+- **`lamb_dipole(space; formulation = :coupled)` asks `PoissonSolvers.issolvable` which route
+  to take.** It caught every `ArgumentError` of `PoissonSolverSpline` and then projected the
+  lab-frame streamfunction, so any other `ArgumentError` of the constructor also selected that
+  projection. Now it projects only where the basis is not solvable, and every error of the
+  constructor propagates. The docstring states that `de` has no effect: with ψ = 0,
+  ψ̄ = ψ − de²Δψ = 0 for every `de`.
 
 - **A step that retries after a `NONFINITE` solve counts both solves.** When the solve from an
   extrapolated guess stops `NONFINITE`, `step!` solves again from the current state. The status it
