@@ -631,7 +631,8 @@ where ``r = \sqrt{(x - x_0)^2 + (y - y_0)^2}``, ``\cos\theta = (x - x_0)/r``, an
 ``\lambda R \approx 3.83170597020751231561`` is the first positive zero of ``J_1``.
 For `:coupled` states, ``\phi`` is obtained by solving ``-\Delta\phi = \omega`` on elliptic
 spaces, those whose basis `PoissonSolvers.issolvable` accepts (or by ``L^2``-projecting the
-``C^1`` lab-frame streamfunction on non-elliptic `FieldSpace` instances such as `Free` bases).
+``C^1`` lab-frame streamfunction on non-elliptic `FieldSpace` instances such as `Free ⊗ Free`
+or `Periodic ⊗ Free` bases).
 
 The `de` keyword is validated and has no effect: with ``\psi = 0``,
 ``\bar\psi = \psi - d_e^2 \Delta\psi = 0`` for every ``d_e``. It keeps the signature that the
