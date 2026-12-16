@@ -41,21 +41,21 @@ so that a compat-only bump can be told apart from an interface change.
   `docs/src/theory/toroidal_mhd.md`, and `docs/src/manual/toroidal_mhd.md`) and updated the
   `scripts/run_all_examples.jl` model group name from `dissipative_mhd` to `toroidal_mhd`.
 
-- **Dependency compatibility (compat-only change; no code changes).** `[compat]` in `Project.toml`
-  and `scripts/Project.toml` is `PoissonSolvers = "0.10.3"` and `SimpleSplines = "0.6.2"`.
-  SimpleSplines 0.6 is needed for `DeRhamComplex`, and 0.6.2 is the floor that PoissonSolvers 0.9.2
-  and later require, so a lower SimpleSplines floor could not be installed together with the
-  PoissonSolvers floor. PoissonSolvers 0.10.3 refuses B-spline bases of degree 0 on any axis:
+- **Dependency compatibility.** `[compat]` in `Project.toml` and `scripts/Project.toml` is
+  `PoissonSolvers = "0.10.3"` and `SimpleSplines = "0.6.2"`. SimpleSplines 0.6 is needed for
+  `DeRhamComplex`, and 0.6.2 is the floor that PoissonSolvers 0.9.2 and later require, so a lower
+  SimpleSplines floor could not be installed together with the PoissonSolvers floor.
+  PoissonSolvers 0.10.3 refuses B-spline bases of degree 0 on any axis:
   `PoissonSolvers.issolvable` is false, and `PoissonSolverSpline` and `HelmholtzSolverSpline` with
   `β > 0` raise an `ArgumentError`. Earlier versions accepted some such bases and returned
   non-finite or wrong, non-convergent solutions without an error. PoissonSolvers 0.10.0 also
   refuses a right-hand side or result of another element type in `solve`/`solve!`. Every model
   builds its PoissonSolvers solvers on bases of degree >= 1, so behaviour is unchanged for
   supported inputs.
-- **CI test groups.** Added `test/ci-groups.toml` splitting the test
-  suite into five CI groups (`core`, `quality` with `once = ["quality"]`, `rmhd`, `slow`, and
-  `integrators`) and moved the slow model, I/O, quality, and integrator test files out of `core`
-  in `test/runtests.jl` (closing `K8` and `K10`).
+- **CI test groups.** Added `test/ci-groups.toml` splitting the test suite into seven CI groups
+  (`core`, `quality`, `rmhd`, `slow`, `integrators`, `metriplectic`, and `metriplectic2`, with
+  `once = ["quality", "metriplectic", "metriplectic2"]`) and moved the slow model, I/O, quality,
+  and integrator test files out of `core` in `test/runtests.jl` (closing `K8` and `K10`).
 
 ### Fixed
 
