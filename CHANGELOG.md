@@ -41,6 +41,17 @@ so that a compat-only bump can be told apart from an interface change.
   `docs/src/theory/toroidal_mhd.md`, and `docs/src/manual/toroidal_mhd.md`) and updated the
   `scripts/run_all_examples.jl` model group name from `dissipative_mhd` to `toroidal_mhd`.
 
+- **Dependency compatibility (compat-only change; no code changes).** Raised `[compat]` in
+  `Project.toml` and `scripts/Project.toml` from `PoissonSolvers = "0.9.1"` to `"0.10.3"` and from
+  `SimpleSplines = "0.6"` to `"0.6.2"`. PoissonSolvers 0.10.3 refuses B-spline bases of degree 0 on
+  any axis: `PoissonSolvers.issolvable` is false, and `PoissonSolverSpline` and
+  `HelmholtzSolverSpline` with `β > 0` raise an `ArgumentError`. Earlier versions returned
+  non-finite or wrong, non-convergent solutions for such bases without an error. PoissonSolvers
+  0.10.0 also refuses a right-hand side or result of another element type in `solve`/`solve!`.
+  `SimpleSplines = "0.6.2"` is the floor
+  that PoissonSolvers 0.9.2 and later require, so the previous `0.6` floor could not be installed
+  together with the new PoissonSolvers floor. Every model builds its PoissonSolvers solvers on
+  bases of degree >= 1, so behaviour is unchanged for supported inputs.
 - **Dependency compatibility.** Tightened `[compat]` in `Project.toml` and `scripts/Project.toml`
   to `SimpleSplines = "0.6"` (for `DeRhamComplex`) and `PoissonSolvers = "0.9.1"`.
 - **CI test groups and dependency compatibility.** Added `test/ci-groups.toml` splitting the test
