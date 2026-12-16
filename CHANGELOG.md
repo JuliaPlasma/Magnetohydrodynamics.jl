@@ -42,8 +42,10 @@ so that a compat-only bump can be told apart from an interface change.
   `scripts/run_all_examples.jl` model group name from `dissipative_mhd` to `toroidal_mhd`.
 
 - **Dependency compatibility.** Tightened `[compat]` in `Project.toml` and `scripts/Project.toml`
-  to `SimpleSplines = "0.6"` (for `DeRhamComplex`) and `PoissonSolvers = "0.10.2"` (for
-  `PoissonSolvers.issolvable`).
+  to `SimpleSplines = "0.6.2"` and `PoissonSolvers = "0.10.2"` (for `PoissonSolvers.issolvable`).
+  `DeRhamComplex` needs SimpleSplines 0.6, and PoissonSolvers 0.10.2 itself requires SimpleSplines
+  0.6.2, so 0.6.2 is the lowest version that resolves; a lower bound of 0.6.0 cannot be installed
+  together with the PoissonSolvers bound.
 - **CI test groups and dependency compatibility.** Added `test/ci-groups.toml` splitting the test
   suite into five CI groups (`core`, `quality` with `once = ["quality"]`, `rmhd`, `slow`, and
   `integrators`) and moved the slow model, I/O, quality, and integrator test files out of `core`
