@@ -58,46 +58,6 @@ function _IdealMHDWorkspace(
     )
 end
 
-function _check_ideal_mhd_bc(V0::SimpleSplines.TensorProductBasis)
-    bx, by = SimpleSplines.bases(V0)
-    bcx = SimpleSplines.boundary(bx)
-    bcy = SimpleSplines.boundary(by)
-    if bcx isa SimpleSplines.Periodic && bcy isa SimpleSplines.Periodic
-        return true
-    elseif bcx == (SimpleSplines.Dirichlet(), SimpleSplines.Dirichlet()) &&
-           bcy == (SimpleSplines.Dirichlet(), SimpleSplines.Dirichlet())
-        return false
-    end
-    throw(ArgumentError(
-        "IdealMHD: unsupported boundary conditions ($bcx, $bcy); expected Periodic() on " *
-        "both axes or homogeneous Dirichlet() on both axes"))
-end
-
-function _validate_ideal_nq(nq)
-    nq === nothing && return nothing
-    if nq isa Bool
-        throw(ArgumentError(
-            "IdealMHD: nq must be nothing, a positive Integer (not Bool), or a 2-tuple of positive Integers, got $(repr(nq))"))
-    elseif nq isa Integer
-        (nq >= 1 && nq <= typemax(Int)) || throw(ArgumentError(
-            "IdealMHD: nq must be a positive Integer in 1:$(typemax(Int)), got $(repr(nq))"))
-        return Int(nq)
-    elseif nq isa Tuple
-        length(nq) == 2 || throw(ArgumentError(
-            "IdealMHD: nq tuple must have length 2, got length $(length(nq))"))
-        a, b = nq
-        if !(a isa Integer) || a isa Bool || a < 1 || a > typemax(Int) ||
-           !(b isa Integer) || b isa Bool || b < 1 || b > typemax(Int)
-            throw(ArgumentError(
-                "IdealMHD: nq tuple entries must be positive Integers (not Bool), got $(repr(nq))"))
-        end
-        return (Int(a), Int(b))
-    else
-        throw(ArgumentError(
-            "IdealMHD: nq must be nothing, a positive Integer, or a 2-tuple of positive Integers, got $(repr(nq))"))
-    end
-end
-
 @doc raw"""
     IdealMHD(dr::SimpleSplines.DeRhamComplex{T})
     IdealMHD(V0::SimpleSplines.TensorProductBasis{T, 2}; nq = nothing)
@@ -134,7 +94,7 @@ julia> (dynamical_fields(m), algebraic_fields(m), has_gauge(m))
 ((:vx, :vy, :bx, :by), (:p,), true)
 ```
 """
-struct IdealMHD{T} <: AbstractFieldModel
+struct IdealMHD{T} <: _AbstractDeRhamMHDModel{T}
     complex::SimpleSplines.DeRhamComplex{T}
     space::MultiFieldSpace{T}
     layout::FieldLayout{5, 4, 1}
@@ -180,7 +140,7 @@ end
 function IdealMHD(dr::SimpleSplines.DeRhamComplex{T}) where {T}
     dr.form === :curl || throw(ArgumentError(
         "IdealMHD: DeRhamComplex must have form === :curl, got $(repr(dr.form))"))
-    periodic = _check_ideal_mhd_bc(dr.V0)
+    periodic = _check_derham_mhd_bc(IdealMHD, dr.V0)
     gauge = periodic
 
     qx0, qy0 = SimpleSplines.quadratures(dr.Q0)
@@ -280,8 +240,8 @@ function IdealMHD(dr::SimpleSplines.DeRhamComplex{T}) where {T}
 end
 
 function IdealMHD(V0::SimpleSplines.TensorProductBasis{T, 2}; nq = nothing) where {T}
-    _check_ideal_mhd_bc(V0)
-    nqs = _validate_ideal_nq(nq)
+    _check_derham_mhd_bc(IdealMHD, V0)
+    nqs = _validate_derham_nq(IdealMHD, nq)
     dr = SimpleSplines.DeRhamComplex(V0; form = :curl, nq = nqs, dmax = 1)
     return IdealMHD(dr)
 end
@@ -293,35 +253,8 @@ layout(model::IdealMHD) = model.layout
 has_gauge(model::IdealMHD) = model.gauge
 
 # ---------------------------------------------------------------------------
-# Internal vector guard helpers for IdealMHD
+# Workspace for IdealMHD
 # ---------------------------------------------------------------------------
-
-@inline function _check_ideal_unary(
-        fn::String, out_name::String, out::AbstractVector,
-        model::IdealMHD{T}, u::AbstractVector
-) where {T}
-    n = state_length(model)
-    _check_vec(fn, out_name, out, n)
-    _check_vec(fn, "u", u, n)
-    _arrays_alias(out, u) && _throw_rmhd_alias(fn, "u")
-    R = promote_type(T, eltype(u))
-    promote_type(eltype(out), R) === eltype(out) || _throw_rmhd_narrow(fn, eltype(out), R)
-    return R
-end
-
-@inline function _check_ideal_jvp(
-        Jv::AbstractVector, model::IdealMHD{T}, u::AbstractVector, v::AbstractVector
-) where {T}
-    n = state_length(model)
-    _check_vec("jvp!", "Jv", Jv, n)
-    _check_vec("jvp!", "u", u, n)
-    _check_vec("jvp!", "v", v, n)
-    _arrays_alias(Jv, u) && _throw_rmhd_alias("jvp!", "u")
-    _arrays_alias(Jv, v) && _throw_rmhd_alias("jvp!", "v")
-    R = promote_type(T, eltype(u), eltype(v))
-    promote_type(eltype(Jv), R) === eltype(Jv) || _throw_rmhd_narrow("jvp!", eltype(Jv), R)
-    return R
-end
 
 @inline function _ideal_workspace(model::IdealMHD{T}, ::Type{R}) where {T, R}
     if R === T
@@ -341,7 +274,7 @@ end
 function mass_apply!(
         out::AbstractVector, model::IdealMHD{T}, u::AbstractVector
 ) where {T}
-    R = _check_ideal_unary("mass_apply!", "out", out, model, u)
+    R = _check_derham_unary("mass_apply!", "out", out, model, u)
     n = state_length(model)
     lay = model.layout
     nf = length(lay)
@@ -405,29 +338,6 @@ end
     return nothing
 end
 
-@inline function _weak_div!(
-        out::AbstractMatrix,
-        model::IdealMHD,
-        w::_IdealMHDWorkspace,
-        ux::AbstractMatrix,
-        uy::AbstractMatrix,
-        ::Type{R}
-) where {R}
-    LinearAlgebra.mul!(w.gpx, model.M_mx, ux)
-    LinearAlgebra.mul!(w.mvx, w.gpx, model.M_byT)
-    LinearAlgebra.mul!(out, model.DxT, w.mvx)
-    LinearAlgebra.mul!(w.gpy, model.M_bx, uy)
-    LinearAlgebra.mul!(w.mvy, w.gpy, model.M_myT)
-    LinearAlgebra.mul!(out, w.mvy, model.Dy, one(R), one(R))
-    return out
-end
-
-function _weak_div(model::IdealMHD, ux::AbstractMatrix, uy::AbstractMatrix)
-    mux = model.M_mx * ux * model.M_byT
-    muy = model.M_bx * uy * model.M_myT
-    return model.DxT * mux + muy * model.Dy, mux, muy
-end
-
 # ---------------------------------------------------------------------------
 # residual!
 # ---------------------------------------------------------------------------
@@ -435,7 +345,7 @@ end
 function residual!(
         r::AbstractVector, model::IdealMHD{T}, u::AbstractVector
 ) where {T}
-    R = _check_ideal_unary("residual!", "r", r, model, u)
+    R = _check_derham_unary("residual!", "r", r, model, u)
     n = state_length(model)
     lay = model.layout
     nf = length(lay)
@@ -506,7 +416,7 @@ function jvp!(
         u::AbstractVector,
         v::AbstractVector
 ) where {T}
-    R = _check_ideal_jvp(Jv, model, u, v)
+    R = _check_derham_jvp(Jv, model, u, v)
     n = state_length(model)
     lay = model.layout
     nf = length(lay)
@@ -984,7 +894,7 @@ mutable struct IdealMHDPreconditioner{
     M1Y <: SimpleSplines.KroneckerMass{T, 2},
     PS,
     WK <: _IdealMHDPrecondWorkspace{T}
-}
+} <: _AbstractDeRhamMHDPreconditioner{T}
     model::IdealMHD{T}
     M1x_op::M1X
     M1y_op::M1Y
@@ -1027,54 +937,7 @@ end
     throw(ArgumentError("apply_preconditioner!: z must not alias r"))
 end
 
-function GeometricSolvers.refresh!(
-        pc::IdealMHDPreconditioner{T}, u::AbstractVector, c
-) where {T}
-    n = state_length(pc.model)
-    _check_pc_vec("refresh!", "u", u, n, T)
-    if !(c isa Real) || c isa Bool || !isfinite(c) || c <= 0
-        _throw_ideal_pc_c(c, T)
-    end
-    c_T = convert(T, c)
-    if !isfinite(c_T) || c_T <= zero(T)
-        _throw_ideal_pc_c(c, T)
-    end
-    pc.c = c_T
-    pc.ready = true
-    return nothing
-end
-
-function GeometricSolvers.refresh!(
-        pc::IdealMHDPreconditioner{T}, prob, x::AbstractVector, Fx, p
-) where {T}
-    if !(hasproperty(p, :model) && hasproperty(p, :u_prev) && hasproperty(p, :dt))
-        _throw_pc_params()
-    end
-    p.model === pc.model || _throw_pc_model_mismatch()
-    _check_one_stage_pc("IdealMHDPreconditioner", p)
-
-    dt = p.dt
-    if !(dt isa Real) || dt isa Bool || !isfinite(dt) || dt <= 0
-        _throw_pc_dt(dt, T)
-    end
-    dt_T = convert(T, dt)
-    c = dt_T * inv(convert(T, 2))
-    if !isfinite(c) || c <= zero(T)
-        _throw_pc_dt(dt, T)
-    end
-
-    u_prev = p.u_prev
-    u_prev isa AbstractVector || _throw_pc_params()
-    n = state_length(pc.model)
-    _check_pc_vec("refresh!", "x", x, n, T)
-    _check_pc_vec("refresh!", "u_prev", u_prev, n, T)
-
-    pc.c = c
-    pc.ready = true
-    return nothing
-end
-
-function _apply_ideal_precond!(
+function _apply_derham_precond!(
         z::AbstractVector{T},
         pc::IdealMHDPreconditioner{T},
         model::IdealMHD{T},
@@ -1138,59 +1001,9 @@ function _apply_ideal_precond!(
     return z
 end
 
-function GeometricSolvers.apply_preconditioner!(
-        z::AbstractVector, pc::IdealMHDPreconditioner{T}, r::AbstractVector
-) where {T}
-    pc.ready || _throw_pc_not_refreshed()
-    n = state_length(pc.model)
-    _check_pc_vec("apply_preconditioner!", "z", z, n, T)
-    _check_pc_vec("apply_preconditioner!", "r", r, n, T)
-    _arrays_alias(z, r) && _throw_ideal_pc_alias()
-
-    all_zero = true
-    @inbounds for i in eachindex(r)
-        ri = r[i]
-        if !isfinite(ri)
-            fill!(z, T(NaN))
-            return z
-        end
-        if !iszero(ri)
-            all_zero = false
-        end
-    end
-    if all_zero
-        fill!(z, zero(T))
-        return z
-    end
-    return _apply_ideal_precond!(z, pc, pc.model, r)
-end
-
 # ---------------------------------------------------------------------------
 # Benchmark initial conditions for 2D Ideal MHD
 # ---------------------------------------------------------------------------
-
-function _ideal_domain_extents(model::IdealMHD{T}) where {T}
-    bx, by = SimpleSplines.bases(model.complex.V0)
-    dx = SimpleSplines.domain(bx)
-    dy = SimpleSplines.domain(by)
-    xmin = convert(T, SimpleSplines.leftendpoint(dx))
-    xmax = convert(T, SimpleSplines.rightendpoint(dx))
-    ymin = convert(T, SimpleSplines.leftendpoint(dy))
-    ymax = convert(T, SimpleSplines.rightendpoint(dy))
-    return xmin, xmax, ymin, ymax
-end
-
-# Leray/Hodge weak divergence projection: U <- U - G * phi with K0 * phi = G' * M1 * U
-function _project_weak_divfree!(
-        ux::AbstractMatrix{T}, uy::AbstractMatrix{T}, model::IdealMHD{T}
-) where {T}
-    rhs, _, _ = _weak_div(model, ux, uy)
-    phi = Matrix{T}(undef, size(model.complex.V0))
-    PoissonSolvers.solve!(phi, model.poisson_solver, rhs)
-    ux .-= model.Dx * phi
-    uy .-= phi * model.DyT
-    return nothing
-end
 
 function _check_ideal_variant(fn::String, variant::Symbol, v1::Symbol, v2::Symbol)
     if variant !== v1 && variant !== v2
@@ -1278,7 +1091,7 @@ function alfven_wave_ideal_mhd(
     B0_T = _validate_bench_real("alfven_wave_ideal_mhd", "B0", B0, T)
     A_T = _validate_bench_real("alfven_wave_ideal_mhd", "amplitude", amplitude, T)
     P0_T = _validate_bench_real("alfven_wave_ideal_mhd", "P0", P0, T)
-    xmin, xmax, _, _ = _ideal_domain_extents(model)
+    xmin, xmax, _, _ = _derham_domain_extents(model)
     kx = convert(T, 2π) / (xmax - xmin)
     return _assemble_ideal_state(
         model,
@@ -1310,7 +1123,7 @@ function orszag_tang_ideal_mhd(
         P0 = convert(T, 0.1)
 ) where {T}
     P0_T = _validate_bench_real("orszag_tang_ideal_mhd", "P0", P0, T)
-    xmin, xmax, ymin, ymax = _ideal_domain_extents(model)
+    xmin, xmax, ymin, ymax = _derham_domain_extents(model)
     two_pi = convert(T, 2π)
     sx = two_pi / (xmax - xmin)
     sy = two_pi / (ymax - ymin)
@@ -1361,7 +1174,7 @@ function loop_advection_ideal_mhd(
     vy_T = _validate_bench_real("loop_advection_ideal_mhd", "vy", vy, T)
     P0_T = _validate_bench_real("loop_advection_ideal_mhd", "P0", P0, T)
 
-    xmin, xmax, ymin, ymax = _ideal_domain_extents(model)
+    xmin, xmax, ymin, ymax = _derham_domain_extents(model)
     Lx = xmax - xmin
     Ly = ymax - ymin
     xc = (xmin + xmax) / convert(T, 2)
@@ -1424,7 +1237,7 @@ function current_sheet_ideal_mhd(
         "current_sheet_ideal_mhd", "beta", beta, T; positive = true)
     P0_T = _validate_bench_real("current_sheet_ideal_mhd", "P0", P0, T)
 
-    xmin, xmax, ymin, ymax = _ideal_domain_extents(model)
+    xmin, xmax, ymin, ymax = _derham_domain_extents(model)
     Lx = xmax - xmin
     Ly = ymax - ymin
     two = convert(T, 2)
