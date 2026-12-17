@@ -1058,3 +1058,19 @@
   (`src/models/rmhd.jl` `poisson_solver = PoissonSolvers.PoissonSolverSpline(b)`).
 - **kind:** upstream
 - **found:** #33
+
+### K92 · The `ImplicitMidpoint` Jacobian fills give a wrong Jacobian when `x` aliases a buffer of the step parameters
+
+- **location:** `src/integrators/midpoint.jl` `function _midpoint_dense_jac!(`
+- **evidence:** Both midpoint fills compute column `k` as `_midpoint_jvp!(p.col_buf, x, p.e_k, p)`
+  (the column loops `_jac_from_jvp!`), and `_midpoint_jvp!` computes `p.u_mid = p.u_prev / 2 +
+  x / 2` again in every column and writes `p.res_buf` and `p.col_buf`. When `x` is `p.u_mid`,
+  `p.col_buf` or `p.res_buf`, the first column overwrites `x`, and the later columns linearise at
+  another state. On the 4×4 `p = 2` periodic `ReducedMHD` with
+  `u_prev = 0.9 * orszag_tang(m)` and `x = orszag_tang(m)` written into the buffer, the dense
+  Jacobian differs from a fill that computes `u_mid` once by a relative `9.4e-4` (`u_mid`) and
+  `9.5e-3` (`col_buf`, `res_buf`). GeometricSolvers passes its own iterate as `x`, and `step!`
+  refuses a state that aliases any of these buffers, so no caller of the package reaches this
+  input; the fills are internal callbacks.
+- **kind:** found late
+- **found:** 2026-12-17 (the decision that the midpoint column goes through `_midpoint_jvp!`)
