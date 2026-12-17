@@ -270,10 +270,10 @@ end
                         pc, nothing, u0, u0, (; model = m, u_prev = u0, dt = 1e40)
                     )
                 end
-                @test_throws DimensionMismatch GeometricSolvers.refresh!(
+                @test_throws r"^DimensionMismatch: refresh!: x has length" GeometricSolvers.refresh!(
                     pc, nothing, zeros(T, n + 1), u0, p_good
                 )
-                @test_throws DimensionMismatch GeometricSolvers.refresh!(
+                @test_throws r"^DimensionMismatch: refresh!: u_prev has length" GeometricSolvers.refresh!(
                     pc, nothing, u0, u0, (;
                         model = m, u_prev = zeros(T, n - 1), dt = T(0.1))
                 )
@@ -320,10 +320,10 @@ end
 
                 # apply_preconditioner! structural guards run before mutating z
                 fill!(z, T(9.5))
-                @test_throws DimensionMismatch GeometricSolvers.apply_preconditioner!(
+                @test_throws r"^DimensionMismatch: apply_preconditioner!: z has length" GeometricSolvers.apply_preconditioner!(
                     zeros(T, n - 1), pc, v
                 )
-                @test_throws DimensionMismatch GeometricSolvers.apply_preconditioner!(
+                @test_throws r"^DimensionMismatch: apply_preconditioner!: v has length" GeometricSolvers.apply_preconditioner!(
                     z, pc, zeros(T, n + 1)
                 )
                 @test all(==(T(9.5)), z)
