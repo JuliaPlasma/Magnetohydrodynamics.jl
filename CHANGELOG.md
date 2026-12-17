@@ -45,12 +45,16 @@ so that a compat-only bump can be told apart from an interface change.
   `PoissonSolvers = "0.10.3"` and `SimpleSplines = "0.6.2"`. SimpleSplines 0.6 is needed for
   `DeRhamComplex`, and 0.6.2 is the floor that PoissonSolvers 0.9.2 and later require, so a lower
   SimpleSplines floor could not be installed together with the PoissonSolvers floor.
+  `PoissonSolvers.issolvable`, which `lamb_dipole` asks, is new in PoissonSolvers 0.10.2.
   PoissonSolvers 0.10.3 refuses B-spline bases of degree 0 on any axis:
   `PoissonSolvers.issolvable` is false, and `PoissonSolverSpline` and `HelmholtzSolverSpline` with
   `β > 0` raise an `ArgumentError`. Earlier versions accepted some such bases and returned
-  non-finite or wrong, non-convergent solutions without an error. PoissonSolvers 0.10.0 also
-  refuses a right-hand side or result of another element type in `solve`/`solve!`. Every model
-  builds its PoissonSolvers solvers on bases of degree >= 1, so behaviour is unchanged for
+  non-finite or wrong, non-convergent solutions without an error. So `lamb_dipole(space;
+  formulation = :coupled)` on a periodic `FieldSpace` of degree 0 now projects the lab-frame
+  streamfunction and returns a finite state, where it returned a non-finite `phi` (`K86`, now
+  closed), and `ReducedMHD` refuses such a space with an `ArgumentError`. PoissonSolvers 0.10.0
+  also refuses a right-hand side or result of another element type in `solve`/`solve!`. Every
+  model builds its PoissonSolvers solvers on bases of degree >= 1, so behaviour is unchanged for
   supported inputs.
 - **CI test groups.** Added `test/ci-groups.toml` splitting the test suite into seven CI groups
   (`core`, `quality`, `rmhd`, `slow`, `integrators`, `metriplectic`, and `metriplectic2`, with
@@ -58,6 +62,13 @@ so that a compat-only bump can be told apart from an interface change.
   and integrator test files out of `core` in `test/runtests.jl` (closing `K8` and `K10`).
 
 ### Fixed
+
+- **`lamb_dipole(space; formulation = :coupled)` asks `PoissonSolvers.issolvable` which route
+  to take.** It caught every `ArgumentError` of `PoissonSolverSpline` and then projected the
+  lab-frame streamfunction, so any other `ArgumentError` of the constructor also selected that
+  projection. Now it projects only where the basis is not solvable, and every error of the
+  constructor propagates. The docstring states that `de` has no effect: with ψ = 0,
+  ψ̄ = ψ − de²Δψ = 0 for every `de`.
 
 - **A step that retries after a `NONFINITE` solve counts both solves.** When the solve from an
   extrapolated guess stops `NONFINITE`, `step!` solves again from the current state. The status it
