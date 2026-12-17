@@ -308,9 +308,9 @@
 
 ### K30 · Three extreme-parameter `ToroidalMHDPotential` and `ToroidalMHDPreconditioner` edge probes were not run in final review
 
-- **location:** `src/solvers/toroidal_preconditioner.jl`
+- **location:** `src/solvers/elliptic_pcg.jl`
   `inv_sqrt_nR3 = _inv_sqrt_nR3(model.n_bg, model.R0)`,
-  `pc::ToroidalMHDPreconditioner{T}, prob, x::AbstractVector, Fx, p`, `src/models/toroidal_mhd.jl`
+  `pc::_AbstractCongruentPreconditioner{T}, prob, x::AbstractVector, Fx, p`, `src/models/toroidal_mhd.jl`
   `# verify_structure hooks for ToroidalMHDPotential and ToroidalMHDClebsch`
 - **evidence:** Five-argument `refresh!` at `dt = floatmin(T) / 2`, `ToroidalMHDPreconditioner`
   on a tiny-`n_bg` model near `inv_sqrt_nR3` overflow/underflow, and `verify_structure` at
@@ -343,20 +343,6 @@
   and computing intermediate products in `Float64` rather than `BigFloat`.
 - **kind:** found late
 - **found:** 2026-12-05 (`ToroidalMHDPotential` and `ToroidalMHDClebsch` vector and precision guards clauses)
-
-### K33 · `_eval_congruent_scaling!` overflows `inv(n_bg)` in `Float32` for subnormal `n_bg`
-
-- **location:** `src/solvers/toroidal_preconditioner.jl` `inv_nbg = inv(n_bg)`,
-  `d_val = ((nv * inv_nbg)^neg_exp) * inv_sqrt_nR3`
-- **evidence:** `_eval_congruent_scaling!` computes `inv_nbg = inv(n_bg)` and
-  `((nv * inv_nbg)^neg_exp) * inv_sqrt_nR3`, overflowing `Float32` to `Inf32` for subnormal
-  `n_bg < 1 / floatmax(Float32) ≈ 2.94f-39` even when `nv / n_bg` is `O(1)`. With
-  `n_bg = 1.0f-39` and `T_bg = 1.0f12`, `project_constraints!` throws
-  `ArgumentError: project_constraints!: congruent density scaling overflowed or underflowed in Float32 for n = 1.216375e-39`,
-  whereas `n_bg = 1.0f-38` passes with `all(isfinite, z)`. Dividing `nv / n_bg` directly avoids
-  the `inv(n_bg)` overflow.
-- **kind:** found late
-- **found:** 2026-12-06 (`ToroidalMHDClebsch` and `ToroidalMHDPreconditioner` clauses)
 
 ### K34 · `MagnetohydrodynamicsCairoMakieExt` imports five non-public helpers, failing `ExplicitImports` when loaded first
 

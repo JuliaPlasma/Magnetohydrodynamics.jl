@@ -11,6 +11,19 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **One elliptic PCG and one congruent preconditioner core for the toroidal and metriplectic
+  models.** `ToroidalMHDPotential`, `ToroidalMHDClebsch`, `MetriplecticMHDPotential`,
+  `MetriplecticMHDClebsch` and `MetriplecticMHDAugmentedClebsch` solve the elliptic constraint of
+  `project_constraints!` with one two-pass PCG, and `ToroidalMHDPreconditioner` and
+  `MetriplecticMHDPreconditioner` share one congruent density scaling, one pinned-boundary mass
+  solve, one three- and one five-argument `refresh!` and one `apply_preconditioner!` entry, in
+  `src/solvers/elliptic_pcg.jl`. The two copies of each had drifted. Both preconditioners now
+  divide `n / n_bg` in the density scaling, so the toroidal scaling moves by one rounding at a
+  `n_bg` that is not a power of two. For a residual with a non-finite entry,
+  `apply_preconditioner!` of `MetriplecticMHDPreconditioner` returns an all-`NaN` `z`, and for
+  an all-zero residual `z = 0`, as `ToroidalMHDPreconditioner` does; it returned `NaN` in only
+  part of `z`. The exported names and their documented signatures are unchanged.
+
 - **`ConvexDissipationPotential{T}(kappa, alpha_fs)` is removed.** The type parameters of
   `ConvexDissipationPotential` are the types of the potential and its gradient, not a precision, so
   the object that `ConvexDissipationPotential{Float64}(kappa, alpha_fs)` returned was not an
@@ -53,6 +66,12 @@ so that a compat-only bump can be told apart from an interface change.
   `scripts/Project.toml` to `PoissonSolvers = "0.8, 0.9"` and `SimpleSplines = "0.4, 0.5, 0.6"`.
 
 ### Fixed
+
+- **`ToroidalMHDPotential` and `ToroidalMHDPreconditioner` accept a subnormal Float32 `n_bg`
+  (closing `K33`).** The congruent density scaling computed `inv(n_bg)`, which overflows to
+  `Inf32` for `n_bg < 1 / floatmax(Float32)`, so `project_constraints!` and `refresh!` threw at
+  `n_bg = 1.0f-39` even when `n / n_bg` is of order one. The scaling divides `n / n_bg`, as the
+  metriplectic models did.
 
 - **`lamb_dipole(space; formulation = :coupled)` asks `PoissonSolvers.issolvable` which route
   to take.** It caught every `ArgumentError` of `PoissonSolverSpline` and then projected the
