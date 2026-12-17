@@ -307,13 +307,15 @@ function _midpoint_jvp!(
     return Jv
 end
 
-# The Jacobian of a one-stage step at `x`, column k computed as `jvp_cb!(p.col_buf, x, p.e_k, p)`
-# with `p.e_k` the k-th unit vector. The sparse method writes the pattern rows of each column and
-# checks that the column has no entry outside the pattern.
+# The Jacobian of a one-stage step at `x`, column k computed as
+# `jvp_cb!(p.col_buf, p.diff, p.e_k, p)` with `p.diff` a copy of `x` and `p.e_k` the k-th unit
+# vector. No step JVP writes `p.diff`, so `x` may be any buffer of `p`. The sparse method writes
+# the pattern rows of each column and checks that the column has no entry outside the pattern.
 function _jac_from_jvp!(
         J::SparseArrays.SparseMatrixCSC{T, Int}, x::AbstractVector{T}, p, jvp_cb!::F
 ) where {T, F}
     n = length(p.u_prev)
+    x_copy = copyto!(p.diff, x)
     e_k = p.e_k
     col_buf = p.col_buf
     colptr = J.colptr
@@ -322,7 +324,7 @@ function _jac_from_jvp!(
     fill!(e_k, zero(T))
     for k in 1:n
         @inbounds e_k[k] = one(T)
-        jvp_cb!(col_buf, x, e_k, p)
+        jvp_cb!(col_buf, x_copy, e_k, p)
         @inbounds e_k[k] = zero(T)
         range = colptr[k]:(colptr[k + 1] - 1)
         @inbounds for idx in range
@@ -337,12 +339,13 @@ function _jac_from_jvp!(
         J::AbstractMatrix{T}, x::AbstractVector{T}, p, jvp_cb!::F
 ) where {T, F}
     n = length(p.u_prev)
+    x_copy = copyto!(p.diff, x)
     e_k = p.e_k
     col_buf = p.col_buf
     fill!(e_k, zero(T))
     for k in 1:n
         @inbounds e_k[k] = one(T)
-        jvp_cb!(col_buf, x, e_k, p)
+        jvp_cb!(col_buf, x_copy, e_k, p)
         @inbounds e_k[k] = zero(T)
         @inbounds for i in 1:n
             J[i, k] = col_buf[i]

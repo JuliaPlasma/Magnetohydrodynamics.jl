@@ -168,7 +168,8 @@ function _build_solver(
     is_mf = GeometricSolvers.matrix_free(linsolve)
     use_midpoint = _uses_default_dg_hooks(model, T)
     u_mid = use_midpoint ? Vector{T}(undef, n) : Vector{T}()
-    diff = use_midpoint ? Vector{T}(undef, n) : Vector{T}()
+    # The midpoint residual and the Jacobian fills, which copy their `x` into it, use `diff`.
+    diff = use_midpoint || !is_mf ? Vector{T}(undef, n) : Vector{T}()
     res_buf = use_midpoint ? Vector{T}(undef, n) : Vector{T}()
     e_k = is_mf ? Vector{T}() : zeros(T, n)
     col_buf = is_mf ? Vector{T}() : Vector{T}(undef, n)

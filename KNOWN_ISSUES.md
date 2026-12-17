@@ -259,7 +259,7 @@
 
 ### K26 · `ToroidalMHDPotential`, `ToroidalMHDClebsch` cold constructors and `init_integrator(..., DiscreteGradient(), ...)` are not `@inferred`
 
-- **location:** `src/models/toroidal_mhd.jl:499, 522-536, 637, 656-668`, `src/integrators/midpoint.jl` `function _init_step_solver(`, `src/integrators/discrete_gradient.jl` `function _uses_default_dg_hooks(`
+- **location:** `src/models/toroidal_mhd.jl` `br = bracket === :cyclic ?`, `src/integrators/midpoint.jl` `function _init_step_solver(`, `src/integrators/discrete_gradient.jl` `function _uses_default_dg_hooks(`
 - **evidence:** `ToroidalMHDPotential(mR, mZ, p; bracket)`, `ToroidalMHDPotential(b_free; bracket)`,
   `ToroidalMHDClebsch(mR, mZ, p; bracket)`, and `ToroidalMHDClebsch(b_free; bracket)` branch on the
   runtime keyword `bracket::Symbol` between `CyclicBracket` and `RawBracket`, and
@@ -1142,32 +1142,16 @@
 - **kind:** defect
 - **found:** 2026-12-16
 
-### K92 · The `ImplicitMidpoint` and `DiscreteGradient` Jacobian fills give a wrong Jacobian when `x` aliases a buffer of the step parameters
-
-- **location:** `src/integrators/midpoint.jl` `J::AbstractMatrix{T}, x::AbstractVector{T}, p, jvp_cb!::F`
-- **evidence:** Both column loops `_jac_from_jvp!` (dense and sparse) compute column `k` as
-  `jvp_cb!(p.col_buf, x, p.e_k, p)`, and both fills of each method pass its step JVP:
-  `_midpoint_jvp!`, or `_dg_step_jvp!`, which on a model with the default DG hooks calls
-  `_dg_midpoint_jvp!`. Each of these computes `p.u_mid = p.u_prev / 2 + x / 2` again in every
-  column and writes `p.res_buf` and `p.col_buf`. When `x` is `p.u_mid`, `p.col_buf` or
-  `p.res_buf`, the first column overwrites `x`, and the later columns linearise at another state.
-  On the 4×4 `p = 2` periodic `ReducedMHD` with `u_prev = 0.9 * orszag_tang(m)` and
-  `x = orszag_tang(m)` written into the buffer, the dense Jacobian of each method differs from an
-  unaliased fill by a relative `9.4e-4` (`u_mid`) and `9.5e-3` (`col_buf`, `res_buf`). The
-  `DiscreteGradient` fills give these figures also on the base of #42; the `ImplicitMidpoint`
-  fills there compute `u_mid` once and give `0`. GeometricSolvers passes its own iterate as `x`,
-  and `step!` refuses a state that aliases any of these buffers, so no caller of the package
-  reaches this input; the fills are internal callbacks.
-- **kind:** found late
-- **found:** 2026-12-17 (the decision that the midpoint column goes through `_midpoint_jvp!`)
-
 ### K93 · The `MetriplecticStrangSplitting` substep Jacobian fills repeat the column loops of `_jac_from_jvp!`
 
 - **location:** `src/integrators/metriplectic_splitting.jl` `function _strang_sub_sparse_jac!(`
 - **evidence:** `_strang_sub_sparse_jac!` and `_strang_sub_dense_jac!` hold the same loops as the
   sparse and the dense method of `_jac_from_jvp!` in `src/integrators/midpoint.jl`, with
-  `_strang_sub_jvp!` as the column JVP: `grep -rn "(col_buf, x, e_k, p)" src` finds exactly these
-  four loops. Each fill can be the one line `_jac_from_jvp!(J, x, p, _strang_sub_jvp!)`.
+  `_strang_sub_jvp!` as the column JVP. The loops of `_jac_from_jvp!` differ only in that they
+  first copy `x` into `p.diff` and pass the copy, so that `x` may alias a step buffer.
+  `_StrangSubstepParams` has no `diff` field; with one, each fill can be the one line
+  `_jac_from_jvp!(J, x, p, _strang_sub_jvp!)`. Without the copy, a Strang fill at an `x` that is
+  `p.e_k` zeroes `x` before the first column; no caller passes such an `x`.
 - **kind:** defect
 - **found:** #42 (review)
 
