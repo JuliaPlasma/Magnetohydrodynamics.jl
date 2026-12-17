@@ -1,283 +1,7 @@
 # Coupled axisymmetric toroidal MHD right preconditioner (ToroidalMHDPreconditioner) backed by
 # a tensor-product spectral Dirichlet Poisson solver with congruent diagonal density scaling,
 # pinned-boundary mass+BC inversion, and 1D R^3-weighted viscous Schur preconditioning,
-# plus allocation-free matrix-free PCG helper for toroidal MHD project_constraints!.
-
-# ---------------------------------------------------------------------------
-# Congruent diagonal density scaling at interior Greville nodes
-# ---------------------------------------------------------------------------
-
-@inline function _inv_sqrt_nR3(n_bg::T, R0::T) where {T}
-    return (inv(sqrt(n_bg)) * inv(R0)) * inv(sqrt(R0))
-end
-
-@inline function _apply_congruent_poisson!(
-        out::Matrix{T},
-        D::Matrix{T},
-        tmp_ps::Matrix{T},
-        ps,
-        rhs::Matrix{T}
-) where {T}
-    @inbounds for idx in eachindex(tmp_ps, D, rhs)
-        tmp_ps[idx] = D[idx] * rhs[idx]
-    end
-    if ps isa _DirichletPoisson2D
-        _solve_dirichlet_poisson!(out, ps, tmp_ps)
-    else
-        PoissonSolvers.solve!(out, ps, tmp_ps)
-    end
-    @inbounds for idx in eachindex(out, D)
-        out[idx] *= D[idx]
-    end
-    return out
-end
-
-function _eval_congruent_scaling!(
-        D_out::Matrix{T},
-        tmp_nodes::Matrix{T},
-        m_nodes::Matrix{T},
-        E_R::SparseArrays.SparseMatrixCSC{T, Int},
-        E_Z_T::SparseArrays.SparseMatrixCSC{T, Int},
-        inv_R2_nodes::Vector{T},
-        m_mat::AbstractMatrix,
-        n_bg::T,
-        density_exponent::T,
-        inv_sqrt_nR3::T,
-        fn::String
-) where {T}
-    LinearAlgebra.mul!(tmp_nodes, E_R, m_mat)
-    LinearAlgebra.mul!(m_nodes, tmp_nodes, E_Z_T)
-    inv_nbg = inv(n_bg)
-    neg_exp = -density_exponent
-    nR_d, nZ_d = size(m_nodes)
-    @inbounds for j in 1:nZ_d, i in 1:nR_d
-
-        mv = m_nodes[i, j]
-        nv = mv * inv_R2_nodes[i]
-        if !(isfinite(nv) && nv > zero(T))
-            throw(ArgumentError(
-                "$fn: evaluated density n must be finite and strictly positive at interior Greville nodes, got $nv"))
-        end
-        d_val = ((nv * inv_nbg)^neg_exp) * inv_sqrt_nR3
-        if !(isfinite(d_val) && d_val > zero(T))
-            throw(ArgumentError(
-                "$fn: congruent density scaling overflowed or underflowed in $T for n = $nv"))
-        end
-        D_out[i, j] = d_val
-    end
-    return D_out
-end
-
-# ---------------------------------------------------------------------------
-# Allocation-free matrix-free PCG core for toroidal MHD project_constraints!
-# ---------------------------------------------------------------------------
-
-@noinline function _prepare_toroidal_elliptic!(
-        g::_ToroidalGeom{T},
-        w::_ToroidalMHDWorkspace{T},
-        pw::_ToroidalPCGWorkspace{T},
-        m::AbstractMatrix{T}
-) where {T}
-    fs_f = g.fs_free
-
-    LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m)
-    LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
-    m_q = w.m_q
-    RW_u = g.RW_u
-    coeff_q = w.coeff_q
-    @inbounds for idx in eachindex(m_q, RW_u, coeff_q)
-        mv = m_q[idx]
-        if !(isfinite(mv) && mv > zero(T))
-            throw(ArgumentError(
-                "project_constraints!: density m must be finite and strictly positive on the domain, got $mv"))
-        end
-        coeff_q[idx] = mv * RW_u[idx]
-    end
-
-    # Also validate Greville-node density positivity and compute congruent scaling D.
-    inv_sqrt_nR3 = _inv_sqrt_nR3(g.n_bg, g.R0)
-    density_exp = convert(T, 0.15)
-    _eval_congruent_scaling!(
-        pw.D, pw.tmp_nodes, pw.m_nodes, pw.E_R, pw.E_Z_T, pw.inv_R2_nodes,
-        m, g.n_bg, density_exp, inv_sqrt_nR3, "project_constraints!"
-    )
-    return nothing
-end
-
-# One PCG pass on S_m phi = b, warm-started from phi. Returns whether the recursive residual
-# reached the tolerance; false after maxiter iterations or at a preconditioner breakdown.
-@noinline function _toroidal_pcg_pass!(
-        phi::AbstractMatrix{T},
-        g::_ToroidalGeom{T},
-        w::_ToroidalMHDWorkspace{T},
-        pw::_ToroidalPCGWorkspace{T},
-        maxiter::Int
-) where {T}
-    b = pw.rhs
-
-    b_max = zero(T)
-    @inbounds for idx in eachindex(b)
-        ab = abs(b[idx])
-        isfinite(ab) || throw(ArgumentError(
-            "project_constraints!: elliptic right-hand side is non-finite"))
-        if ab > b_max
-            b_max = ab
-        end
-    end
-    if iszero(b_max)
-        fill!(phi, zero(T))
-        return true
-    end
-    b_scale = _pcg_rhs_scale(b_max)
-
-    # Choose initial guess: reuse phi if finite and improves residual over zero, else start at 0.
-    phi_finite = true
-    @inbounds for idx in eachindex(phi)
-        if !isfinite(phi[idx])
-            phi_finite = false
-            break
-        end
-    end
-
-    x = pw.phi_sol
-    r = pw.r
-    z = pw.z
-    p = pw.p
-    Ap = pw.Ap
-    D = pw.D
-    tmp_ps = pw.tmp_ps
-
-    # Overflow/underflow-safe norm of b / b_scale (always in [1, 2 * sqrt(length(b)))).
-    s_sq = zero(T)
-    @inbounds for idx in eachindex(b)
-        vb = b[idx] / b_scale
-        s_sq += vb * vb
-    end
-    b_scaled_norm = sqrt(s_sq)
-    tol_scaled = convert(T, 16) * eps(T) * b_scaled_norm
-
-    use_phi = false
-    if phi_finite
-        # Scale the guess before applying S_m, so the residual is formed in the scaled system
-        # also where phi and b are subnormal. The scale is a power of two, so an exact guess
-        # stays exact.
-        scaled_ok = true
-        @inbounds for idx in eachindex(x, phi)
-            xv = phi[idx] / b_scale
-            if !isfinite(xv)
-                scaled_ok = false
-                break
-            end
-            x[idx] = xv
-        end
-        if scaled_ok
-            _apply_S_m_precomputed!(Ap, g, x, w)
-            @inbounds for idx in eachindex(r, b, Ap)
-                rv = b[idx] / b_scale - Ap[idx]
-                if !isfinite(rv)
-                    scaled_ok = false
-                    break
-                end
-                r[idx] = rv
-            end
-        end
-        if scaled_ok
-            r0_scaled = convert(T, LinearAlgebra.norm(r))
-            if isfinite(r0_scaled) && r0_scaled <= b_scaled_norm
-                if r0_scaled <= tol_scaled
-                    return true
-                end
-                use_phi = true
-            end
-        end
-    end
-    if !use_phi
-        fill!(x, zero(T))
-        @inbounds for idx in eachindex(r, b)
-            rv = b[idx] / b_scale
-            isfinite(rv) || throw(ArgumentError(
-                "project_constraints!: elliptic right-hand side is non-finite"))
-            r[idx] = rv
-        end
-    end
-
-    # z = D * K0^(-1) * D * r
-    _apply_congruent_poisson!(z, D, tmp_ps, pw.poisson_solver, r)
-    rz = convert(T, LinearAlgebra.dot(r, z))
-    if !(isfinite(rz) && rz > zero(T))
-        throw(ArgumentError(
-            "project_constraints!: elliptic preconditioner failed SPD check"))
-    end
-    copyto!(p, z)
-
-    converged = false
-    for k in 1:maxiter
-        _apply_S_m_precomputed!(Ap, g, p, w)
-        pAp = convert(T, LinearAlgebra.dot(p, Ap))
-        if !(isfinite(pAp) && pAp > zero(T))
-            throw(ArgumentError(
-                "project_constraints!: elliptic operator S_m is not symmetric positive definite"))
-        end
-        α = rz / pAp
-        if !isfinite(α)
-            throw(ArgumentError(
-                "project_constraints!: PCG encountered non-finite step size"))
-        end
-        @inbounds for idx in eachindex(x, p, r, Ap)
-            x[idx] += α * p[idx]
-            r[idx] -= α * Ap[idx]
-        end
-        r_norm = convert(T, LinearAlgebra.norm(r))
-        if !isfinite(r_norm)
-            throw(ArgumentError(
-                "project_constraints!: PCG residual became non-finite"))
-        end
-        if r_norm <= tol_scaled
-            converged = true
-            break
-        end
-        k == maxiter && break
-        _apply_congruent_poisson!(z, D, tmp_ps, pw.poisson_solver, r)
-        rz_new = convert(T, LinearAlgebra.dot(r, z))
-        if !(isfinite(rz_new) && rz_new > zero(T))
-            break
-        end
-        β = rz_new / rz
-        @inbounds for idx in eachindex(p, z)
-            p[idx] = z[idx] + β * p[idx]
-        end
-        rz = rz_new
-    end
-
-    @inbounds for idx in eachindex(phi, x)
-        phi[idx] = x[idx] * b_scale
-    end
-    return converged
-end
-
-# Two PCG passes: the second restarts from the true residual of the first. It continues a first
-# pass that stopped at maxiter or at a breakdown, and it removes the drift between the recursive
-# and the true residual of a first pass that converged. Throws when the second pass does not
-# reach its tolerance.
-@noinline function _toroidal_pcg_solve!(
-        phi::AbstractMatrix{T},
-        g::_ToroidalGeom{T},
-        w::_ToroidalMHDWorkspace{T},
-        pw::_ToroidalPCGWorkspace{T};
-        maxiter::Int = max(200, 2 * length(pw.rhs))
-) where {T}
-    _toroidal_pcg_pass!(phi, g, w, pw, maxiter)
-    _toroidal_pcg_pass!(phi, g, w, pw, maxiter) || _throw_pcg_not_converged(maxiter)
-    return nothing
-end
-
-# Scale of the elliptic right-hand side in the PCG passes: the power of two at or below
-# b_max = max|b| > 0. Dividing b and the initial guess by it, and multiplying the solution by
-# it, are then exact unless a value leaves the normal range.
-_pcg_rhs_scale(b_max::T) where {T} = ldexp(one(T), exponent(b_max))
-
-@noinline _throw_pcg_not_converged(maxiter::Int) = throw(ArgumentError(
-    "project_constraints!: elliptic PCG did not converge in two passes (maxiter = $maxiter)"))
+# plus toroidal MHD project_constraints! on the elliptic PCG of solvers/elliptic_pcg.jl.
 
 function _toroidal_project_constraints!(u::AbstractVector{T}, model::ToroidalMHDPotential{T}) where {T}
     lay = model.layout
@@ -313,12 +37,12 @@ function _toroidal_project_constraints!(u::AbstractVector{T}, model::ToroidalMHD
         if pin_m
             copyto!(w.tmp_f, m)
             _pin_boundary!(w.tmp_f, model.space.dynamical.m.lift)
-            _prepare_toroidal_elliptic!(g, w, pw, w.tmp_f)
+            _prepare_elliptic!(g.fs_free, g.RW_u, g.n_bg, g.R0, w, pw, w.tmp_f)
         else
-            _prepare_toroidal_elliptic!(g, w, pw, m)
+            _prepare_elliptic!(g.fs_free, g.RW_u, g.n_bg, g.R0, w, pw, m)
         end
     else
-        _prepare_toroidal_elliptic!(g, w, pw, m)
+        _prepare_elliptic!(g.fs_free, g.RW_u, g.n_bg, g.R0, w, pw, m)
     end
 
     # RHS: b = -M_dir_mu * zeta
@@ -326,7 +50,7 @@ function _toroidal_project_constraints!(u::AbstractVector{T}, model::ToroidalMHD
     @inbounds for idx in eachindex(pw.rhs)
         pw.rhs[idx] = -pw.rhs[idx]
     end
-    _toroidal_pcg_solve!(phi, g, w, pw)
+    _elliptic_pcg_solve!(phi, g.fs_dir, w, pw)
     pin_m && _pin_boundary!(m, model.space.dynamical.m.lift)
     pin_s && _pin_boundary!(sigma, model.space.dynamical.sigma.lift)
     return u
@@ -357,7 +81,7 @@ function _toroidal_project_constraints!(u::AbstractVector{T}, model::ToroidalMHD
         isfinite(beta[idx]) || throw(ArgumentError(
             "project_constraints!: beta contains non-finite entries"))
     end
-    _prepare_toroidal_elliptic!(g, w, pw, m)
+    _prepare_elliptic!(g.fs_free, g.RW_u, g.n_bg, g.R0, w, pw, m)
 
     # RHS: b = R_dir' * (T_bar(m, alpha) + T_bar(sigma, beta))
     _bracket_ops!(w.br_acc, g.br_ops, m, alpha)
@@ -367,28 +91,13 @@ function _toroidal_project_constraints!(u::AbstractVector{T}, model::ToroidalMHD
 
         pw.rhs[i, j] = w.br_acc[i + 1, j + 1] + w.br_out[i + 1, j + 1]
     end
-    _toroidal_pcg_solve!(phi, g, w, pw)
+    _elliptic_pcg_solve!(phi, g.fs_dir, w, pw)
     return u
 end
 
 # ---------------------------------------------------------------------------
-# ToroidalMHDPreconditioner struct, constructor, refresh!, and apply_preconditioner!
+# ToroidalMHDPreconditioner struct, constructor, and model applies
 # ---------------------------------------------------------------------------
-
-struct _ToroidalMHDPrecondWorkspace{T, WF, WD}
-    work_free::WF
-    work_dir::WD
-    tmp_nodes::Matrix{T}
-    m_nodes::Matrix{T}
-    m_mid::Matrix{T}
-    D_trial::Matrix{T}
-    tmp_d::Matrix{T}
-    tmp_d2::Matrix{T}
-    phi_sol::Matrix{T}
-    tmp_f::Matrix{T}
-    tmp_f2::Matrix{T}
-    tmp_f3::Matrix{T}
-end
 
 struct _ToroidalViscousSchurData{T, WR3}
     lamR::Vector{T}
@@ -442,53 +151,6 @@ function _build_viscous_schur_data(model::ToroidalMHDPotential{T}) where {T}
     )
 end
 
-@inline function _solve_pinned_mass_block!(
-        z_f::AbstractMatrix{T},
-        r_f::AbstractMatrix{T},
-        inv_c::T,
-        M_R_free_mu::SparseArrays.SparseMatrixCSC{T, Int},
-        M_Z_free_T::SparseArrays.SparseMatrixCSC{T, Int},
-        M_dir_mu::SimpleSplines.KroneckerMass{T, 2},
-        w::_ToroidalMHDPrecondWorkspace{T}
-) where {T}
-    nR_f, nZ_f = size(r_f)
-    nR_d = nR_f - 2
-    nZ_d = nZ_f - 2
-
-    tmp_f = w.tmp_f
-    fill!(tmp_f, zero(T))
-    @inbounds for j in 1:nZ_f
-        tmp_f[1, j] = r_f[1, j] * inv_c
-        tmp_f[nR_f, j] = r_f[nR_f, j] * inv_c
-    end
-    @inbounds for i in 2:(nR_f - 1)
-        tmp_f[i, 1] = r_f[i, 1] * inv_c
-        tmp_f[i, nZ_f] = r_f[i, nZ_f] * inv_c
-    end
-
-    _apply_mass!(w.tmp_f2, w.tmp_f3, M_R_free_mu, M_Z_free_T, tmp_f)
-    tmp_d = w.tmp_d
-    @inbounds for j in 1:nZ_d, i in 1:nR_d
-
-        tmp_d[i, j] = r_f[i + 1, j + 1] - w.tmp_f2[i + 1, j + 1]
-    end
-    SimpleSplines.mass_solve!(w.tmp_d2, M_dir_mu, tmp_d, w.work_dir)
-
-    @inbounds for j in 1:nZ_f
-        z_f[1, j] = tmp_f[1, j]
-        z_f[nR_f, j] = tmp_f[nR_f, j]
-    end
-    @inbounds for i in 2:(nR_f - 1)
-        z_f[i, 1] = tmp_f[i, 1]
-        z_f[i, nZ_f] = tmp_f[i, nZ_f]
-    end
-    @inbounds for j in 1:nZ_d, i in 1:nR_d
-
-        z_f[i + 1, j + 1] = w.tmp_d2[i, j]
-    end
-    return z_f
-end
-
 @doc raw"""
     ToroidalMHDPreconditioner(model::Union{ToroidalMHDPotential{T}, ToroidalMHDClebsch{T}};
                          density_exponent = convert(T, 0.15))
@@ -528,9 +190,9 @@ mutable struct ToroidalMHDPreconditioner{
     M <: _AbstractToroidalMHDModel{T},
     MF <: SimpleSplines.KroneckerMass{T, 2},
     MD <: SimpleSplines.KroneckerMass{T, 2},
-    WK <: _ToroidalMHDPrecondWorkspace{T},
+    WK <: _CongruentPrecondWorkspace{T},
     VD <: Union{Nothing, _ToroidalViscousSchurData{T}}
-}
+} <: _AbstractCongruentPreconditioner{T}
     model::M
     density_exponent::T
     inv_sqrt_nR3::T
@@ -553,51 +215,11 @@ function ToroidalMHDPreconditioner(
         model::_AbstractToroidalMHDModel{T};
         @nospecialize(density_exponent = convert(T, 0.15))
 ) where {T}
-    if !(density_exponent isa Real) || density_exponent isa Bool ||
-       !isfinite(density_exponent)
-        throw(ArgumentError(
-            "ToroidalMHDPreconditioner: density_exponent must be a finite Real (not Bool), got $(repr(density_exponent))"))
-    end
-    gamma_p = convert(T, density_exponent)
-    isfinite(gamma_p) || throw(ArgumentError(
-        "ToroidalMHDPreconditioner: density_exponent must be a finite Real representable in $T, got $(repr(density_exponent))"))
-
-    fs_f = model.space.dynamical.m
-    fs_d = model.space.algebraic.phi
-    b_free = SimpleSplines.basis(fs_f)
-    b_dir = SimpleSplines.basis(fs_d)
-
+    gamma_p, ps, work, inv_sqrt_nR3, D = _congruent_pc_parts(
+        model, T, density_exponent, "ToroidalMHDPreconditioner")
     M_free_mu = model.M_free_mu
     M_dir_mu = model.M_dir_mu
-    ps = _build_dirichlet_poisson_2d(b_dir)
-    E_R = model.pcg_work.E_R
-    E_Z_T = model.pcg_work.E_Z_T
-    inv_R2_nodes = model.pcg_work.inv_R2_nodes
-
-    nR_f, nZ_f = size(b_free)
-    nR_d, nZ_d = size(b_dir)
-    wf = SimpleSplines.mass_workspace(M_free_mu, T)
-    wd = SimpleSplines.mass_workspace(M_dir_mu, T)
-    work = _ToroidalMHDPrecondWorkspace{T, typeof(wf), typeof(wd)}(
-        wf,
-        wd,
-        Matrix{T}(undef, nR_d, nZ_f),
-        Matrix{T}(undef, nR_d, nZ_d),
-        Matrix{T}(undef, nR_f, nZ_f),
-        Matrix{T}(undef, nR_d, nZ_d),
-        Matrix{T}(undef, nR_d, nZ_d),
-        Matrix{T}(undef, nR_d, nZ_d),
-        Matrix{T}(undef, nR_d, nZ_d),
-        Matrix{T}(undef, nR_f, nZ_f),
-        Matrix{T}(undef, nR_f, nZ_f),
-        Matrix{T}(undef, nR_f, nZ_f)
-    )
-    inv_sqrt_nR3 = _inv_sqrt_nR3(model.n_bg, model.R0)
-    if !(isfinite(inv_sqrt_nR3) && inv_sqrt_nR3 > zero(T))
-        throw(ArgumentError(
-            "ToroidalMHDPreconditioner: congruent density scale (n_bg * R0^3)^(-1/2) overflows or underflows $T"))
-    end
-    D = ones(T, nR_d, nZ_d)
+    pw = model.pcg_work
 
     pin_m = _pin_m(model)
     pin_sigma = _pin_sigma(model)
@@ -613,103 +235,12 @@ function ToroidalMHDPreconditioner(
         typeof(work), typeof(visc_data)
     }(
         model, gamma_p, inv_sqrt_nR3, M_free_mu, M_dir_mu, ps,
-        E_R, E_Z_T, inv_R2_nodes, D, zero(T), false, pin_m, pin_sigma,
+        pw.E_R, pw.E_Z_T, pw.inv_R2_nodes, D, zero(T), false, pin_m, pin_sigma,
         work, visc_data
     )
 end
 
-Base.eltype(::ToroidalMHDPreconditioner{T}) where {T} = T
-Base.eltype(::Type{<:ToroidalMHDPreconditioner{T}}) where {T} = T
-
-@noinline function _throw_toroidal_pc_c(@nospecialize(c), ::Type{T}) where {T}
-    throw(ArgumentError(
-        "refresh!: c must be a finite positive Real representable in $T (not Bool), got $(repr(c))"))
-end
-
-@noinline function _throw_toroidal_pc_alias()
-    throw(ArgumentError("apply_preconditioner!: z must not alias r"))
-end
-
-@noinline function GeometricSolvers.refresh!(
-        pc::ToroidalMHDPreconditioner{T}, u::AbstractVector, c
-) where {T}
-    n = state_length(pc.model)
-    _check_pc_vec("refresh!", "u", u, n, T)
-    if !(c isa Real) || c isa Bool || !isfinite(c) || c <= 0
-        _throw_toroidal_pc_c(c, T)
-    end
-    c_T = convert(T, c)
-    if !isfinite(c_T) || c_T <= zero(T) || !isfinite(inv(c_T))
-        _throw_toroidal_pc_c(c, T)
-    end
-
-    m_mat = field_view(u, pc.model.layout, :m)
-    w = pc.work
-    scale_D = pc.visc_data === nothing ? pc.inv_sqrt_nR3 : one(T)
-    _eval_congruent_scaling!(
-        w.D_trial, w.tmp_nodes, w.m_nodes, pc.E_R, pc.E_Z_T, pc.inv_R2_nodes,
-        m_mat, pc.model.n_bg, pc.density_exponent, scale_D, "refresh!"
-    )
-    copyto!(pc.D, w.D_trial)
-    pc.c = c_T
-    pc.ready = true
-    return nothing
-end
-
-@noinline function GeometricSolvers.refresh!(
-        pc::ToroidalMHDPreconditioner{T}, prob, x::AbstractVector, Fx, p
-) where {T}
-    if !(hasproperty(p, :model) && hasproperty(p, :u_prev) && hasproperty(p, :dt))
-        _throw_pc_params()
-    end
-    p.model === pc.model || _throw_pc_model_mismatch()
-    _check_one_stage_pc("ToroidalMHDPreconditioner", p)
-
-    dt = p.dt
-    if !(dt isa Real) || dt isa Bool || !isfinite(dt) || dt <= 0
-        _throw_pc_dt(dt, T)
-    end
-    dt_T = convert(T, dt)
-    half = inv(convert(T, 2))
-    c = dt_T * half
-    if !isfinite(c) || c <= zero(T) || !isfinite(inv(c))
-        _throw_pc_dt(dt, T)
-    end
-
-    u_prev = p.u_prev
-    u_prev isa AbstractVector || _throw_pc_params()
-    n = state_length(pc.model)
-    _check_pc_vec("refresh!", "x", x, n, T)
-    _check_pc_vec("refresh!", "u_prev", u_prev, n, T)
-
-    lay = pc.model.layout
-    w = pc.work
-    m_x = field_view(x, lay, :m)
-    scale_D = pc.visc_data === nothing ? pc.inv_sqrt_nR3 : one(T)
-    if p isa _DiscreteGradientParams || p isa _GaussRKParams{1}
-        # DiscreteGradient evaluates F_phi at endpoint m_next = m(x);
-        # single-stage GaussLegendreRK(1) solves directly for the midpoint stage U_1 = x.
-        _eval_congruent_scaling!(
-            w.D_trial, w.tmp_nodes, w.m_nodes, pc.E_R, pc.E_Z_T, pc.inv_R2_nodes,
-            m_x, pc.model.n_bg, pc.density_exponent, scale_D, "refresh!"
-        )
-    else
-        m_prev = field_view(u_prev, lay, :m)
-        m_mid = w.m_mid
-        @inbounds for idx in eachindex(m_mid, m_prev, m_x)
-            m_mid[idx] = half * m_prev[idx] + half * m_x[idx]
-        end
-        _eval_congruent_scaling!(
-            w.D_trial, w.tmp_nodes, w.m_nodes, pc.E_R, pc.E_Z_T, pc.inv_R2_nodes,
-            m_mid, pc.model.n_bg, pc.density_exponent, scale_D, "refresh!"
-        )
-    end
-
-    copyto!(pc.D, w.D_trial)
-    pc.c = c
-    pc.ready = true
-    return nothing
-end
+_congruent_pc_name(::ToroidalMHDPreconditioner) = "ToroidalMHDPreconditioner"
 
 @noinline function _apply_toroidal_pot_precond_inviscid!(
         z::AbstractVector{T},
@@ -721,7 +252,7 @@ end
         c::T,
         pin_m::Bool,
         pin_sigma::Bool,
-        w::_ToroidalMHDPrecondWorkspace{T}
+        w::_CongruentPrecondWorkspace{T}
 ) where {T}
     inv_c = inv(c)
 
@@ -773,7 +304,7 @@ end
         c::T,
         pin_m::Bool,
         pin_sigma::Bool,
-        w::_ToroidalMHDPrecondWorkspace{T},
+        w::_CongruentPrecondWorkspace{T},
         vd::_ToroidalViscousSchurData{T},
         eta::T,
         dw::_ToroidalDissipationWorkspace{T}
@@ -872,7 +403,7 @@ end
         ps::_DirichletPoisson2D{T},
         D::Matrix{T},
         c::T,
-        w::_ToroidalMHDPrecondWorkspace{T}
+        w::_CongruentPrecondWorkspace{T}
 ) where {T}
     inv_c = inv(c)
 
@@ -915,29 +446,6 @@ function _apply_toroidal_precond!(
         z, r, pc.model.layout, pc.M_free_mu, pc.poisson_solver, pc.D, pc.c, pc.work)
 end
 
-@noinline function GeometricSolvers.apply_preconditioner!(
-        z::AbstractVector, pc::ToroidalMHDPreconditioner{T}, r::AbstractVector
-) where {T}
-    pc.ready || _throw_pc_not_refreshed()
-    n = state_length(pc.model)
-    _check_pc_vec("apply_preconditioner!", "z", z, n, T)
-    _check_pc_vec("apply_preconditioner!", "r", r, n, T)
-    _arrays_alias(z, r) && _throw_toroidal_pc_alias()
-
-    all_zero = true
-    @inbounds for i in eachindex(r)
-        ri = r[i]
-        if !isfinite(ri)
-            fill!(z, T(NaN))
-            return z
-        end
-        if !iszero(ri)
-            all_zero = false
-        end
-    end
-    if all_zero
-        fill!(z, zero(T))
-        return z
-    end
-    return _apply_toroidal_precond!(z, pc, r)
+function _apply_congruent_precond!(z, pc::ToroidalMHDPreconditioner, r)
+    _apply_toroidal_precond!(z, pc, r)
 end

@@ -224,8 +224,8 @@ function _build_vel_pcg_workspace(
 
     R_nodes_d = collect(T, SimpleSplines.nodes(bR_d))
     Z_nodes_d = collect(T, SimpleSplines.nodes(bZ_d))
-    E_R = _build_mt_1d_collocation(bR_f, R_nodes_d)
-    E_Z = _build_mt_1d_collocation(bZ_f, Z_nodes_d)
+    E_R = _build_1d_collocation(bR_f, R_nodes_d)
+    E_Z = _build_1d_collocation(bZ_f, Z_nodes_d)
     E_Z_T = SparseArrays.SparseMatrixCSC{T, Int}(transpose(E_Z))
 
     ps = _build_dirichlet_poisson_2d(b_dir)
@@ -989,7 +989,7 @@ function _vel_pcg_pass!(
     tol_strict = eps(T) * b_scaled_norm
     tol_soft = convert(T, 8) * eps(T) * b_scaled_norm
 
-    _mt_apply_congruent_poisson!(z, D, tmp_ps, pw.poisson_solver, r)
+    _apply_congruent_poisson!(z, D, tmp_ps, pw.poisson_solver, r)
     rz = convert(T, LinearAlgebra.dot(r, z))
     if !(isfinite(rz) && rz > zero(T))
         throw(ArgumentError("$fn: Leray preconditioner failed SPD check"))
@@ -1025,7 +1025,7 @@ function _vel_pcg_pass!(
             break
         end
         prev_norm = r_norm
-        _mt_apply_congruent_poisson!(z, D, tmp_ps, pw.poisson_solver, r)
+        _apply_congruent_poisson!(z, D, tmp_ps, pw.poisson_solver, r)
         rz_new = convert(T, LinearAlgebra.dot(r, z))
         if !isfinite(rz_new)
             throw(ArgumentError("$fn: Leray PCG preconditioner dot product became non-finite"))
