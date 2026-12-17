@@ -560,6 +560,10 @@ end
 # step!, reset!, integrate!
 # ---------------------------------------------------------------------------
 
+# The `ImplicitMidpoint` methods of `_check_params_no_alias`, `_predict_trial!`,
+# `_fill_previous_trial!` and `_reconstruct_next!` are in `discrete_gradient.jl`, which is
+# included after this file and shares them with `DiscreteGradient`.
+
 # The status of a retried solve, with the iterations, step failures and calls of the discarded
 # first solve added. The call counts saturate at `typemax(Int16)`, as in every `SolverStatus`.
 @inline function _add_discarded_solve(

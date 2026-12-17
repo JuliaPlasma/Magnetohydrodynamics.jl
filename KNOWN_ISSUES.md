@@ -1142,18 +1142,48 @@
 - **kind:** defect
 - **found:** 2026-12-16
 
-### K92 · The `ImplicitMidpoint` Jacobian fills give a wrong Jacobian when `x` aliases a buffer of the step parameters
+### K92 · The `ImplicitMidpoint` and `DiscreteGradient` Jacobian fills give a wrong Jacobian when `x` aliases a buffer of the step parameters
 
-- **location:** `src/integrators/midpoint.jl` `function _midpoint_dense_jac!(`
-- **evidence:** Both midpoint fills compute column `k` as `_midpoint_jvp!(p.col_buf, x, p.e_k, p)`
-  (the column loops `_jac_from_jvp!`), and `_midpoint_jvp!` computes `p.u_mid = p.u_prev / 2 +
-  x / 2` again in every column and writes `p.res_buf` and `p.col_buf`. When `x` is `p.u_mid`,
-  `p.col_buf` or `p.res_buf`, the first column overwrites `x`, and the later columns linearise at
-  another state. On the 4×4 `p = 2` periodic `ReducedMHD` with
-  `u_prev = 0.9 * orszag_tang(m)` and `x = orszag_tang(m)` written into the buffer, the dense
-  Jacobian differs from a fill that computes `u_mid` once by a relative `9.4e-4` (`u_mid`) and
-  `9.5e-3` (`col_buf`, `res_buf`). GeometricSolvers passes its own iterate as `x`, and `step!`
-  refuses a state that aliases any of these buffers, so no caller of the package reaches this
-  input; the fills are internal callbacks.
+- **location:** `src/integrators/midpoint.jl` `J::AbstractMatrix{T}, x::AbstractVector{T}, p, jvp_cb!::F`
+- **evidence:** Both column loops `_jac_from_jvp!` (dense and sparse) compute column `k` as
+  `jvp_cb!(p.col_buf, x, p.e_k, p)`, and both fills of each method pass its step JVP:
+  `_midpoint_jvp!`, or `_dg_step_jvp!`, which on a model with the default DG hooks calls
+  `_dg_midpoint_jvp!`. Each of these computes `p.u_mid = p.u_prev / 2 + x / 2` again in every
+  column and writes `p.res_buf` and `p.col_buf`. When `x` is `p.u_mid`, `p.col_buf` or
+  `p.res_buf`, the first column overwrites `x`, and the later columns linearise at another state.
+  On the 4×4 `p = 2` periodic `ReducedMHD` with `u_prev = 0.9 * orszag_tang(m)` and
+  `x = orszag_tang(m)` written into the buffer, the dense Jacobian of each method differs from an
+  unaliased fill by a relative `9.4e-4` (`u_mid`) and `9.5e-3` (`col_buf`, `res_buf`). The
+  `DiscreteGradient` fills give these figures also on the base of #42; the `ImplicitMidpoint`
+  fills there compute `u_mid` once and give `0`. GeometricSolvers passes its own iterate as `x`,
+  and `step!` refuses a state that aliases any of these buffers, so no caller of the package
+  reaches this input; the fills are internal callbacks.
 - **kind:** found late
 - **found:** 2026-12-17 (the decision that the midpoint column goes through `_midpoint_jvp!`)
+
+### K93 · The `MetriplecticStrangSplitting` substep Jacobian fills repeat the column loops of `_jac_from_jvp!`
+
+- **location:** `src/integrators/metriplectic_splitting.jl` `function _strang_sub_sparse_jac!(`
+- **evidence:** `_strang_sub_sparse_jac!` and `_strang_sub_dense_jac!` hold the same loops as the
+  sparse and the dense method of `_jac_from_jvp!` in `src/integrators/midpoint.jl`, with
+  `_strang_sub_jvp!` as the column JVP: `grep -rn "(col_buf, x, e_k, p)" src` finds exactly these
+  four loops. Each fill can be the one line `_jac_from_jvp!(J, x, p, _strang_sub_jvp!)`.
+- **kind:** defect
+- **found:** #42 (review)
+
+### K94 · `step!` through `UMFPACKFactorization` allocates on every warm step, although the `IntegratorCache` docstring promises allocation-free stepping
+
+- **location:** `src/integrators/midpoint.jl` `mutable struct IntegratorCache{`
+- **evidence:** Two warm `step!` calls, then the minimum of `@allocated step!(c)` over 5 calls, on
+  the `p = 2` periodic `ReducedMHD` (`de = 0.2`, `formulation = :reduced`) from `orszag_tang`,
+  `dt = 0.04`, in a fresh process, Julia 1.13.5, `--check-bounds=auto`:
+
+  | grid | n | GMRES | `LUFactorization` | `UMFPACKFactorization` |
+  |:--|--:|--:|--:|--:|
+  | 4×4 | 32 | 0 | 0 | 421728 |
+  | 8×8 | 128 | 0 | 0 | 3009984 |
+
+  `ImplicitMidpoint` and `DiscreteGradient` give the same bytes, on the base of #42 and on its
+  head. The source of the allocation inside the UMFPACK solve path is not traced.
+- **kind:** defect
+- **found:** #42 (review)
