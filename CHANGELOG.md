@@ -11,6 +11,15 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **GeometricSolvers comes from the General registry, at 0.1.9 or later.** `Project.toml`,
+  `test/Project.toml`, `docs/Project.toml` and `scripts/Project.toml` no longer pin GeometricSolvers
+  through `[sources]` to an unregistered commit. `Project.toml` and `scripts/Project.toml` set
+  `[compat] GeometricSolvers = "0.1.9"`; the test and docs environments take the bound of the
+  package. Pkg honours `[sources]` only in the active project, so a user of the package already
+  resolved a registered release while CI tested the pinned commit; CI and users now resolve the same
+  registered releases. 0.1.9 also carries the fix of GeometricSolvers' walk for `ForwardDiff.Dual`
+  types in the parameters of a solve. This closes `K1` of `KNOWN_ISSUES.md`.
+
 - **`ConvexDissipationPotential{T}(kappa, alpha_fs)` is removed.** The type parameters of
   `ConvexDissipationPotential` are the types of the potential and its gradient, not a precision, so
   the object that `ConvexDissipationPotential{Float64}(kappa, alpha_fs)` returned was not an
