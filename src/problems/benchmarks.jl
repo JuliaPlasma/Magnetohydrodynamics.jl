@@ -630,8 +630,13 @@ Construct the ``L^2``-projected Lamb–Chaplygin dipole initial state on `space`
 where ``r = \sqrt{(x - x_0)^2 + (y - y_0)^2}``, ``\cos\theta = (x - x_0)/r``, and
 ``\lambda R \approx 3.83170597020751231561`` is the first positive zero of ``J_1``.
 For `:coupled` states, ``\phi`` is obtained by solving ``-\Delta\phi = \omega`` on elliptic
-spaces (or by ``L^2``-projecting the ``C^1`` lab-frame streamfunction on non-elliptic
-`FieldSpace` instances such as `Free` bases).
+spaces, those whose basis `PoissonSolvers.issolvable` accepts (or by ``L^2``-projecting the
+``C^1`` lab-frame streamfunction on non-elliptic `FieldSpace` instances such as `Free ⊗ Free`
+or `Periodic ⊗ Free` bases).
+
+The `de` keyword is validated and has no effect: with ``\psi = 0``,
+``\bar\psi = \psi - d_e^2 \Delta\psi = 0`` for every ``d_e``. It keeps the signature that the
+other `FieldSpace` benchmarks share.
 """
 function lamb_dipole(
         space::FieldSpace{T};
@@ -668,12 +673,8 @@ function lamb_dipole(
         area = sum(iota)
         periodic = _is_periodic_space(space)
 
-        ps = try
-            PoissonSolvers.PoissonSolverSpline(b)
-        catch e
-            e isa ArgumentError ? nothing : rethrow()
-        end
-        phi_hat = if ps !== nothing
+        phi_hat = if PoissonSolvers.issolvable(b)
+            ps = PoissonSolvers.PoissonSolverSpline(b)
             nx, ny = size(space)
             tmp = Matrix{T}(undef, nx, ny)
             rhs = Matrix{T}(undef, nx, ny)
