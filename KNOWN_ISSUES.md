@@ -1,15 +1,5 @@
 # Known issues
 
-### K1 · `Project.toml` pins unregistered `GeometricSolvers` via `[sources]`, which blocks General registration
-
-- **location:** `Project.toml:32`
-- **evidence:** `Project.toml` declares
-  `GeometricSolvers = {url = "https://github.com/JuliaGNI/GeometricSolvers.jl", rev = "c8317f85b088d945aed129b4c5b933516350d8b3"}`
-  in `[sources]`, because `GeometricSolvers` is not yet registered in the General registry. Remove
-  this `[sources]` entry once `GeometricSolvers` is registered.
-- **kind:** upstream
-- **found:** 2026-11-30
-
 ### K2 · `FieldSpace` weight callable probe evaluates `(x0, y0)` twice and rewrites inner `MethodError`s to `ArgumentError`
 
 - **location:** `src/fields/field_space.jl:118-123`
@@ -1058,6 +1048,84 @@
   (`src/models/rmhd.jl` `poisson_solver = PoissonSolvers.PoissonSolverSpline(b)`).
 - **kind:** upstream
 - **found:** #33
+
+### K87 · `MetriplecticMHDPotential`, `MetriplecticMHDClebsch` and `MetriplecticMHDAugmentedClebsch` cold constructors are not `@inferred`, because `bracket::Symbol` selects the bracket type
+
+- **location:** `src/models/metriplectic_mhd.jl`
+  `br = bracket === :cyclic ? CyclicBracket(fs_m; weighted = false) :`
+- **evidence:** `MetriplecticMHDPotential` and `_build_mt_clebsch_common` branch on the keyword
+  `bracket::Symbol` between `CyclicBracket` and `RawBracket`, at the line above and at
+  `src/models/metriplectic_clebsch_mhd.jl`
+  `br = bracket === :cyclic ? CyclicBracket(fs_m; weighted = false) :`. `Base.return_types` of
+  the constructor calls with the keyword forms that the tests use (Julia 1.13.5, `Float64` and
+  `Float32` agree) gives a `Union` of 2 concrete types, one per bracket, for the ideal
+  `MetriplecticMHDPotential`, `MetriplecticMHDClebsch` and `MetriplecticMHDAugmentedClebsch`.
+  With `dissipation = JorekViscosity(...)` on `MetriplecticMHDPotential` or
+  `MetriplecticMHDAugmentedClebsch`, it gives a non-concrete `UnionAll` in which the bracket
+  parameter is open, beside the dissipation parameter. `MetriplecticMHDClebsch` takes no
+  `dissipation` keyword. The hot paths (`residual!`, `jvp!`, `mass_apply!`, `refresh!`,
+  `apply_preconditioner!`) infer concretely and allocate 0 bytes on the constructed models. A
+  function barrier does not remove the `Union` from the constructor's return type; a fix needs an
+  API change, such as a bracket object or a `Val` keyword in place of the `Symbol`.
+- **kind:** defect
+- **found:** 2026-12-16 (package audit)
+
+### K88 · `MetriplecticMHDPreconditioner(::MetriplecticMHDPotential)` is not `@inferred`, also on an ideal model
+
+- **location:** `src/solvers/metriplectic_preconditioner.jl` `isempty(jorek_terms) ? nothing :`
+- **evidence:** The constructor sets `visc_data` to `nothing` or to a
+  `_MetriplecticViscousSchurData` by the run-time emptiness of the vector that
+  `_collect_mt_jorek_terms!` fills. For `dissipation === nothing` the call falls to the method
+  `src/solvers/metriplectic_preconditioner.jl` `_collect_mt_jorek_terms!(terms::Vector{Tuple{T, Int}}, ::Any) where {T} = terms`,
+  so inference cannot decide the emptiness, also for an ideal model. `Base.return_types` of the
+  constructor call (Julia 1.13.5, `Float64` and `Float32` agree) gives a `Union`. On the Clebsch
+  models the constructor infers concretely. `refresh!` and `apply_preconditioner!` infer
+  concretely and allocate 0 bytes on the constructed preconditioner. A fix decides `visc_data` by
+  a trait on the dissipation type: `JorekViscosity` gives true, `CompositeDissipation{OPS}` gives
+  true when any type in `OPS.parameters` gives true, and every other type gives false. The trait
+  is valid because no constructor stores an inactive `JorekViscosity` term; that invariant needs
+  a test.
+- **kind:** defect
+- **found:** 2026-12-16 (package audit)
+
+### K89 · `ReducedMHD` cold constructor is not `@inferred`
+
+- **location:** `src/models/rmhd.jl` `mfs = if formulation === :reduced`
+- **evidence:** The keyword `formulation::Symbol` becomes the type parameter `F`, on which the
+  methods dispatch (`ReducedMHD{T, :reduced}` and `ReducedMHD{T, :coupled}`), and selects the
+  layout `FieldLayout{2, 2, 0}` or `FieldLayout{4, 2, 2}`. `Base.return_types` of `ReducedMHD(fs)`
+  and of every keyword form that the tests use (Julia 1.13.5, `Float64` and `Float32` agree)
+  gives a `Union` of 4 non-concrete types. The hot paths (`residual!`, `jvp!`, `mass_apply!`)
+  infer concretely and allocate 0 bytes on the constructed models. A fix needs an API change,
+  such as `formulation::Val`.
+- **kind:** defect
+- **found:** 2026-12-16 (package audit)
+
+### K90 · Dissipative `MetriplecticMHDPotential`, `MetriplecticMHDAugmentedClebsch` and `MetriplecticMHDVelocity` cold constructors are not `@inferred`, because an inactive dissipation becomes `nothing`
+
+- **location:** `src/models/metriplectic_mhd.jl`
+  `return _has_active_metriplectic_dissipation(adapted) ? adapted : nothing`
+- **evidence:** The dissipation validators return `nothing` for an inactive dissipation, so that
+  the model reduces bit-for-bit to the ideal model: `_validate_metriplectic_dissipation` at the
+  line above, `_validate_clebsch_dissipation` at `src/models/metriplectic_clebsch_mhd.jl`
+  `return _has_active_metriplectic_dissipation(adapted) ? adapted : nothing`, and
+  `_validate_vel_dissipation` at `src/models/metriplectic_velocity_mhd.jl`
+  `return _has_active_metriplectic_dissipation(adapted) ? adapted : nothing`. Each validator,
+  called alone, infers a `Union` of `Nothing` and the type of its argument. `Base.return_types`
+  of the constructor calls with the keyword forms that the tests use (Julia 1.13.5, `Float64` and
+  `Float32` agree) gives: for `MetriplecticMHDVelocity` with
+  `dissipation = NewtonianViscosity(0.01, 0.005)`, a `Union` of 2 concrete types; for
+  `MetriplecticMHDPotential` and `MetriplecticMHDAugmentedClebsch` with
+  `dissipation = JorekViscosity(...)`, a non-concrete `UnionAll` in which the dissipation
+  parameter is open; with a `CompositeDissipation` on `MetriplecticMHDAugmentedClebsch`, a
+  `Union` of 4 non-concrete types. The ideal `MetriplecticMHDVelocity` infers concretely. The hot
+  paths (`residual!`, `jvp!`, `mass_apply!`) infer concretely and allocate 0 bytes on the
+  constructed models. A function barrier does not remove the `Union` from the constructor's
+  return type. A fix makes the field type follow from the type of the `dissipation` argument, not
+  from its run-time activity; it changes the reduction to the ideal model, so it needs an API
+  decision.
+- **kind:** defect
+- **found:** 2026-12-16 (package audit)
 
 ### K91 · `logmean_heat_step!` and `dual_mass_heat_step!` form and factor dense matrices, O(n³) per Newton iteration, so they do not scale to model-size grids
 
