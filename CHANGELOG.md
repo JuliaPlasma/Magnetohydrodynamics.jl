@@ -16,8 +16,8 @@ so that a compat-only bump can be told apart from an interface change.
   of the internal functions `_clebsch_lift`, `_clebsch_hamiltonian_pullback_derivs`,
   `_clebsch_metric_bracket` and their helpers, served only the Clebsch tests. It is now
   `test/helpers/clebsch_metric_bracket.jl`, unchanged except that it names the four package
-  internals it calls as `Magnetohydrodynamics._name`, so the package no longer compiles it on
-  every load. None of these names was exported or documented.
+  internals it calls as `Magnetohydrodynamics._name`, so the package no longer defines it.
+  None of these names was exported or documented.
 
 - **`ConvexDissipationPotential{T}(kappa, alpha_fs)` is removed.** The type parameters of
   `ConvexDissipationPotential` are the types of the potential and its gradient, not a precision, so
