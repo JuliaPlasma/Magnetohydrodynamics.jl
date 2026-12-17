@@ -58,6 +58,11 @@ so that a compat-only bump can be told apart from an interface change.
   type parameter `D` of `ReducedMHD{T, F, …, D}` is bound to `Union{Nothing,
   DoubleBracketDissipation{T}}`, where it was `Union{Nothing, AbstractDissipation}`. The
   constructor already rejected every other dissipation with an `ArgumentError`, and still does.
+  Writing the type `ReducedMHD{T}` with a `T` that is not an `AbstractFloat` (`ReducedMHD{Int64}`,
+  `ReducedMHD{Rational{Int64}}`, `ReducedMHD{Any}`) now raises a `TypeError` from
+  `DoubleBracketDissipation`, where it formed a `UnionAll`; no model is affected, as the
+  constructor could not build one with such a `T` before either, and `ReducedMHD{Float32}` and
+  `ReducedMHD{Float64}` still form.
   On Julia 1.14, JET analysed `residual!` and `jvp!` of the `:coupled` formulation with a
   `ToroidalMHDDissipation` in the field and reported four calls with no matching method; these
   reports are gone. Julia 1.13 reported nothing before and after.
