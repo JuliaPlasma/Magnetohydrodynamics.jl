@@ -11,6 +11,14 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **The lifted Clebsch metric-bracket oracle moves from the package to the tests.** The reference
+  implementation of the lifted metric bracket of `MetriplecticMHDAugmentedClebsch`, the 15 methods
+  of the internal functions `_clebsch_lift`, `_clebsch_hamiltonian_pullback_derivs`,
+  `_clebsch_metric_bracket` and their helpers, served only the Clebsch tests. It is now
+  `test/helpers/clebsch_metric_bracket.jl`, unchanged except that it names the four package
+  internals it calls as `Magnetohydrodynamics._name`, so the package no longer defines it.
+  None of these names was exported or documented.
+
 - **GeometricSolvers comes from the General registry, at 0.1.9 or later.** `Project.toml`,
   `test/Project.toml`, `docs/Project.toml` and `scripts/Project.toml` no longer pin GeometricSolvers
   through `[sources]` to an unregistered commit. `Project.toml` and `scripts/Project.toml` set
