@@ -102,18 +102,6 @@ end
     throw(ArgumentError("$fn: u must not alias internal cache buffer $buf"))
 end
 
-@inline function _check_params_no_alias(
-        fn::String, u::AbstractVector, p::_MidpointParams
-)
-    _arrays_alias(u, p.u_prev) && _throw_int_alias(fn, "params.u_prev")
-    _arrays_alias(u, p.u_mid) && _throw_int_alias(fn, "params.u_mid")
-    _arrays_alias(u, p.diff) && _throw_int_alias(fn, "params.diff")
-    _arrays_alias(u, p.res_buf) && _throw_int_alias(fn, "params.res_buf")
-    _arrays_alias(u, p.e_k) && _throw_int_alias(fn, "params.e_k")
-    _arrays_alias(u, p.col_buf) && _throw_int_alias(fn, "params.col_buf")
-    return nothing
-end
-
 @inline function _check_cache_no_alias(
         fn::String, u::AbstractVector, cache::IntegratorCache
 )
@@ -569,31 +557,6 @@ function init_integrator(
         0,
         0
     )
-end
-
-# ---------------------------------------------------------------------------
-# Method-specific trial prediction and state reconstruction hooks
-# ---------------------------------------------------------------------------
-
-@inline function _predict_trial!(
-        cache::IntegratorCache{T, ImplicitMidpoint}, u::AbstractVector{T}, dt_T::T
-) where {T}
-    _predict_at!(cache.trial, u, cache.history, dt_T, one(T))
-    return cache.trial
-end
-
-@inline function _fill_previous_trial!(
-        cache::IntegratorCache{T, ImplicitMidpoint}, u::AbstractVector{T}
-) where {T}
-    copyto!(cache.trial, u)
-    return cache.trial
-end
-
-@inline function _reconstruct_next!(
-        cache::IntegratorCache{T, ImplicitMidpoint}
-) where {T}
-    copyto!(cache.next_buf, cache.trial)
-    return cache.next_buf
 end
 
 # ---------------------------------------------------------------------------

@@ -29,8 +29,9 @@ mutable struct _DiscreteGradientParams{T, M <: AbstractFieldModel}
     col_buf::Vector{T}
 end
 
+# The alias check of both one-stage methods; an empty buffer aliases no state vector.
 @inline function _check_params_no_alias(
-        fn::String, u::AbstractVector, p::_DiscreteGradientParams
+        fn::String, u::AbstractVector, p::Union{_MidpointParams, _DiscreteGradientParams}
 )
     _arrays_alias(u, p.u_prev) && _throw_int_alias(fn, "params.u_prev")
     _arrays_alias(u, p.u_mid) && _throw_int_alias(fn, "params.u_mid")
@@ -156,7 +157,7 @@ function _dg_dense_jac!(
 end
 
 # ---------------------------------------------------------------------------
-# Solver construction, prediction, and reconstruction hooks for DiscreteGradient
+# Solver construction for DiscreteGradient
 # ---------------------------------------------------------------------------
 
 function _init_dg_step_solver(
@@ -270,22 +271,30 @@ function _build_solver(
     return params, solver, n
 end
 
+# ---------------------------------------------------------------------------
+# Trial prediction and state reconstruction hooks of both one-stage methods, whose trial is the
+# next state
+# ---------------------------------------------------------------------------
+
 @inline function _predict_trial!(
-        cache::IntegratorCache{T, DiscreteGradient}, u::AbstractVector{T}, dt_T::T
+        cache::IntegratorCache{T, <:Union{ImplicitMidpoint, DiscreteGradient}},
+        u::AbstractVector{T},
+        dt_T::T
 ) where {T}
     _predict_at!(cache.trial, u, cache.history, dt_T, one(T))
     return cache.trial
 end
 
 @inline function _fill_previous_trial!(
-        cache::IntegratorCache{T, DiscreteGradient}, u::AbstractVector{T}
+        cache::IntegratorCache{T, <:Union{ImplicitMidpoint, DiscreteGradient}},
+        u::AbstractVector{T}
 ) where {T}
     copyto!(cache.trial, u)
     return cache.trial
 end
 
 @inline function _reconstruct_next!(
-        cache::IntegratorCache{T, DiscreteGradient}
+        cache::IntegratorCache{T, <:Union{ImplicitMidpoint, DiscreteGradient}}
 ) where {T}
     copyto!(cache.next_buf, cache.trial)
     return cache.next_buf
