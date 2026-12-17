@@ -1058,3 +1058,34 @@
   (`src/models/rmhd.jl` `poisson_solver = PoissonSolvers.PoissonSolverSpline(b)`).
 - **kind:** upstream
 - **found:** #33
+
+### K91 · `logmean_heat_step!` and `dual_mass_heat_step!` form and factor dense matrices, O(n³) per Newton iteration, so they do not scale to model-size grids
+
+- **location:** `src/integrators/positivity_solvers.jl` `function _pos_solve_lu_n!(`
+- **evidence:** Each Newton iteration assembles a dense Jacobian into the `J::Matrix{T}` field of
+  `LogMeanHeatWorkspace` (`n × n`) or `DualMassHeatWorkspace` (`2n × 2n`) and solves it with the
+  dense partial-pivoting elimination `_pos_solve_lu_n!`, whatever the sparsity of the graph
+  Laplacian `L` within each connected component. The residual and the Jacobian assembly of both
+  solvers also loop over every pair of nodes of a component, O(nc²) per evaluation and per
+  backtracking step, and the validation of `L` and the component search read all n² entries of
+  `L`. On a chain Laplacian:
+
+  ```julia
+  L = zeros(n, n); for i in 1:(n - 1); L[i:(i + 1), i:(i + 1)] .+= [1 -1; -1 1]; end
+  g = [1 + 9 * exp(-((i - n / 2) / (n / 8))^2) for i in 1:n]; m = 2 .- (g .- 1) ./ 18
+  logmean_heat_step!(similar(g), g, ones(n), L, 1.0; kappa = 1.0,
+      workspace = LogMeanHeatWorkspace(n))
+  dual_mass_heat_step!(similar(m), similar(g), m, g, L, 1.0; D = 0.4, kappa = 0.05,
+      cross_coupling = :fickian, workspace = DualMassHeatWorkspace(n))
+  ```
+
+  The median of 5 warm calls on one workspace takes 8.5 s per call of `logmean_heat_step!` at
+  `n = 1024` and 7.1 s per call of `dual_mass_heat_step!` at `n = 512`, each with 2 Newton
+  iterations. Between the two largest sizes measured, the time per iteration grows by a factor of
+  8.3 (`logmean_heat_step!`, `n = 512` to `1024`) and 7.4 (`dual_mass_heat_step!`, `n = 256` to
+  `512`). Each call allocates 0 bytes. Measured 2026-12-17 in a fresh process, Julia 1.13.5,
+  `--check-bounds=auto`, BLAS 1 thread, load average 33. No model calls either solver; wiring
+  one into a step needs the residual, the Jacobian and the check of `L` over the edges of `L`
+  together with a sparse or banded solve, or a restriction to small `n`.
+- **kind:** defect
+- **found:** 2026-12-16
