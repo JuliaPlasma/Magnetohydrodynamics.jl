@@ -42,7 +42,10 @@ so that a compat-only bump can be told apart from an interface change.
   `scripts/run_all_examples.jl` model group name from `dissipative_mhd` to `toroidal_mhd`.
 
 - **Dependency compatibility.** Tightened `[compat]` in `Project.toml` and `scripts/Project.toml`
-  to `SimpleSplines = "0.6"` (for `DeRhamComplex`) and `PoissonSolvers = "0.9.1"`.
+  to `SimpleSplines = "0.6.2"` and `PoissonSolvers = "0.10.2"` (for `PoissonSolvers.issolvable`).
+  `DeRhamComplex` needs SimpleSplines 0.6, and PoissonSolvers 0.10.2 itself requires SimpleSplines
+  0.6.2, so 0.6.2 is the lowest version that resolves; a lower bound of 0.6.0 cannot be installed
+  together with the PoissonSolvers bound.
 - **CI test groups and dependency compatibility.** Added `test/ci-groups.toml` splitting the test
   suite into five CI groups (`core`, `quality` with `once = ["quality"]`, `rmhd`, `slow`, and
   `integrators`) and moved the slow model, I/O, quality, and integrator test files out of `core`
@@ -58,6 +61,13 @@ so that a compat-only bump can be told apart from an interface change.
   On Julia 1.14, JET analysed `residual!` and `jvp!` of the `:coupled` formulation with a
   `ToroidalMHDDissipation` in the field and reported four calls with no matching method; these
   reports are gone. Julia 1.13 reported nothing before and after.
+
+- **`lamb_dipole(space; formulation = :coupled)` asks `PoissonSolvers.issolvable` which route
+  to take.** It caught every `ArgumentError` of `PoissonSolverSpline` and then projected the
+  lab-frame streamfunction, so any other `ArgumentError` of the constructor also selected that
+  projection. Now it projects only where the basis is not solvable, and every error of the
+  constructor propagates. The docstring states that `de` has no effect: with ψ = 0,
+  ψ̄ = ψ − de²Δψ = 0 for every `de`.
 
 - **A step that retries after a `NONFINITE` solve counts both solves.** When the solve from an
   extrapolated guess stops `NONFINITE`, `step!` solves again from the current state. The status it
