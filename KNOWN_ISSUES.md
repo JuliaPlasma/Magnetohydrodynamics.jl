@@ -47,7 +47,7 @@
 
 ### K5 · Unpreconditioned `GMRES` on `:coupled` `Float32` `ReducedMHD` with `GaussLegendreRK(2, 3)` needs preconditioning or tighter tolerances for 100-step invariant conservation
 
-- **location:** `src/integrators/midpoint.jl:156-163`
+- **location:** `src/integrators/midpoint.jl` `function _default_linsolve(`
 - **evidence:** With the default unpreconditioned `GMRES(maxiter = 100, restart = 50)` and
   `f_abstol = 1f-5`, 100 steps of `GaussLegendreRK(2)` at `dt = 0.08f0` on 5x5 `p = 2` periodic
   `:coupled` `ReducedMHD` (`de = 0.2f0`) give relative energy drift `1.42e-4` and
@@ -269,7 +269,7 @@
 
 ### K26 · `ToroidalMHDPotential`, `ToroidalMHDClebsch` cold constructors and `init_integrator(..., DiscreteGradient(), ...)` are not `@inferred`
 
-- **location:** `src/models/toroidal_mhd.jl:499, 522-536, 637, 656-668`, `src/integrators/discrete_gradient.jl:160-203`
+- **location:** `src/models/toroidal_mhd.jl:499, 522-536, 637, 656-668`, `src/integrators/midpoint.jl` `function _init_step_solver(`, `src/integrators/discrete_gradient.jl` `function _uses_default_dg_hooks(`
 - **evidence:** `ToroidalMHDPotential(mR, mZ, p; bracket)`, `ToroidalMHDPotential(b_free; bracket)`,
   `ToroidalMHDClebsch(mR, mZ, p; bracket)`, and `ToroidalMHDClebsch(b_free; bracket)` branch on the
   runtime keyword `bracket::Symbol` between `CyclicBracket` and `RawBracket`, and

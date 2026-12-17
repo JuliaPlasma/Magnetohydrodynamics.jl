@@ -11,6 +11,16 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **`ImplicitMidpoint` and `DiscreteGradient` share their step plumbing.** One alias check and one
+  set of trial prediction and reconstruction hooks serve both methods. `DiscreteGradient` builds
+  its nonlinear solver through the set-up that `ImplicitMidpoint` and `GaussLegendreRK` use, which
+  takes the sparse Jacobian prototype of UMFPACK from the method's step parameters, so each method
+  keeps its own pattern. The dense and sparse Jacobian fills of both methods build each column from
+  the method's Jacobian–vector product in one shared loop each. No result changes: two steps of
+  each method on `ReducedMHD`, through GMRES, LU and UMFPACK, and of `DiscreteGradient` on
+  `ToroidalMHDPotential` give the states of the base bit for bit. A new test checks that each
+  UMFPACK method hands its own prototype to the solver.
+
 - **`ConvexDissipationPotential{T}(kappa, alpha_fs)` is removed.** The type parameters of
   `ConvexDissipationPotential` are the types of the potential and its gradient, not a precision, so
   the object that `ConvexDissipationPotential{Float64}(kappa, alpha_fs)` returned was not an
