@@ -294,7 +294,7 @@
 
 ### K29 · `verify_structure` on `ToroidalMHDPotential` fails at `zeta .= floatmin(T)` due to IEEE 754 subnormal precision loss
 
-- **location:** `src/models/toroidal_mhd.jl:2060-2075`
+- **location:** `src/models/toroidal_mhd.jl` `@noinline function project_constraints!(`
 - **evidence:** When `zeta .= floatmin(T)` on `R ∈ [9.5, 10.5]` (`phi_max = 9.65e-313` in
   `Float64`, `5.10f-43` in `Float32`) or `R ∈ [0.05, 0.1]` (subnormal `b_max`),
   `project_constraints!` matches `floatmin(T) * (zeta = 1 solve)` to `0.0` relative error,
