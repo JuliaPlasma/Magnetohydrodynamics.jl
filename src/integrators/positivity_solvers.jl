@@ -53,12 +53,6 @@ function _pos_solve_lu_n!(
     return true
 end
 
-@inline function _pos_solve_lu!(
-        A::Matrix{T}, b::Vector{T}
-) where {T <: AbstractFloat}
-    return _pos_solve_lu_n!(A, b, length(b))
-end
-
 # Overflow/underflow-safe Euclidean norm of v[1:n] without allocations (widens Float16 reduction).
 @inline function _pos_norm_n(v::Vector{T}, n::Int) where {T <: AbstractFloat}
     vmax = zero(T)
