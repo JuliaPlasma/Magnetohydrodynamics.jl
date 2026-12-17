@@ -246,12 +246,6 @@ function IdealMHD(V0::SimpleSplines.TensorProductBasis{T, 2}; nq = nothing) wher
     return IdealMHD(dr)
 end
 
-Base.eltype(::IdealMHD{T}) where {T} = T
-Base.eltype(::Type{<:IdealMHD{T}}) where {T} = T
-field_space(model::IdealMHD) = model.space
-layout(model::IdealMHD) = model.layout
-has_gauge(model::IdealMHD) = model.gauge
-
 # ---------------------------------------------------------------------------
 # Workspace for IdealMHD
 # ---------------------------------------------------------------------------
@@ -923,18 +917,6 @@ function IdealMHDPreconditioner(model::IdealMHD{T}) where {T}
     }(
         model, M1x_op, M1y_op, ps, zero(T), false, work
     )
-end
-
-Base.eltype(::IdealMHDPreconditioner{T}) where {T} = T
-Base.eltype(::Type{<:IdealMHDPreconditioner{T}}) where {T} = T
-
-@noinline function _throw_ideal_pc_c(@nospecialize(c), ::Type{T}) where {T}
-    throw(ArgumentError(
-        "refresh!: c must be a finite positive Real representable in $T (not Bool), got $(repr(c))"))
-end
-
-@noinline function _throw_ideal_pc_alias()
-    throw(ArgumentError("apply_preconditioner!: z must not alias r"))
 end
 
 function _apply_derham_precond!(

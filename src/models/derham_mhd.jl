@@ -7,6 +7,15 @@ abstract type _AbstractDeRhamMHDModel{T} <: AbstractFieldModel end
 
 abstract type _AbstractDeRhamMHDPreconditioner{T} end
 
+Base.eltype(::_AbstractDeRhamMHDModel{T}) where {T} = T
+Base.eltype(::Type{<:_AbstractDeRhamMHDModel{T}}) where {T} = T
+field_space(model::_AbstractDeRhamMHDModel) = model.space
+layout(model::_AbstractDeRhamMHDModel) = model.layout
+has_gauge(model::_AbstractDeRhamMHDModel) = model.gauge
+
+Base.eltype(::_AbstractDeRhamMHDPreconditioner{T}) where {T} = T
+Base.eltype(::Type{<:_AbstractDeRhamMHDPreconditioner{T}}) where {T} = T
+
 # ---------------------------------------------------------------------------
 # Constructor guards: `M` is the model type that names itself in the messages
 # ---------------------------------------------------------------------------
@@ -117,17 +126,26 @@ end
 # Preconditioner refresh and application
 # ---------------------------------------------------------------------------
 
+@noinline function _throw_derham_pc_c(@nospecialize(c), ::Type{T}) where {T}
+    throw(ArgumentError(
+        "refresh!: c must be a finite positive Real representable in $T (not Bool), got $(repr(c))"))
+end
+
+@noinline function _throw_derham_pc_alias()
+    throw(ArgumentError("apply_preconditioner!: z must not alias r"))
+end
+
 function GeometricSolvers.refresh!(
         pc::_AbstractDeRhamMHDPreconditioner{T}, u::AbstractVector, c
 ) where {T}
     n = state_length(pc.model)
     _check_pc_vec("refresh!", "u", u, n, T)
     if !(c isa Real) || c isa Bool || !isfinite(c) || c <= 0
-        _throw_ideal_pc_c(c, T)
+        _throw_derham_pc_c(c, T)
     end
     c_T = convert(T, c)
     if !isfinite(c_T) || c_T <= zero(T)
-        _throw_ideal_pc_c(c, T)
+        _throw_derham_pc_c(c, T)
     end
     pc.c = c_T
     pc.ready = true
@@ -171,7 +189,7 @@ function GeometricSolvers.apply_preconditioner!(
     n = state_length(pc.model)
     _check_pc_vec("apply_preconditioner!", "z", z, n, T)
     _check_pc_vec("apply_preconditioner!", "r", r, n, T)
-    _arrays_alias(z, r) && _throw_ideal_pc_alias()
+    _arrays_alias(z, r) && _throw_derham_pc_alias()
 
     all_zero = true
     @inbounds for i in eachindex(r)

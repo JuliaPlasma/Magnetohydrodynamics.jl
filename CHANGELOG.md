@@ -21,11 +21,12 @@ so that a compat-only bump can be told apart from an interface change.
 - **`IdealMHD` and `InertialMHD` share one copy of their common code.** The new internal
   supertypes `_AbstractDeRhamMHDModel{T}` (of both models) and `_AbstractDeRhamMHDPreconditioner{T}`
   (of `IdealMHDPreconditioner` and `InertialMHDPreconditioner`), in `src/models/derham_mhd.jl`,
-  carry ten functions that both model files defined identically: the weak divergence, the weak
+  carry the code that both model files defined identically: the accessors (`eltype` of each model
+  and of each preconditioner, `field_space`, `layout`, `has_gauge`), the weak divergence, the weak
   divergence-free projection, the boundary and `nq` constructor guards, the vector guards, the
-  domain extents, both `refresh!` methods and `apply_preconditioner!`. A fix there now reaches both
-  models. Exports, type parameters, fields and error messages are unchanged; each message still
-  names its own model or preconditioner.
+  domain extents, both `refresh!` methods, `apply_preconditioner!` and the two error helpers of the
+  preconditioners. A fix there now reaches both models. Exports, type parameters, fields and error
+  messages are unchanged; the constructor guards still name their own model.
 
 - **Model compile-time optimisation and CI group split.** Factored mesh- and dissipation-independent
   hot-path operators (`_ScalarOps`, `_BracketOps`, `_DirichletPoisson2D`, and per-model geometry

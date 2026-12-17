@@ -328,12 +328,6 @@ function InertialMHD(
     return InertialMHD(dr; de = de)
 end
 
-Base.eltype(::InertialMHD{T}) where {T} = T
-Base.eltype(::Type{<:InertialMHD{T}}) where {T} = T
-field_space(model::InertialMHD) = model.space
-layout(model::InertialMHD) = model.layout
-has_gauge(model::InertialMHD) = model.gauge
-
 # ---------------------------------------------------------------------------
 # Workspace for InertialMHD
 # ---------------------------------------------------------------------------
@@ -1178,9 +1172,6 @@ function InertialMHDPreconditioner(model::InertialMHD{T}) where {T}
         model, M1x_op, M1y_op, ps, chol, zero(T), false, work
     )
 end
-
-Base.eltype(::InertialMHDPreconditioner{T}) where {T} = T
-Base.eltype(::Type{<:InertialMHDPreconditioner{T}}) where {T} = T
 
 function _apply_derham_precond!(
         z::AbstractVector{T},

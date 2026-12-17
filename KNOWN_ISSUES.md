@@ -188,7 +188,7 @@
   `_apply_derham_precond!` (`src/models/inertial_mhd.jl` `function _apply_derham_precond!(`)
   to overflow to `±Inf`/`NaN` and return non-finite entries in `z`.
 - **kind:** found late
-- **found:** 2026-12-05 (`InertialMHDPreconditioner` exactness and guards clause); K12
+- **found:** 2026-12-05 (`InertialMHDPreconditioner` exactness and guards clause)
 
 ### K19 · `InertialMHD` precision guards accept `Int64` vectors on `Float32` models, silently rounding large integers
 
@@ -217,7 +217,8 @@
 ### K21 · `InertialMHD` stores cold-path operator fields abstractly and parameterizes `S_B_chol`, so cold constructors are not `@inferred`
 
 - **location:** `src/models/inertial_mhd.jl` `struct InertialMHD{T, SB`,
-  `field_space(model::InertialMHD) = model.space`, `function InertialMHDPreconditioner(`
+  `function InertialMHDPreconditioner(`; `src/models/derham_mhd.jl`
+  `field_space(model::_AbstractDeRhamMHDModel) = model.space`
 - **evidence:** `InertialMHD{T, SB}` types `complex::DeRhamComplex{T}`, `space::MultiFieldSpace{T}`,
   `M1x_op`/`M1y_op`/`M2_op::KroneckerMass{T, 2}`, and `poisson_solver::PoissonSolverSpline{T, 2}`
   without their inner type parameters and branches `SB` between `Nothing` (`de == 0`) and
