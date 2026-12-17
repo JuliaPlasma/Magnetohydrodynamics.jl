@@ -252,6 +252,12 @@ function _build_sparse_jacobian_prototype(model::AbstractFieldModel, s::Int)
     return SparseArrays.SparseMatrixCSC{T, Int}(N, N, colptr, rowval, nzval)
 end
 
+# The sparse Jacobian prototype that `_init_step_solver` hands to UMFPACK, chosen by the step
+# parameters of the method; `s` is the number of stages.
+function _sparse_jacobian_prototype(model::AbstractFieldModel, params, s::Int)
+    return _build_sparse_jacobian_prototype(model, s)
+end
+
 # ---------------------------------------------------------------------------
 # ImplicitMidpoint residual, JVP, and dense/sparse Jacobian callbacks
 # ---------------------------------------------------------------------------
@@ -301,34 +307,23 @@ function _midpoint_jvp!(
     return Jv
 end
 
-function _midpoint_sparse_jac!(
-        J::SparseArrays.SparseMatrixCSC{T, Int},
-        x::AbstractVector{T},
-        p::_MidpointParams{T}
-) where {T}
-    half = inv(convert(T, 2))
-    u_prev = p.u_prev
-    u_mid = p.u_mid
-    @inbounds for i in eachindex(u_mid, u_prev, x)
-        u_mid[i] = half * u_prev[i] + half * x[i]
-    end
-    n = length(u_prev)
+# The Jacobian of a one-stage step at `x`, column k computed as `jvp_cb!(p.col_buf, x, p.e_k, p)`
+# with `p.e_k` the k-th unit vector. The sparse method writes the pattern rows of each column and
+# checks that the column has no entry outside the pattern.
+function _jac_from_jvp!(
+        J::SparseArrays.SparseMatrixCSC{T, Int}, x::AbstractVector{T}, p, jvp_cb!::F
+) where {T, F}
+    n = length(p.u_prev)
     e_k = p.e_k
     col_buf = p.col_buf
-    res_buf = p.res_buf
-    c = half * p.dt
     colptr = J.colptr
     rowval = J.rowval
     nzval = J.nzval
     fill!(e_k, zero(T))
     for k in 1:n
         @inbounds e_k[k] = one(T)
-        mass_apply!(col_buf, p.model, e_k)
-        jvp!(res_buf, p.model, u_mid, e_k)
+        jvp_cb!(col_buf, x, e_k, p)
         @inbounds e_k[k] = zero(T)
-        @inbounds for i in eachindex(col_buf, res_buf)
-            col_buf[i] -= c * res_buf[i]
-        end
         range = colptr[k]:(colptr[k + 1] - 1)
         @inbounds for idx in range
             nzval[idx] = col_buf[rowval[idx]]
@@ -338,31 +333,33 @@ function _midpoint_sparse_jac!(
     return J
 end
 
-function _midpoint_dense_jac!(
-        J::AbstractMatrix{T}, x::AbstractVector{T}, p::_MidpointParams{T}
-) where {T}
-    half = inv(convert(T, 2))
-    u_prev = p.u_prev
-    u_mid = p.u_mid
-    @inbounds for i in eachindex(u_mid, u_prev, x)
-        u_mid[i] = half * u_prev[i] + half * x[i]
-    end
-    n = length(u_prev)
+function _jac_from_jvp!(
+        J::AbstractMatrix{T}, x::AbstractVector{T}, p, jvp_cb!::F
+) where {T, F}
+    n = length(p.u_prev)
     e_k = p.e_k
     col_buf = p.col_buf
-    res_buf = p.res_buf
-    c = half * p.dt
     fill!(e_k, zero(T))
     for k in 1:n
         @inbounds e_k[k] = one(T)
-        mass_apply!(col_buf, p.model, e_k)
-        jvp!(res_buf, p.model, u_mid, e_k)
+        jvp_cb!(col_buf, x, e_k, p)
         @inbounds e_k[k] = zero(T)
         @inbounds for i in 1:n
-            J[i, k] = col_buf[i] - c * res_buf[i]
+            J[i, k] = col_buf[i]
         end
     end
     return J
+end
+
+function _midpoint_sparse_jac!(
+        J::SparseArrays.SparseMatrixCSC{T, Int}, x::AbstractVector{T}, p::_MidpointParams{T}
+) where {T}
+    return _jac_from_jvp!(J, x, p, _midpoint_jvp!)
+end
+
+function _midpoint_dense_jac!(
+        J::AbstractMatrix{T}, x::AbstractVector{T}, p::_MidpointParams{T}) where {T}
+    return _jac_from_jvp!(J, x, p, _midpoint_jvp!)
 end
 
 # ---------------------------------------------------------------------------
@@ -397,7 +394,7 @@ function _init_step_solver(
             throw(ArgumentError(
                 "init_integrator: UMFPACKFactorization requires Float64 model precision, got $T"))
         end
-        J_proto = _build_sparse_jacobian_prototype(model, s)
+        J_proto = _sparse_jacobian_prototype(model, params, s)
         prob = GeometricSolvers.NonlinearProblem(
             res_cb!, sparse_jac_cb!; jacobian_prototype = J_proto)
         nl_method = GeometricSolvers.Newton(; linsolve = linsolve)
