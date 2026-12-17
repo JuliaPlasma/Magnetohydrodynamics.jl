@@ -51,6 +51,14 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Fixed
 
+- **The dissipation parameter of `ReducedMHD` admits only what the constructor accepts.** The
+  type parameter `D` of `ReducedMHD{T, F, …, D}` is bound to `Union{Nothing,
+  DoubleBracketDissipation{T}}`, where it was `Union{Nothing, AbstractDissipation}`. The
+  constructor already rejected every other dissipation with an `ArgumentError`, and still does.
+  On Julia 1.14, JET analysed `residual!` and `jvp!` of the `:coupled` formulation with a
+  `ToroidalMHDDissipation` in the field and reported four calls with no matching method; these
+  reports are gone. Julia 1.13 reported nothing before and after.
+
 - **A step that retries after a `NONFINITE` solve counts both solves.** When the solve from an
   extrapolated guess stops `NONFINITE`, `step!` solves again from the current state. The status it
   returned, and the `total_iterations` and `total_jvp_calls` of `integrate!`, counted only the
