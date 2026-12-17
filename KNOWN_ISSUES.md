@@ -37,7 +37,7 @@
 
 ### K5 · Unpreconditioned `GMRES` on `:coupled` `Float32` `ReducedMHD` with `GaussLegendreRK(2, 3)` needs preconditioning or tighter tolerances for 100-step invariant conservation
 
-- **location:** `src/integrators/midpoint.jl:156-163`
+- **location:** `src/integrators/midpoint.jl` `function _default_linsolve(`
 - **evidence:** With the default unpreconditioned `GMRES(maxiter = 100, restart = 50)` and
   `f_abstol = 1f-5`, 100 steps of `GaussLegendreRK(2)` at `dt = 0.08f0` on 5x5 `p = 2` periodic
   `:coupled` `ReducedMHD` (`de = 0.2f0`) give relative energy drift `1.42e-4` and
@@ -260,7 +260,7 @@
 
 ### K26 · `ToroidalMHDPotential`, `ToroidalMHDClebsch` cold constructors and `init_integrator(..., DiscreteGradient(), ...)` are not `@inferred`
 
-- **location:** `src/models/toroidal_mhd.jl:499, 522-536, 637, 656-668`, `src/integrators/discrete_gradient.jl:160-203`
+- **location:** `src/models/toroidal_mhd.jl` `br = bracket === :cyclic ?`, `src/integrators/midpoint.jl` `function _init_step_solver(`, `src/integrators/discrete_gradient.jl` `function _uses_default_dg_hooks(`
 - **evidence:** `ToroidalMHDPotential(mR, mZ, p; bracket)`, `ToroidalMHDPotential(b_free; bracket)`,
   `ToroidalMHDClebsch(mR, mZ, p; bracket)`, and `ToroidalMHDClebsch(b_free; bracket)` branch on the
   runtime keyword `bracket::Symbol` between `CyclicBracket` and `RawBracket`, and
@@ -1142,3 +1142,33 @@
   together with a sparse or banded solve, or a restriction to small `n`.
 - **kind:** defect
 - **found:** 2026-12-16
+
+### K93 · The `MetriplecticStrangSplitting` substep Jacobian fills repeat the column loops of `_jac_from_jvp!`
+
+- **location:** `src/integrators/metriplectic_splitting.jl` `function _strang_sub_sparse_jac!(`
+- **evidence:** `_strang_sub_sparse_jac!` and `_strang_sub_dense_jac!` hold the same loops as the
+  sparse and the dense method of `_jac_from_jvp!` in `src/integrators/midpoint.jl`, with
+  `_strang_sub_jvp!` as the column JVP. The loops of `_jac_from_jvp!` differ only in that they
+  first copy `x` into `p.diff` and pass the copy, so that `x` may alias a step buffer.
+  `_StrangSubstepParams` has no `diff` field; with one, each fill can be the one line
+  `_jac_from_jvp!(J, x, p, _strang_sub_jvp!)`. Without the copy, a Strang fill at an `x` that is
+  `p.e_k` zeroes `x` before the first column; no caller passes such an `x`.
+- **kind:** defect
+- **found:** #42 (review)
+
+### K94 · `step!` through `UMFPACKFactorization` allocates on every warm step, although the `IntegratorCache` docstring promises allocation-free stepping
+
+- **location:** `src/integrators/midpoint.jl` `mutable struct IntegratorCache{`
+- **evidence:** Two warm `step!` calls, then the minimum of `@allocated step!(c)` over 5 calls, on
+  the `p = 2` periodic `ReducedMHD` (`de = 0.2`, `formulation = :reduced`) from `orszag_tang`,
+  `dt = 0.04`, in a fresh process, Julia 1.13.5, `--check-bounds=auto`:
+
+  | grid | n | GMRES | `LUFactorization` | `UMFPACKFactorization` |
+  |:--|--:|--:|--:|--:|
+  | 4×4 | 32 | 0 | 0 | 421728 |
+  | 8×8 | 128 | 0 | 0 | 3009984 |
+
+  `ImplicitMidpoint` and `DiscreteGradient` give the same bytes, on the base of #42 and on its
+  head. The source of the allocation inside the UMFPACK solve path is not traced.
+- **kind:** defect
+- **found:** #42 (review)
