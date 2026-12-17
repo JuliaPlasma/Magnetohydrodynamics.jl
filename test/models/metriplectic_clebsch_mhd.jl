@@ -2582,7 +2582,8 @@ end
             parentmodule(m) === Magnetohydrodynamics || continue
             f = String(m.file)
             if occursin("metriplectic_clebsch_mhd.jl", f) ||
-               occursin("metriplectic_preconditioner.jl", f)
+               occursin("metriplectic_preconditioner.jl", f) ||
+               occursin("elliptic_pcg.jl", f)
                 m in clebsch_methods || push!(clebsch_methods, m)
             end
         end

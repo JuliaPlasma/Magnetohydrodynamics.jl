@@ -349,7 +349,8 @@ end
     phi32 = copy(field_view(u32, layout(m32), :phi))
     Magnetohydrodynamics._apply_S_m_precomputed!(m32.pcg_work.rhs, m32.geom, phi32, m32.work)
     phi32_in = copy(phi32)
-    Magnetohydrodynamics._toroidal_pcg_solve!(phi32, m32.geom, m32.work, m32.pcg_work)
+    Magnetohydrodynamics._elliptic_pcg_solve!(
+        phi32, m32.geom.fs_dir, m32.work, m32.pcg_work)
     @test phi32 == phi32_in
 
     # A PCG capped at one iteration per pass cannot converge, and the solve says so.
@@ -359,8 +360,46 @@ end
         u_T = blob_toroidal_mhd(m_T; phi0 = T(0.05))
         project_constraints!(u_T, m_T)
         phi_T = zeros(T, size(field_view(u_T, layout(m_T), :phi)))
-        @test_throws r"^ArgumentError: project_constraints!: elliptic PCG did not converge" Magnetohydrodynamics._toroidal_pcg_solve!(
-            phi_T, m_T.geom, m_T.work, m_T.pcg_work; maxiter = 1)
+        @test_throws r"^ArgumentError: project_constraints!: elliptic PCG did not converge" Magnetohydrodynamics._elliptic_pcg_solve!(
+            phi_T, m_T.geom.fs_dir, m_T.work, m_T.pcg_work; maxiter = 1)
+    end
+end
+
+@testset "ToroidalMHDPreconditioner subnormal n_bg and non-finite or zero residual" begin
+    # Subnormal n_bg = 1.0f-39 with an O(1) density ratio: the congruent scaling divides
+    # n / n_bg, so neither the state, nor D, nor z overflows in Float32.
+    mR32, mZ32 = _make_toroidal_meshes(Float32, 5, 5)
+    m_sub = ToroidalMHDPotential(mR32, mZ32, 2; n_bg = 1.0f-39, T_bg = 1.0f12)
+    u_sub = blob_toroidal_mhd(
+        m_sub; blobs = ((9.85f0, 0.0f0, 0.08f0, 1.5f-39, 1.0f12),), phi0 = 1.0f-4)
+    pc_sub = ToroidalMHDPreconditioner(m_sub)
+    GeometricSolvers.refresh!(pc_sub, u_sub, 0.025f0)
+    @test all(isfinite, pc_sub.D)
+    n_sub = state_length(m_sub)
+    z_sub = zeros(Float32, n_sub)
+    GeometricSolvers.apply_preconditioner!(z_sub, pc_sub, ones(Float32, n_sub))
+    @test all(isfinite, z_sub)
+
+    # A non-finite residual entry gives an all-NaN z; an all-zero residual gives z = 0.
+    for T in (Float64, Float32)
+        mR, mZ = _make_toroidal_meshes(T, 6, 5)
+        for m in (ToroidalMHDPotential(mR, mZ, 2), ToroidalMHDClebsch(mR, mZ, 2))
+            u = blob_toroidal_mhd(m; blobs = _smooth_blobs(T))
+            pc = ToroidalMHDPreconditioner(m)
+            GeometricSolvers.refresh!(pc, u, convert(T, 0.025))
+            n = state_length(m)
+            z = zeros(T, n)
+            for bad in (T(NaN), T(Inf), -T(Inf))
+                r = ones(T, n)
+                r[1] = bad
+                fill!(z, zero(T))
+                GeometricSolvers.apply_preconditioner!(z, pc, r)
+                @test all(isnan, z)
+            end
+            fill!(z, T(NaN))
+            GeometricSolvers.apply_preconditioner!(z, pc, zeros(T, n))
+            @test all(iszero, z)
+        end
     end
 end
 
