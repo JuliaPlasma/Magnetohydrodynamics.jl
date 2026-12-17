@@ -92,6 +92,27 @@ end
         MHD._build_strang_sparse_prototype(mt, MHD._mt_diss_dg_jvp!), copy(v0), p_st)
 end
 
+# The DG and the midpoint pattern coincide on ReducedMHD; on this MetriplecticMHDVelocity mesh
+# the midpoint pattern is a strict superset, so only there does the DG case tell the builders
+# apart.
+@testset "Each UMFPACK method gets its own sparse prototype" begin
+    m = _rmhd_model()
+    u0 = orszag_tang(m)
+    c_mid = init_integrator(
+        m, ImplicitMidpoint(), u0, 0.04; linsolve = UMFPACKFactorization())
+    @test c_mid.solver.prob.jacobian_prototype == MHD._build_sparse_jacobian_prototype(m, 1)
+    c_gl = init_integrator(
+        m, GaussLegendreRK(2), u0, 0.04; linsolve = UMFPACKFactorization())
+    @test c_gl.solver.prob.jacobian_prototype == MHD._build_sparse_jacobian_prototype(m, 2)
+
+    mv = MetriplecticMHDVelocity(UniformMesh(5, 9.5 .. 10.5), UniformMesh(4, -0.5 .. 0.5), 2)
+    P_dg = MHD._build_dg_sparse_jacobian_prototype(mv)
+    @test nnz(P_dg) < nnz(MHD._build_sparse_jacobian_prototype(mv, 1))
+    c_dg = init_integrator(mv, DiscreteGradient(), ones(state_length(mv)), 0.04;
+        linsolve = UMFPACKFactorization())
+    @test c_dg.solver.prob.jacobian_prototype == P_dg
+end
+
 # alpha = c max(0, T - Tc) vanishes at the probe states of the pattern builders, whose
 # temperature is far below Tc, and is active on the physical state.
 struct _ThresholdAlpha
