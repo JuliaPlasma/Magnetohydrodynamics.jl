@@ -11,15 +11,14 @@ SimpleSplines = "ac480f6c-9a94-4d53-a283-9db69f109154"
 SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
 
-# Relative package source and pinned unregistered GeometricSolvers matching root Project.toml.
+# Relative package source.
 [sources]
-GeometricSolvers = {url = "https://github.com/JuliaGNI/GeometricSolvers.jl", rev = "c8317f85b088d945aed129b4c5b933516350d8b3"}
 Magnetohydrodynamics = {path = ".."}
 
 [compat]
 CairoMakie = "0.15"
 GeometricBase = "0.15.1"
-GeometricSolvers = "0.1"
+GeometricSolvers = "0.1.9"
 HDF5 = "0.17"
 LinearAlgebra = "1"
 PoissonSolvers = "0.10.2"

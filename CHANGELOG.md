@@ -19,6 +19,18 @@ so that a compat-only bump can be told apart from an interface change.
   internals it calls as `Magnetohydrodynamics._name`, so the package no longer defines it.
   None of these names was exported or documented.
 
+- **GeometricSolvers comes from the General registry, at 0.1.9 or later.** `Project.toml`,
+  `test/Project.toml`, `docs/Project.toml` and `scripts/Project.toml` no longer pin GeometricSolvers
+  through `[sources]` to an unregistered commit. `Project.toml` and `scripts/Project.toml` set
+  `[compat] GeometricSolvers = "0.1.9"`; the test and docs environments take the bound of the
+  package. 0.1.9 is the newest registered release and the only one this package is tested against,
+  so the Downgrade job and the other jobs test the same release; it is not a proven minimum. Pkg
+  honours `[sources]` only in the active project, so a user of the package already resolved a
+  registered release while CI tested the pinned commit; CI and users now resolve the same registered
+  releases. With the old pin, `init_integrator` threw a `MethodError` from GeometricSolvers' walk
+  for `ForwardDiff.Dual` types on Julia 1.14; the registered release does not. This closes `K1` of
+  `KNOWN_ISSUES.md`.
+
 - **`ConvexDissipationPotential{T}(kappa, alpha_fs)` is removed.** The type parameters of
   `ConvexDissipationPotential` are the types of the potential and its gradient, not a precision, so
   the object that `ConvexDissipationPotential{Float64}(kappa, alpha_fs)` returned was not an
