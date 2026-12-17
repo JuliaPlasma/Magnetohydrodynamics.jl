@@ -202,7 +202,7 @@
   `fill(Int64(10^9), n)` to `Float32` `InertialMHD` `residual!` therefore succeeds without
   throwing (`norm(r) = 4.0453345e10`) and silently rounds integers beyond `2^24`.
 - **kind:** found late
-- **found:** 2026-12-05 (`InertialMHD` vector guards clause)
+- **found:** 2026-12-05 (`InertialMHD` vector guards clause); K13
 
 ### K20 · `_verify_elliptic` pressure-gauge scale floor fails `verify_structure` on pure-pressure zero-flow `InertialMHD` states
 
