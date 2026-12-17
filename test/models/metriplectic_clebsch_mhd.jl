@@ -6,6 +6,8 @@ using Random
 using SimpleSplines
 using Test
 
+include("../helpers/clebsch_metric_bracket.jl")
+
 @noinline _mt6_alloc1(f::F, a::A) where {F, A} = (f(a); @allocated f(a))
 @noinline _mt6_alloc2(f::F, a::A, b::B) where {F, A, B} = (f(a, b); @allocated f(a, b))
 @noinline function _mt6_alloc_step(u::U, cache::C) where {U, C}
@@ -566,8 +568,8 @@ end
         R_q, Z_q = aug.R_q, aug.Z_q
 
         # Build pullback derivatives of Htilde = H o J_aug and an arbitrary functional Ftilde = F o J_aug
-        H_derivs = Magnetohydrodynamics._clebsch_hamiltonian_pullback_derivs(aug, u)
-        lift_H = Magnetohydrodynamics._clebsch_lift(aug, u, H_derivs)
+        H_derivs = _clebsch_hamiltonian_pullback_derivs(aug, u)
+        lift_H = _clebsch_lift(aug, u, H_derivs)
 
         # Compare w_H with {a, b} * v (exact identity) and with v (up to deformed {a, b} - 1 error)
         ab_u = _mt6_eval_label_jacobian(aug, u)
@@ -592,8 +594,8 @@ end
 
         # Also check canonical (undeformed) labels give w_H = v to ~1e-6 (Float64) / 2e-4 (Float32)
         u_can = _mt6_make_nontrivial_state(aug; deform = false)
-        H_can = Magnetohydrodynamics._clebsch_hamiltonian_pullback_derivs(aug, u_can)
-        lift_can = Magnetohydrodynamics._clebsch_lift(aug, u_can, H_can)
+        H_can = _clebsch_hamiltonian_pullback_derivs(aug, u_can)
+        lift_can = _clebsch_lift(aug, u_can, H_can)
         phi_c = field_view(u_can, layout(aug), :phi)
         vR_c = [R_q[i] * (fs_d.X0T * phi_c * fs_d.Y1)[i, j]
                 for i in eachindex(R_q), j in eachindex(Z_q)]
@@ -616,9 +618,9 @@ end
                    sin(convert(T, π) * Z_q[j]) for i in eachindex(R_q), j in eachindex(Z_q)]
         F_derivs = (; F_m = F_m_q, F_st = F_st_q, F_pia = F_pia_q, F_pib = F_pib_q)
 
-        br_FF = Magnetohydrodynamics._clebsch_metric_bracket(aug, u, F_derivs, F_derivs)
-        br_FH = Magnetohydrodynamics._clebsch_metric_bracket(aug, u, F_derivs, H_derivs)
-        br_HF = Magnetohydrodynamics._clebsch_metric_bracket(aug, u, H_derivs, F_derivs)
+        br_FF = _clebsch_metric_bracket(aug, u, F_derivs, F_derivs)
+        br_FH = _clebsch_metric_bracket(aug, u, F_derivs, H_derivs)
+        br_HF = _clebsch_metric_bracket(aug, u, H_derivs, F_derivs)
         @test typeof(br_FF) === T
         @test br_FF > zero(T)
         @test abs(br_FH - br_HF) <= convert(T, 64) * eps(T) * max(abs(br_FF), one(T))
@@ -637,12 +639,12 @@ end
         ]
             aug_br = MetriplecticMHDAugmentedClebsch(mR, mZ, 3; dissipation = d_br)
             u_br = _mt6_make_nontrivial_state(aug_br; deform = false)
-            H_br = Magnetohydrodynamics._clebsch_hamiltonian_pullback_derivs(aug_br, u_br)
-            vFF = Magnetohydrodynamics._clebsch_metric_bracket(
+            H_br = _clebsch_hamiltonian_pullback_derivs(aug_br, u_br)
+            vFF = _clebsch_metric_bracket(
                 aug_br, u_br, F_derivs, F_derivs)
-            vFH = Magnetohydrodynamics._clebsch_metric_bracket(
+            vFH = _clebsch_metric_bracket(
                 aug_br, u_br, F_derivs, H_br)
-            vHF = Magnetohydrodynamics._clebsch_metric_bracket(
+            vHF = _clebsch_metric_bracket(
                 aug_br, u_br, H_br, F_derivs)
             @test typeof(vFF) === T
             @test vFF > zero(T)
@@ -655,9 +657,9 @@ end
         aug_j2_br = MetriplecticMHDAugmentedClebsch(
             mR, mZ, 3; dissipation = JorekViscosity(convert(T, 0.01); order = 2))
         u_j_br = _mt6_make_nontrivial_state(aug_j1_br; deform = false)
-        br_j1 = Magnetohydrodynamics._clebsch_metric_bracket(
+        br_j1 = _clebsch_metric_bracket(
             aug_j1_br, u_j_br, F_derivs, F_derivs)
-        br_j2 = Magnetohydrodynamics._clebsch_metric_bracket(
+        br_j2 = _clebsch_metric_bracket(
             aug_j2_br, u_j_br, F_derivs, F_derivs)
         @test abs(br_j2 - br_j1) > convert(T, 10) * br_j1
 
@@ -677,11 +679,11 @@ end
                 convert(T, 0.02), convert(T, 0.01);
                 coupling = :type_b, cross_coupling = :diagonal))
         u_ab = _mt6_make_nontrivial_state(aug_oa; deform = false)
-        br_oa = Magnetohydrodynamics._clebsch_metric_bracket(
+        br_oa = _clebsch_metric_bracket(
             aug_oa, u_ab, F_derivs, F_derivs)
-        br_ob = Magnetohydrodynamics._clebsch_metric_bracket(
+        br_ob = _clebsch_metric_bracket(
             aug_ob, u_ab, F_derivs, F_derivs)
-        br_ob_diag = Magnetohydrodynamics._clebsch_metric_bracket(
+        br_ob_diag = _clebsch_metric_bracket(
             aug_ob_diag, u_ab, F_derivs, F_derivs)
         @test abs(br_ob - br_oa) > convert(T, 1e-4) * br_oa
         @test abs(br_ob - br_ob_diag) > convert(T, 0.25) * br_ob_diag
@@ -691,8 +693,8 @@ end
         lift_H_no_shift = (;
             w_R = lift_H.w_R, w_Z = lift_H.w_Z,
             Fhat_m = lift_H.Fhat_m, Fhat_st = H_derivs.F_st)
-        lift_F = Magnetohydrodynamics._clebsch_lift(aug, u, F_derivs)
-        br_FH_broken = Magnetohydrodynamics._clebsch_metric_bracket_from_lifts(
+        lift_F = _clebsch_lift(aug, u, F_derivs)
+        br_FH_broken = _clebsch_metric_bracket_from_lifts(
             aug, u, lift_F, lift_H_no_shift)
         @test abs(br_FH_broken) > convert(T, 1e-3) * br_FF
         @test abs(br_FH_broken) > convert(T, 20) * abs(br_FH)
@@ -709,8 +711,8 @@ end
         a_off .+= pert_c
         ab_off = _mt6_eval_label_jacobian(aug, u_off)
         @test maximum(abs.(ab_off .- one(T))) > convert(T, 1e-2)
-        H_off = Magnetohydrodynamics._clebsch_hamiltonian_pullback_derivs(aug, u_off)
-        lift_H_off = Magnetohydrodynamics._clebsch_lift(aug, u_off, H_off)
+        H_off = _clebsch_hamiltonian_pullback_derivs(aug, u_off)
+        lift_H_off = _clebsch_lift(aug, u_off, H_off)
         # w_H = {a, b} * v identically
         @test max(norm(lift_H_off.w_R .- ab_off .* vR), norm(lift_H_off.w_Z .-
                                                              ab_off .* vZ)) <=
@@ -1132,7 +1134,7 @@ end
         field_view(v_ov, layout(aug_ov), :stilde) .= convert(T, -1e-4)
         _mt6_check_forwarddiff_jvp(aug_ov, u_ov, v_ov)
         # 4. _clebsch_hamiltonian_pullback_derivs
-        H_ov = Magnetohydrodynamics._clebsch_hamiltonian_pullback_derivs(aug_ov, u_ov)
+        H_ov = _clebsch_hamiltonian_pullback_derivs(aug_ov, u_ov)
         @test all(isfinite, H_ov.F_st) && all(>(zero(T)), H_ov.F_st)
         @test all(isfinite, H_ov.F_m)
         # 5. _clebsch_metric_bracket on R in [10, 10.5] where exp(gm1*(s+log(m))) == Inf while Tv^2 stays finite
@@ -1152,7 +1154,7 @@ end
             F_st = fill(scale_F, Q_R_mb, Q_Z_mb),
             F_pia = fill(scale_F, Q_R_mb, Q_Z_mb),
             F_pib = fill(scale_F, Q_R_mb, Q_Z_mb))
-        br_mb = Magnetohydrodynamics._clebsch_metric_bracket(aug_mb, u_mb, F_mb_d, F_mb_d)
+        br_mb = _clebsch_metric_bracket(aug_mb, u_mb, F_mb_d, F_mb_d)
         @test isfinite(br_mb) && br_mb > zero(T)
         # 6. _verify_invariants (_clebsch_rev_energy_rate)
         inv_ok_ov, inv_errs_ov = Magnetohydrodynamics._verify_invariants(
@@ -1204,7 +1206,7 @@ end
         r_un = Vector{T}(undef, state_length(aug_un))
         residual!(r_un, aug_un, u_un)
         @test all(isfinite, r_un)
-        H_un = Magnetohydrodynamics._clebsch_hamiltonian_pullback_derivs(aug_un, u_un)
+        H_un = _clebsch_hamiltonian_pullback_derivs(aug_un, u_un)
         @test all(isfinite, H_un.F_st) && all(>(zero(T)), H_un.F_st)
         inv_ok_un, inv_errs_un = Magnetohydrodynamics._verify_invariants(
             aug_un, u_un, zero(T), rtol_T)
@@ -2589,7 +2591,7 @@ end
     end
     @test length(clebsch_methods) >= 20
     scanned_names = Set(m.name for m in clebsch_methods)
-    @test :_clebsch_metric_bracket_from_lifts in scanned_names
+    @test :_clebsch_mass_apply! in scanned_names
     @test :_lift_aug_clebsch_dissipation_res! in scanned_names
     @test :_apply_metriplectic_precond! in scanned_names
     @test :refresh! in scanned_names

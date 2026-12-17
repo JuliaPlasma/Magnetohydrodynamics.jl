@@ -104,21 +104,21 @@
 
 ### K12 · `IdealMHDPreconditioner` `refresh!` admits extreme positive `c` that overflows `inv(c)` or `inv(c)^2` in `apply_preconditioner!`
 
-- **location:** `src/models/ideal_mhd.jl` `pc::IdealMHDPreconditioner{T}, u::AbstractVector, c`
+- **location:** `src/models/derham_mhd.jl` `pc::_AbstractDeRhamMHDPreconditioner{T}, u::AbstractVector, c`
 - **evidence:** Because `refresh!(pc, u, c)` and the five-argument `refresh!` check only
   `isfinite(c_T) && c_T > zero(T)`, passing extreme values outside physical time-step regimes
   (`c = nextfloat(zero(T))`, `c = floatmin(T)`, `c = 1.0f-20` in `Float32`, or
   `c = floatmax(T)`) causes `inv(c)`, `(w.p_sol .* inv_c) .* inv_c`, or `c * r_vx` in
-  `_apply_ideal_precond!` (`src/models/ideal_mhd.jl` `function _apply_ideal_precond!(`) to
+  `_apply_derham_precond!` (`src/models/ideal_mhd.jl` `function _apply_derham_precond!(`) to
   overflow to `±Inf`/`NaN` and return non-finite entries in `z`.
 - **kind:** found late
 - **found:** 2026-12-04 (`IdealMHDPreconditioner` exactness and guards clause)
 
 ### K13 · `IdealMHD` precision guards accept `Int64` vectors on `Float32` models, silently rounding large integers
 
-- **location:** `src/models/ideal_mhd.jl` `R = promote_type(T, eltype(u))`
-- **evidence:** `_check_ideal_unary` (`src/models/ideal_mhd.jl` `R = promote_type(T, eltype(u))`),
-  `_check_ideal_jvp` (`src/models/ideal_mhd.jl` `R = promote_type(T, eltype(u), eltype(v))`), and
+- **location:** `src/models/derham_mhd.jl` `R = promote_type(T, eltype(u))`
+- **evidence:** `_check_derham_unary` (`src/models/derham_mhd.jl` `R = promote_type(T, eltype(u))`),
+  `_check_derham_jvp` (`src/models/derham_mhd.jl` `R = promote_type(T, eltype(u), eltype(v))`), and
   `_check_precision_input` (`src/models/ideal_mhd.jl`
   `_check_precision_input("reconstruct_potential", "u", u, T)`,
   `_check_precision_input("invariants", "u", u, T)`) test `promote_type(T, eltype(u))`, which evaluates
@@ -170,21 +170,21 @@
 
 ### K18 · `InertialMHDPreconditioner` `refresh!` admits extreme positive `c` that overflows `inv(c)` or `inv(c)^2` in `apply_preconditioner!`
 
-- **location:** `src/models/inertial_mhd.jl` `pc::InertialMHDPreconditioner{T}, u::AbstractVector, c`
+- **location:** `src/models/derham_mhd.jl` `pc::_AbstractDeRhamMHDPreconditioner{T}, u::AbstractVector, c`
 - **evidence:** Because `refresh!(pc, u, c)` and the five-argument `refresh!` check only
   `isfinite(c_T) && c_T > zero(T)`, passing extreme values outside physical time-step regimes
   (`c = nextfloat(zero(T))`, `c = floatmin(T)`, or `c = floatmax(T)`) or right-hand sides near
   `floatmax(T) / 2` causes `inv(c)`, `(w.p_sol .* inv_c) .* inv_c`, or `c * r_vx` in
-  `_apply_inertial_precond!` (`src/models/inertial_mhd.jl` `function _apply_inertial_precond!(`)
+  `_apply_derham_precond!` (`src/models/inertial_mhd.jl` `function _apply_derham_precond!(`)
   to overflow to `±Inf`/`NaN` and return non-finite entries in `z`.
 - **kind:** found late
 - **found:** 2026-12-05 (`InertialMHDPreconditioner` exactness and guards clause)
 
 ### K19 · `InertialMHD` precision guards accept `Int64` vectors on `Float32` models, silently rounding large integers
 
-- **location:** `src/models/inertial_mhd.jl` `R = promote_type(T, eltype(u))`
-- **evidence:** `_check_inertial_unary` (`src/models/inertial_mhd.jl`
-  `R = promote_type(T, eltype(u))`), `_check_inertial_jvp` (`src/models/inertial_mhd.jl`
+- **location:** `src/models/derham_mhd.jl` `R = promote_type(T, eltype(u))`
+- **evidence:** `_check_derham_unary` (`src/models/derham_mhd.jl`
+  `R = promote_type(T, eltype(u))`), `_check_derham_jvp` (`src/models/derham_mhd.jl`
   `R = promote_type(T, eltype(u), eltype(v))`), and `_check_precision_input`
   (`src/models/inertial_mhd.jl` `_check_precision_input("reconstruct_potential", "u", u, T)`,
   `_check_precision_input("invariants", "u", u, T)`) test `promote_type(T, eltype(u))`, which
@@ -192,7 +192,7 @@
   `fill(Int64(10^9), n)` to `Float32` `InertialMHD` `residual!` therefore succeeds without
   throwing (`norm(r) = 4.0453345e10`) and silently rounds integers beyond `2^24`.
 - **kind:** found late
-- **found:** 2026-12-05 (`InertialMHD` vector guards clause)
+- **found:** 2026-12-05 (`InertialMHD` vector guards clause); K13
 
 ### K20 · `_verify_elliptic` pressure-gauge scale floor fails `verify_structure` on pure-pressure zero-flow `InertialMHD` states
 
@@ -207,7 +207,8 @@
 ### K21 · `InertialMHD` stores cold-path operator fields abstractly and parameterizes `S_B_chol`, so cold constructors are not `@inferred`
 
 - **location:** `src/models/inertial_mhd.jl` `struct InertialMHD{T, SB`,
-  `field_space(model::InertialMHD) = model.space`, `function InertialMHDPreconditioner(`
+  `function InertialMHDPreconditioner(`; `src/models/derham_mhd.jl`
+  `field_space(model::_AbstractDeRhamMHDModel) = model.space`
 - **evidence:** `InertialMHD{T, SB}` types `complex::DeRhamComplex{T}`, `space::MultiFieldSpace{T}`,
   `M1x_op`/`M1y_op`/`M2_op::KroneckerMass{T, 2}`, and `poisson_solver::PoissonSolverSpline{T, 2}`
   without their inner type parameters and branches `SB` between `Nothing` (`de == 0`) and

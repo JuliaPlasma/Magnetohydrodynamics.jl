@@ -31,6 +31,14 @@ so that a compat-only bump can be told apart from an interface change.
   UMFPACK method hands its own prototype to the solver, and that the fills are exact at an input
   that aliases a step buffer.
 
+- **The lifted Clebsch metric-bracket oracle moves from the package to the tests.** The reference
+  implementation of the lifted metric bracket of `MetriplecticMHDAugmentedClebsch`, the 15 methods
+  of the internal functions `_clebsch_lift`, `_clebsch_hamiltonian_pullback_derivs`,
+  `_clebsch_metric_bracket` and their helpers, served only the Clebsch tests. It is now
+  `test/helpers/clebsch_metric_bracket.jl`, unchanged except that it names the four package
+  internals it calls as `Magnetohydrodynamics._name`, so the package no longer defines it.
+  None of these names was exported or documented.
+
 - **GeometricSolvers comes from the General registry, at 0.1.9 or later.** `Project.toml`,
   `test/Project.toml`, `docs/Project.toml` and `scripts/Project.toml` no longer pin GeometricSolvers
   through `[sources]` to an unregistered commit. `Project.toml` and `scripts/Project.toml` set
@@ -49,6 +57,16 @@ so that a compat-only bump can be told apart from an interface change.
   instance of `ConvexDissipationPotential{Float64}`. Use `ConvexDissipationPotential(kappa,
   alpha_fs)` or the keyword form: the precision follows the arguments, and a model converts the
   coefficients to its own element type. `eltype` still gives the precision of the SOL limiter.
+
+- **`IdealMHD` and `InertialMHD` share one copy of their common code.** The new internal
+  supertypes `_AbstractDeRhamMHDModel{T}` (of both models) and `_AbstractDeRhamMHDPreconditioner{T}`
+  (of `IdealMHDPreconditioner` and `InertialMHDPreconditioner`), in `src/models/derham_mhd.jl`,
+  carry the code that both model files defined identically: the accessors (`eltype` of each model
+  and of each preconditioner, `field_space`, `layout`, `has_gauge`), the weak divergence, the weak
+  divergence-free projection, the boundary and `nq` constructor guards, the vector guards, the
+  domain extents, both `refresh!` methods, `apply_preconditioner!` and the two error helpers of the
+  preconditioners. A fix there now reaches both models. Exports, type parameters, fields and error
+  messages are unchanged; the constructor guards still name their own model.
 
 - **Model compile-time optimisation and CI group split.** Factored mesh- and dissipation-independent
   hot-path operators (`_ScalarOps`, `_BracketOps`, `_DirichletPoisson2D`, and per-model geometry
@@ -94,6 +112,19 @@ so that a compat-only bump can be told apart from an interface change.
   and integrator test files out of `core` in `test/runtests.jl` (closing `K8` and `K10`).
 
 ### Fixed
+
+- **The dissipation parameter of `ReducedMHD` admits only what the constructor accepts.** The
+  type parameter `D` of `ReducedMHD{T, F, …, D}` is bound to `Union{Nothing,
+  DoubleBracketDissipation{T}}`, where it was `Union{Nothing, AbstractDissipation}`. The
+  constructor already rejected every other dissipation with an `ArgumentError`, and still does.
+  Writing the type `ReducedMHD{T}` with a `T` that is not an `AbstractFloat` (`ReducedMHD{Int64}`,
+  `ReducedMHD{Rational{Int64}}`, `ReducedMHD{Any}`) now raises a `TypeError` from
+  `DoubleBracketDissipation`, where it formed a `UnionAll`; no model is affected, as the
+  constructor could not build one with such a `T` before either, and `ReducedMHD{Float32}` and
+  `ReducedMHD{Float64}` still form.
+  On Julia 1.14, JET analysed `residual!` and `jvp!` of the `:coupled` formulation with a
+  `ToroidalMHDDissipation` in the field and reported four calls with no matching method; these
+  reports are gone. Julia 1.13 reported nothing before and after.
 
 - **`lamb_dipole(space; formulation = :coupled)` asks `PoissonSolvers.issolvable` which route
   to take.** It caught every `ArgumentError` of `PoissonSolverSpline` and then projected the
