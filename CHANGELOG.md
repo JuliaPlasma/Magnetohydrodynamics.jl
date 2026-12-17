@@ -18,6 +18,15 @@ so that a compat-only bump can be told apart from an interface change.
   alpha_fs)` or the keyword form: the precision follows the arguments, and a model converts the
   coefficients to its own element type. `eltype` still gives the precision of the SOL limiter.
 
+- **`IdealMHD` and `InertialMHD` share one copy of their common code.** The new internal
+  supertypes `_AbstractDeRhamMHDModel{T}` (of both models) and `_AbstractDeRhamMHDPreconditioner{T}`
+  (of `IdealMHDPreconditioner` and `InertialMHDPreconditioner`), in `src/models/derham_mhd.jl`,
+  carry ten functions that both model files defined identically: the weak divergence, the weak
+  divergence-free projection, the boundary and `nq` constructor guards, the vector guards, the
+  domain extents, both `refresh!` methods and `apply_preconditioner!`. A fix there now reaches both
+  models. Exports, type parameters, fields and error messages are unchanged; each message still
+  names its own model or preconditioner.
+
 - **Model compile-time optimisation and CI group split.** Factored mesh- and dissipation-independent
   hot-path operators (`_ScalarOps`, `_BracketOps`, `_DirichletPoisson2D`, and per-model geometry
   bundles) out of `ReducedMHD`, `ToroidalMHDPotential`, `ToroidalMHDClebsch`,
