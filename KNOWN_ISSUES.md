@@ -1034,22 +1034,6 @@
 - **kind:** dead code
 - **found:** #32
 
-### K86 · Up to PoissonSolvers 0.10.2, `lamb_dipole(space; formulation = :coupled)` returns a non-finite `phi` on a periodic `FieldSpace` of degree 0
-
-- **location:** `src/problems/benchmarks.jl` `phi_hat = if PoissonSolvers.issolvable(b)`
-- **evidence:** PoissonSolvers 0.10.2 has `issolvable(::PeriodicBSplineBasis) = true` for every
-  degree, and its 2D `PoissonSolverSpline` accepts a degree-0 tensor product, whose stiffness matrix
-  is zero. `lamb_dipole` then takes the solve route:
-  `B = PeriodicBSplineBasis(UniformMesh{Float64}(8, (-1.0, 1.0)), 0)`,
-  `all(isfinite, lamb_dipole(FieldSpace(B ⊗ B); R = 0.3, formulation = :coupled))` is `false`.
-  PoissonSolvers.jl#44 makes `issolvable` return `false` for a basis of degree 0 and makes the
-  constructor refuse it; it is merged and not in a release. The fix is the `[compat]` bound of the
-  first release that holds it, which sends degree 0 to the projection of the lab-frame
-  streamfunction. `ReducedMHD` builds the same solver unconditionally
-  (`src/models/rmhd.jl` `poisson_solver = PoissonSolvers.PoissonSolverSpline(b)`).
-- **kind:** upstream
-- **found:** #33
-
 ### K87 · `MetriplecticMHDPotential`, `MetriplecticMHDClebsch` and `MetriplecticMHDAugmentedClebsch` cold constructors are not `@inferred`, because `bracket::Symbol` selects the bracket type
 
 - **location:** `src/models/metriplectic_mhd.jl`

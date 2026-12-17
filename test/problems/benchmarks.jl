@@ -432,6 +432,19 @@ end
         @test maximum(abs, phi_free) > T(1e-2)
         @test SimpleSplines.evaluate(B_free, phi_free, (T(0.5), zero(T))) < zero(T)
 
+        # A periodic space of degree 0 is not solvable, so :coupled projects the lab-frame phi
+        # (non-finite phi from the solve route up to PoissonSolvers 0.10.2)
+        B_p0 = BSplineBasis(UniformMesh{T}(8, (T(-1), T(1))), 0, Periodic()) ⊗
+               BSplineBasis(UniformMesh{T}(8, (T(-1), T(1))), 0, Periodic())
+        fs_p0 = FieldSpace(B_p0)
+        u_p0 = lamb_dipole(fs_p0; R = T(0.3), formulation = :coupled)
+        @test eltype(u_p0) === T
+        @test all(isfinite, u_p0)
+        lay_p0 = FieldLayout(MultiFieldSpace(
+            (; omega = fs_p0, psi = fs_p0), (; phi = fs_p0, j = fs_p0)))
+        @test length(u_p0) == length(lay_p0) + 1
+        @test maximum(abs, field_view(view(u_p0, 1:length(lay_p0)), lay_p0, :phi)) > T(1e-2)
+
         # Guards
         @test_throws r"^ArgumentError: lamb_dipole: R must be" lamb_dipole(fs; R = zero(T))
         @test_throws r"^ArgumentError: lamb_dipole: R must be" lamb_dipole(fs; R = -T(0.1))
