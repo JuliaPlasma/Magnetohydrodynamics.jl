@@ -15,10 +15,13 @@ so that a compat-only bump can be told apart from an interface change.
   `test/Project.toml`, `docs/Project.toml` and `scripts/Project.toml` no longer pin GeometricSolvers
   through `[sources]` to an unregistered commit. `Project.toml` and `scripts/Project.toml` set
   `[compat] GeometricSolvers = "0.1.9"`; the test and docs environments take the bound of the
-  package. Pkg honours `[sources]` only in the active project, so a user of the package already
-  resolved a registered release while CI tested the pinned commit; CI and users now resolve the same
-  registered releases. 0.1.9 also carries the fix of GeometricSolvers' walk for `ForwardDiff.Dual`
-  types in the parameters of a solve. This closes `K1` of `KNOWN_ISSUES.md`.
+  package. 0.1.9 is the newest registered release and the only one this package is tested against,
+  so the Downgrade job and the other jobs test the same release; it is not a proven minimum. Pkg
+  honours `[sources]` only in the active project, so a user of the package already resolved a
+  registered release while CI tested the pinned commit; CI and users now resolve the same registered
+  releases. With the old pin, `init_integrator` threw a `MethodError` from GeometricSolvers' walk
+  for `ForwardDiff.Dual` types on Julia 1.14; the registered release does not. This closes `K1` of
+  `KNOWN_ISSUES.md`.
 
 - **`ConvexDissipationPotential{T}(kappa, alpha_fs)` is removed.** The type parameters of
   `ConvexDissipationPotential` are the types of the potential and its gradient, not a precision, so
