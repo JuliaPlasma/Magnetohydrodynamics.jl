@@ -1049,13 +1049,13 @@
 - **evidence:** Each Newton iteration assembles a dense Jacobian into the `J::Matrix{T}` field of
   `LogMeanHeatWorkspace` (`n × n`) or `DualMassHeatWorkspace` (`2n × 2n`) and solves it with the
   dense partial-pivoting elimination `_pos_solve_lu_n!`, whatever the sparsity of the graph
-  Laplacian `L`. On a chain Laplacian (`L` tridiagonal, Gaussian `T_prev` profiles,
-  `dual_mass_heat_step!` with `D = 0.4, kappa = 0.05, cross_coupling = :fickian`), the median of
-  5 calls with a preallocated workspace takes 4.1 s per call of `logmean_heat_step!` at
-  `n = 1024`, and the same for `dual_mass_heat_step!` at `n = 512`. The time per iteration grows
-  with a local exponent of 3.1–3.2 between successive doublings of `n`. Each call allocates
-  0 bytes. Measured 2026-12-16, Julia 1.13.5, `--check-bounds=auto`, BLAS 1 thread, on a loaded
-  machine. No model calls either solver; wiring one into a step needs a sparse or banded solve,
-  or a restriction to small `n`.
+  Laplacian `L` within each connected component. On a chain Laplacian (`L` tridiagonal, Gaussian
+  `T_prev` profiles, `dual_mass_heat_step!` with `D = 0.4, kappa = 0.05,
+  cross_coupling = :fickian`), the median of 5 calls with a preallocated workspace takes 4.1 s
+  per call of `logmean_heat_step!` at `n = 1024`, and the same for `dual_mass_heat_step!` at
+  `n = 512`. The time per iteration grows with a local exponent of 3.1–3.2 between successive
+  doublings of `n`. Each call allocates 0 bytes. Measured 2026-12-16, Julia 1.13.5,
+  `--check-bounds=auto`, BLAS 1 thread, on a loaded machine. No model calls either solver;
+  wiring one into a step needs a sparse or banded solve, or a restriction to small `n`.
 - **kind:** defect
 - **found:** 2026-12-16
