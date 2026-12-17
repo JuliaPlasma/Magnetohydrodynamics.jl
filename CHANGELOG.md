@@ -110,7 +110,10 @@ so that a compat-only bump can be told apart from an interface change.
   closed), and `ReducedMHD` refuses such a space with an `ArgumentError`. PoissonSolvers 0.10.0
   also refuses a right-hand side or result of another element type in `solve`/`solve!`. Every
   model builds its PoissonSolvers solvers on bases of degree >= 1, so behaviour is unchanged for
-  supported inputs.
+  supported inputs. With the SimpleSplines floor, the periodic mass factors of a `GradedMesh` are
+  `CyclicBandedMass` rather than a CHOLMOD `FactorizedMass`, so `IdealMHDPreconditioner`'s
+  `apply_preconditioner!` on a periodic `GradedMesh` allocates 0 bytes per call, where it allocated
+  25–35 kB (`K11`, now closed).
 - **CI test groups.** Added `test/ci-groups.toml` splitting the test suite into seven CI groups
   (`core`, `quality`, `rmhd`, `slow`, `integrators`, `metriplectic`, and `metriplectic2`, with
   `once = ["quality", "metriplectic", "metriplectic2"]`) and moved the slow model, I/O, quality,
