@@ -11,6 +11,26 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **`ImplicitMidpoint` and `DiscreteGradient` share their step plumbing.** One alias check and one
+  set of trial prediction and reconstruction hooks serve both methods. `DiscreteGradient` builds
+  its nonlinear solver through the set-up that `ImplicitMidpoint` and `GaussLegendreRK` use, which
+  takes the sparse Jacobian prototype of UMFPACK from the method's step parameters, so each method
+  keeps its own pattern. The dense and sparse Jacobian fills of both methods build each column from
+  the method's Jacobian–vector product in one shared loop each. Each loop copies its input once
+  into the step buffer `diff`, which no step Jacobian–vector product writes, and linearises at the
+  copy, so the fills are exact when the input is itself one of the step buffers (`u_mid`,
+  `res_buf`, `col_buf`, `e_k`). Before this change, the `DiscreteGradient` fills were not exact at
+  such an input: the first column overwrote it and the later columns linearised at another state,
+  with a relative error of 1e-3 to 1e-2 on `ReducedMHD`, and a model with its own discrete-gradient
+  hooks threw an alias error. The `ImplicitMidpoint` fills were exact. No caller in the package or
+  in GeometricSolvers passes such an input, so no step is affected. `DiscreteGradient` now also
+  allocates `diff` for a model with its own discrete-gradient hooks when the linear solver is not
+  matrix-free. No result changes: two steps of each method on `ReducedMHD`, through GMRES, LU and
+  UMFPACK, and of `DiscreteGradient` on `ToroidalMHDPotential` give the same states as before the
+  change, bit for bit, and a warm `step!` allocates as much as before. New tests check that each
+  UMFPACK method hands its own prototype to the solver, and that the fills are exact at an input
+  that aliases a step buffer.
+
 - **The lifted Clebsch metric-bracket oracle moves from the package to the tests.** The reference
   implementation of the lifted metric bracket of `MetriplecticMHDAugmentedClebsch`, the 15 methods
   of the internal functions `_clebsch_lift`, `_clebsch_hamiltonian_pullback_derivs`,
