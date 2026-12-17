@@ -20,9 +20,10 @@ so that a compat-only bump can be told apart from an interface change.
   `src/solvers/elliptic_pcg.jl`. The two copies of each had drifted. Both preconditioners now
   divide `n / n_bg` in the density scaling, so the toroidal scaling moves by one rounding at a
   `n_bg` that is not a power of two. For a residual with a non-finite entry,
-  `apply_preconditioner!` of `MetriplecticMHDPreconditioner` returns an all-`NaN` `z`, and for
-  an all-zero residual `z = 0`, as `ToroidalMHDPreconditioner` does; it returned `NaN` in only
-  part of `z`. The exported names and their documented signatures are unchanged.
+  `apply_preconditioner!` of `MetriplecticMHDPreconditioner` returns an all-`NaN` `z`, as
+  `ToroidalMHDPreconditioner` does; it returned `NaN` in only part of `z`. For an all-zero
+  residual both return `z = 0` without applying the model's blocks. The exported names and their
+  documented signatures are unchanged.
 
 - **`ConvexDissipationPotential{T}(kappa, alpha_fs)` is removed.** The type parameters of
   `ConvexDissipationPotential` are the types of the potential and its gradient, not a precision, so
