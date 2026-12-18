@@ -2379,6 +2379,66 @@ end
     end
 end
 
+# The model-level load-kernel wrappers project unless told otherwise, and the pin-wall
+# predicate holds when either field is pinned, for each model family.
+@testset "Shared load-kernel wrappers project by default and pin-wall predicates" begin
+    MH = Magnetohydrodynamics
+    for T in (Float64, Float32)
+        mR, mZ = _mt6_mesh(T, 4, 4)
+        for model in Any[
+            MetriplecticMHDPotential(mR, mZ, 2),
+            MetriplecticMHDClebsch(mR, mZ, 2),
+            MetriplecticMHDAugmentedClebsch(mR, mZ, 2)
+        ]
+            w = model.work
+            lay = layout(model)
+            u = blob_metriplectic_mhd(model; blobs = _mt6_asymmetric_blobs(T))
+            v = convert.(T, randn(MersenneTwister(78), state_length(model)))
+            u2 = u .+ convert(T, 0.005) .* v
+            m, st, p = (field_view(u, lay, s) for s in (:m, :stilde, :phi))
+            m2, st2, p2 = (field_view(u2, lay, s) for s in (:m, :stilde, :phi))
+            dm, dst, dp = (field_view(v, lay, s) for s in (:m, :stilde, :phi))
+            values = (w.H_m_hat, w.T_hat)
+            projected = (w.H_m_hat, w.T_hat, w.dH_m_hat, w.dT_hat)
+            calls = (
+                (() -> MH._mt_compute_functional_derivs!(model, m, st, p, w), values),
+                (
+                    () -> MH._mt_compute_functional_derivs_and_jvp!(
+                        model, m, st, p, dm, dst, dp, w),
+                    projected),
+                (
+                    () -> MH._mt_compute_dg_functional_derivs!(
+                        model, m, st, p, m2, st2, p2, w),
+                    values),
+                (
+                    () -> MH._mt_compute_dg_functional_derivs_and_jvp!(
+                        model, m, st, p, m2, st2, p2, dm, dst, dp, w),
+                    projected)
+            )
+            for (call, written) in calls
+                foreach(A -> fill!(A, convert(T, NaN)), projected)
+                call()
+                @test all(A -> all(isfinite, A), written)
+            end
+        end
+
+        @test !MH._metriplectic_pin_wall(MetriplecticMHDClebsch(mR, mZ, 2))
+        for M in (MetriplecticMHDPotential, MetriplecticMHDAugmentedClebsch),
+            (D, kappa, wall_bc) in Iterators.product(
+                (zero(T), convert(T, 0.02)), (zero(T), convert(T, 0.01)),
+                (:isolated, :dirichlet))
+
+            model = M(
+                mR, mZ, 2; dissipation = OnsagerDiffusion(D, kappa), wall_bc = wall_bc)
+            pin_m = wall_bc === :dirichlet && !iszero(D)
+            pin_st = wall_bc === :dirichlet && !iszero(kappa)
+            @test MH._metriplectic_pin_wall_m(model) == pin_m
+            @test MH._metriplectic_pin_wall_stilde(model) == pin_st
+            @test MH._metriplectic_pin_wall(model) == (pin_m || pin_st)
+        end
+    end
+end
+
 # ---------------------------------------------------------------------------
 # 6. Guards, decided edges, and hostile inputs
 # ---------------------------------------------------------------------------

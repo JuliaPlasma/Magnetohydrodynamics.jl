@@ -1282,6 +1282,7 @@ end
     LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, dst_mat)
     LinearAlgebra.mul!(w.dst_q, w.tmp_qR_f, fs_f.Y0)
 
+    # First evaluate grad(phi_prev) and grad(phi_next) to form k_DG
     LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X1T, phi_prev)
     LinearAlgebra.mul!(w.phi_R, w.tmp_qR_d, fs_d.Y0)
     LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X0T, phi_prev)
@@ -1325,6 +1326,7 @@ end
         q_dT[i, j] = w_ij * dT_v
     end
 
+    # Reuse phi2_R / phi2_Z for grad(dphi) to subtract delta k_DG = 0.5 * R^2 * (grad phi_prev . grad dphi)
     LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X1T, dphi_mat)
     LinearAlgebra.mul!(w.phi2_R, w.tmp_qR_d, fs_d.Y0)
     LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X0T, dphi_mat)

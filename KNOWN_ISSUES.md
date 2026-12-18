@@ -726,12 +726,15 @@
 
 - **location:** `src/models/metriplectic_mhd.jl` `function _verify_invariants(`
 - **evidence:** On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) with
-  `MetriplecticMHDPotential`: at `(n_bg = 1.0, T_bg = 1e160, phi0 = 1e-160)` (`Float64`),
-  the kinetic energy of `invariants` is subnormal (`ke = 2.4750357e-317`) and correctly
-  rounded (relative error `3.5e-8` against a `phi`-rescaled reference, below the
-  half-spacing `1.0e-7` of subnormals at that magnitude), while the unscaled
-  `p_R.^2 + p_Z.^2` of `_verify_invariants` loses subnormal mantissa bits, giving
-  `energy = 3.39e-6` with `passed === false`; at `(n_bg = 1e150, T_bg = 1.0, phi0 = 1e-165)` (`Float64`) and
+  `MetriplecticMHDPotential(mR, mZ, 2; n_bg, T_bg)` and the state
+  `blob_metriplectic_mhd(model; phi0)`, read through `invariants` and `verify_structure`: at
+  `(n_bg = 1.0, T_bg = 1e160, phi0 = 1e-160)` (`Float64`), the kinetic energy of `invariants`
+  is subnormal (`ke = 2.5266947e-317`) and correctly rounded (relative error `9.5e-8` against
+  a `phi`-rescaled reference, below the half-spacing `9.8e-8` of subnormals at that
+  magnitude), while the unscaled `p_R.^2 + p_Z.^2` of `_verify_invariants` loses subnormal
+  mantissa bits, giving `energy = 2.74e-6` (`3.32e-6` for
+  `multi_blob_metriplectic_mhd(model; n_blobs = 2, phi0)`) with `passed === false`; at
+  `(n_bg = 1e150, T_bg = 1.0, phi0 = 1e-165)` (`Float64`) and
   `(n_bg = 1f15, T_bg = 1f0, phi0 = 1f-25)` (`Float32`), true kinetic energy is normal
   (`2.47504e-177` and `2.47504f-32`) while unscaled `p_R.^2 + p_Z.^2` underflows `ke_quad` to
   `0`, causing `_verify_invariants` to fail with `energy = 1.0`.
@@ -1167,3 +1170,16 @@
   same counts.
 - **kind:** found late
 - **found:** 2026-12-18 (shared elliptic PCG, critic review)
+
+### K97 · `dg_residual!` throws a `DomainError` from `_dg_scale_shift` when every `m` is `Inf`, instead of returning a non-finite residual
+
+- **location:** `src/models/thermodynamics.jl` `function _dg_scale_shift(`
+- **evidence:** `_dg_scale_shift` calls `exponent(mmax)`, which throws for a non-finite
+  argument. On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`), with the default
+  `blob_metriplectic_mhd(model)` state and every coefficient of `m` set to `Inf`,
+  `dg_residual!(out, model, u, u, 0.01)` throws `DomainError with Inf: Cannot be NaN or Inf.`
+  for `MetriplecticMHDPotential`, `MetriplecticMHDClebsch` and
+  `MetriplecticMHDAugmentedClebsch` (`Float64`). Commit `62c2d32`, with one set of load
+  kernels per model family, throws the same error.
+- **kind:** defect
+- **found:** 2026-12-18 (shared metriplectic load kernels, critic review)
