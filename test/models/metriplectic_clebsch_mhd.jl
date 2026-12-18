@@ -2319,7 +2319,7 @@ end
         blob = (convert(T, 9.85), zero(T), convert(T, 0.08), one(T), convert(T, 20))
         # The consistent projection of m undershoots on this mesh, so the fallback fires.
         m_l2 = zeros(T, size(model.space.dynamical.m))
-        Magnetohydrodynamics._project_mt_clebsch_blobs!(
+        Magnetohydrodynamics._project_mt_blobs!(
             m_l2, similar(m_l2), model, [blob]; fallback_lumped = false)
         @test minimum(m_l2) < zero(T)
         u = blob_metriplectic_mhd(model; blobs = (blob,))
@@ -2331,6 +2331,51 @@ end
         tol = 8 * eps(T) * maximum(abs, s_req)
         @test minimum(s_nodal) >= minimum(s_req) - tol
         @test maximum(s_nodal) <= maximum(s_req) + tol
+    end
+end
+
+# Without dissipation the Clebsch hot paths read only the weak loads, so the shared load
+# kernels must skip every mass solve and leave the projected derivatives as they were.
+@testset "Clebsch hot paths without dissipation leave the projected derivatives untouched" begin
+    for T in (Float64, Float32)
+        mR, mZ = _mt6_mesh(T, 4, 4)
+        dt = convert(T, 0.02)
+        for model in Any[
+            MetriplecticMHDClebsch(mR, mZ, 2),
+            MetriplecticMHDAugmentedClebsch(mR, mZ, 2)
+        ]
+            w = model.work
+            projected = (w.H_m_hat, w.T_hat, w.dH_m_hat, w.dT_hat)
+            u = _mt6_make_nontrivial_state(model)
+            @test minimum(field_view(u, layout(model), :m)) > zero(T)
+            v = convert.(T, randn(MersenneTwister(77), state_length(model)))
+            u2 = u .+ convert(T, 0.005) .* v
+            out = similar(u)
+            calls = (
+                () -> residual!(out, model, u),
+                () -> jvp!(out, model, u, v),
+                () -> Magnetohydrodynamics.dg_residual!(out, model, u, u2, dt),
+                () -> Magnetohydrodynamics.dg_jvp!(out, model, u, u2, v, dt)
+            )
+            for call in calls
+                foreach(A -> fill!(A, convert(T, NaN)), projected)
+                call()
+                @test all(isfinite, out)
+                @test all(A -> all(isnan, A), projected)
+            end
+        end
+
+        # Control: with dissipation the residual projects, so the sentinel is overwritten.
+        diss = OnsagerDiffusion(
+            convert(T, 0.02), convert(T, 0.01); coupling = :type_b, cross_coupling = :fickian)
+        aug = MetriplecticMHDAugmentedClebsch(mR, mZ, 2; dissipation = diss)
+        w = aug.work
+        fill!(w.H_m_hat, convert(T, NaN))
+        fill!(w.T_hat, convert(T, NaN))
+        u = _mt6_make_nontrivial_state(aug)
+        residual!(similar(u), aug, u)
+        @test all(isfinite, w.H_m_hat)
+        @test all(isfinite, w.T_hat)
     end
 end
 
