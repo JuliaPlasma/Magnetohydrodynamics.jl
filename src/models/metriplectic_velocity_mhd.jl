@@ -3423,7 +3423,7 @@ function _build_dg_sparse_jacobian_prototype(model::MetriplecticMHDVelocity{T}) 
     u_p3 = _fill_positive_vel_probe!(Vector{T}(undef, n), model, UInt64(0x7664675f73703033))
     u_p4 = _fill_positive_vel_probe!(Vector{T}(undef, n), model, UInt64(0x7664675f73703034))
 
-    e_k = zeros(T, n)
+    e_k = zeros(T, n)::Vector{T}
     col1 = Vector{T}(undef, n)
     col2 = Vector{T}(undef, n)
     dt_probe = one(T)
@@ -3443,7 +3443,7 @@ function _build_dg_sparse_jacobian_prototype(model::MetriplecticMHDVelocity{T}) 
         end
         colptr[k + 1] = length(rowval) + 1
     end
-    nzval = ones(T, length(rowval))
+    nzval = ones(T, length(rowval))::Vector{T}
     return SparseArrays.SparseMatrixCSC{T, Int}(n, n, colptr, rowval, nzval)
 end
 
@@ -3959,7 +3959,7 @@ function blob_metriplectic_mhd(
 
     lay = model.layout
     nf = length(lay)
-    u = zeros(T, state_length(model))
+    u = zeros(T, state_length(model))::Vector{T}
     uf = view(u, 1:nf)
     n_c = field_view(uf, lay, :n)
     S_c = field_view(uf, lay, :S)
@@ -4036,7 +4036,7 @@ function multi_blob_metriplectic_mhd(
 
     lay = model.layout
     nf = length(lay)
-    u = zeros(T, state_length(model))
+    u = zeros(T, state_length(model))::Vector{T}
     uf = view(u, 1:nf)
     n_c = field_view(uf, lay, :n)
     S_c = field_view(uf, lay, :S)

@@ -1346,7 +1346,7 @@ function reconnection_inertial_mhd(
 
     dr = model.complex
     lay = model.layout
-    u = zeros(T, state_length(model))
+    u = zeros(T, state_length(model))::Vector{T}
     uf = view(u, 1:length(lay))
 
     vx = field_view(uf, lay, :vx)

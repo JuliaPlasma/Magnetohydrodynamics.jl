@@ -2626,7 +2626,7 @@ function _verify_invariants(
 
     # Differentiating r_phi(u) = 0 along u_dot gives S_m * phi_dot = -jv_phi(u_dot_dyn),
     # so dH/dt = (-phi' * jv_phi + 1/2 * phi' * S_{m_dot} * phi) + s_dot' * V_load_mu.
-    u_dot_dyn = zeros(T, n)
+    u_dot_dyn = zeros(T, n)::Vector{T}
     copyto!(field_view(u_dot_dyn, lay, :m), m_dot)
     copyto!(field_view(u_dot_dyn, lay, :sigma), s_dot)
     copyto!(field_view(u_dot_dyn, lay, :alpha), a_dot)
@@ -2814,7 +2814,7 @@ function blob_toroidal_mhd(
     Z_q = model.Z_q
     Q_R, Q_Z = length(R_q), length(Z_q)
 
-    u = zeros(T, state_length(model))
+    u = zeros(T, state_length(model))::Vector{T}
     m_c = field_view(u, lay, :m)
     s_c = field_view(u, lay, :sigma)
     z_c = field_view(u, lay, :zeta)
@@ -2878,7 +2878,7 @@ function blob_toroidal_mhd(
     W_w = fs_f.W_weighted
     Q_R, Q_Z = length(R_q), length(Z_q)
 
-    u = zeros(T, state_length(model))
+    u = zeros(T, state_length(model))::Vector{T}
     m_c = field_view(u, lay, :m)
     s_c = field_view(u, lay, :sigma)
     a_c = field_view(u, lay, :alpha)
@@ -3095,7 +3095,7 @@ function multi_blob_toroidal_mhd(
     Z_q = model.Z_q
     Q_R, Q_Z = length(R_q), length(Z_q)
 
-    u = zeros(T, state_length(model))
+    u = zeros(T, state_length(model))::Vector{T}
     m_c = field_view(u, lay, :m)
     s_c = field_view(u, lay, :sigma)
     z_c = field_view(u, lay, :zeta)

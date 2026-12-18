@@ -2143,7 +2143,7 @@ function blob_metriplectic_mhd(
         "blob_metriplectic_mhd: phi0 must be a finite Real representable in $T, got $(repr(phi0))"))
 
     lay = model.layout
-    u = zeros(T, state_length(model))
+    u = zeros(T, state_length(model))::Vector{T}
     m_c = field_view(u, lay, :m)
     st_c = field_view(u, lay, :stilde)
     vp_c = field_view(u, lay, :varpi)
@@ -2235,7 +2235,7 @@ function multi_blob_metriplectic_mhd(
     end
 
     lay = model.layout
-    u = zeros(T, state_length(model))
+    u = zeros(T, state_length(model))::Vector{T}
     m_c = field_view(u, lay, :m)
     st_c = field_view(u, lay, :stilde)
     vp_c = field_view(u, lay, :varpi)
