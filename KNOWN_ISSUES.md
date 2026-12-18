@@ -724,12 +724,14 @@
 
 ### K67 · `MetriplecticMHDPotential` `invariants` and `_verify_invariants` form unscaled `kinetic_energy` and `ke_quad` that lose precision or underflow/overflow at extreme `phi` scales
 
-- **location:** `src/models/metriplectic_mhd.jl` `function invariants(model::MetriplecticMHDPotential{T}` and `src/models/metriplectic_mhd.jl` `function _verify_invariants(`
+- **location:** `src/models/metriplectic_clebsch_mhd.jl` `function _mt_common_invariants(` and `src/models/metriplectic_mhd.jl` `function _verify_invariants(`
 - **evidence:** On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) with
   `MetriplecticMHDPotential`: at `(n_bg = 1.0, T_bg = 1e160, phi0 = 1e-160)` (`Float64`),
-  unscaled `dot(phi, w.tmp_d)` and `p_R.^2 + p_Z.^2` lose subnormal mantissa bits, giving
-  `ke = 2.47504e-317` and `_verify_invariants` `energy = 3.59e-6` (`1.51e-6` with two blobs)
-  with `passed === false`; at `(n_bg = 1e150, T_bg = 1.0, phi0 = 1e-165)` (`Float64`) and
+  the kinetic energy of `invariants` is subnormal-limited (`ke = 2.4750357e-317`, relative
+  error `3.5e-8` against a `phi`-rescaled reference) even with the scaled
+  `_clebsch_pair_dot_and_norms` product, and the unscaled `p_R.^2 + p_Z.^2` of
+  `_verify_invariants` loses subnormal mantissa bits, giving `energy = 3.39e-6` with
+  `passed === false`; at `(n_bg = 1e150, T_bg = 1.0, phi0 = 1e-165)` (`Float64`) and
   `(n_bg = 1f15, T_bg = 1f0, phi0 = 1f-25)` (`Float32`), true kinetic energy is normal
   (`2.47504e-177` and `2.47504f-32`) while unscaled `p_R.^2 + p_Z.^2` underflows `ke_quad` to
   `0`, causing `_verify_invariants` to fail with `energy = 1.0`.
