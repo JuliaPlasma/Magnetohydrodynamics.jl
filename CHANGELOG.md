@@ -127,11 +127,11 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Fixed
 
-- **`ToroidalMHDPotential` and `ToroidalMHDPreconditioner` accept a subnormal Float32 `n_bg`
-  (closing `K33`).** The congruent density scaling computed `inv(n_bg)`, which overflows to
-  `Inf32` for `n_bg < 1 / floatmax(Float32)`, so `project_constraints!` and `refresh!` threw at
-  `n_bg = 1.0f-39` even when `n / n_bg` is of order one. The scaling divides `n / n_bg`, as the
-  metriplectic models did.
+- **`ToroidalMHDPotential`, `ToroidalMHDClebsch` and `ToroidalMHDPreconditioner` accept a subnormal
+  Float32 `n_bg` (closing `K33`).** The congruent density scaling computed `inv(n_bg)`, which
+  overflows to `Inf32` for `n_bg < 1 / floatmax(Float32)`, so `project_constraints!` and `refresh!`
+  threw at `n_bg = 1.0f-39` even when `n / n_bg` is of order one. The scaling divides `n / n_bg`,
+  as the metriplectic models did.
 
 - **The dissipation parameter of `ReducedMHD` admits only what the constructor accepts.** The
   type parameter `D` of `ReducedMHD{T, F, …, D}` is bound to `Union{Nothing,

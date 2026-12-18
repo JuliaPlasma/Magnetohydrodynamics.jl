@@ -542,7 +542,7 @@ end
     return z
 end
 
-function _apply_metriplectic_precond!(
+function _apply_congruent_precond!(
         z::AbstractVector{T},
         pc::MetriplecticMHDPreconditioner{T, <:MetriplecticMHDPotential{T}},
         r::AbstractVector{T}
@@ -608,7 +608,7 @@ end
     return z
 end
 
-function _apply_metriplectic_precond!(
+function _apply_congruent_precond!(
         z::AbstractVector{T},
         pc::MetriplecticMHDPreconditioner{T, <:MetriplecticMHDClebsch{T}},
         r::AbstractVector{T}
@@ -670,7 +670,7 @@ end
     return z
 end
 
-function _apply_metriplectic_precond!(
+function _apply_congruent_precond!(
         z::AbstractVector{T},
         pc::MetriplecticMHDPreconditioner{T, <:MetriplecticMHDAugmentedClebsch{T}},
         r::AbstractVector{T}
@@ -680,8 +680,4 @@ function _apply_metriplectic_precond!(
         z, r, model.layout, model.M_R_free_mu, model.M_Z_free_T,
         pc.M_free_mu, pc.M_dir_mu, pc.poisson_solver, pc.D, pc.c,
         pc.pin_wall_m, pc.pin_wall_stilde, pc.work)
-end
-
-function _apply_congruent_precond!(z, pc::MetriplecticMHDPreconditioner, r)
-    _apply_metriplectic_precond!(z, pc, r)
 end

@@ -1,7 +1,7 @@
 # Elliptic constraint solve and congruent preconditioner pieces shared by the toroidal
 # (ToroidalMHDPotential, ToroidalMHDClebsch) and the metriplectic (MetriplecticMHDPotential,
 # MetriplecticMHDClebsch, MetriplecticMHDAugmentedClebsch) models: the PCG workspace, the
-# precomputed S_m operator, the allocation-free two-pass PCG of project_constraints!, the
+# S_m operator, the allocation-free two-pass PCG of project_constraints!, the
 # congruent density scaling with its spectral Dirichlet Poisson apply, and the refresh! and
 # apply_preconditioner! entries of ToroidalMHDPreconditioner and MetriplecticMHDPreconditioner.
 
@@ -84,7 +84,7 @@ function _build_elliptic_pcg_workspace(
 end
 
 # ---------------------------------------------------------------------------
-# Precomputed S_m operator
+# S_m operator
 # ---------------------------------------------------------------------------
 
 # Evaluate (S_m phi)_I = \int m R (\nabla psi_I . \nabla phi) dR dZ on the shared quadrature
@@ -122,6 +122,29 @@ end
     LinearAlgebra.mul!(w.tmp_qR_d, q_buf, fs_d.Y1T)
     LinearAlgebra.mul!(out, fs_d.X0, w.tmp_qR_d, one(R), one(R))
     return out
+end
+
+# Evaluate S_m phi for the density m: evaluate m on the quadrature grid with the operators fs_f
+# of its space, store coeff_q = m_q * R * W_u in w.coeff_q, and apply _apply_S_m_precomputed!.
+function _apply_S_m!(
+        out::AbstractMatrix,
+        fs_f::_ScalarOps,
+        RW_u::AbstractMatrix,
+        fs_d::_ScalarOps,
+        m_mat::AbstractMatrix,
+        phi_mat::AbstractMatrix,
+        w;
+        add::Bool = false
+)
+    LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m_mat)
+    LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
+
+    m_q = w.m_q
+    coeff_q = w.coeff_q
+    @inbounds for idx in eachindex(coeff_q, m_q, RW_u)
+        coeff_q[idx] = m_q[idx] * RW_u[idx]
+    end
+    return _apply_S_m_precomputed!(out, fs_d, phi_mat, w; add = add)
 end
 
 # ---------------------------------------------------------------------------
@@ -477,8 +500,9 @@ end
 end
 
 # The part of the ToroidalMHDPreconditioner and MetriplecticMHDPreconditioner constructors that
-# does not depend on the model family: validates density_exponent, builds the Poisson solver and
-# the workspace, and checks the congruent scale. `name` is the type name for the messages.
+# does not depend on the model family: validates density_exponent and builds the Poisson solver
+# and the workspace. `name` is the type name for the messages. In refresh!,
+# _eval_congruent_scaling! rejects a scaling that inv_sqrt_nR3 makes non-finite or zero.
 # Returns (gamma_p, poisson_solver, work, inv_sqrt_nR3, D).
 function _congruent_pc_parts(
         model, ::Type{T}, @nospecialize(density_exponent), name::String
@@ -515,10 +539,6 @@ function _congruent_pc_parts(
         Matrix{T}(undef, nR_f, nZ_f)
     )
     inv_sqrt_nR3 = _inv_sqrt_nR3(model.n_bg, model.R0)
-    if !(isfinite(inv_sqrt_nR3) && inv_sqrt_nR3 > zero(T))
-        throw(ArgumentError(
-            "$name: congruent density scale (n_bg * R0^3)^(-1/2) overflows or underflows $T"))
-    end
     return gamma_p, ps, work, inv_sqrt_nR3, ones(T, nR_d, nZ_d)
 end
 

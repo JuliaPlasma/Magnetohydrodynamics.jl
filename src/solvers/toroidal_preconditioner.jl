@@ -376,7 +376,7 @@ end
     return z
 end
 
-function _apply_toroidal_precond!(
+function _apply_congruent_precond!(
         z::AbstractVector{T},
         pc::ToroidalMHDPreconditioner{T, <:ToroidalMHDPotential{T}},
         r::AbstractVector{T}
@@ -437,15 +437,11 @@ end
     return z
 end
 
-function _apply_toroidal_precond!(
+function _apply_congruent_precond!(
         z::AbstractVector{T},
         pc::ToroidalMHDPreconditioner{T, <:ToroidalMHDClebsch{T}},
         r::AbstractVector{T}
 ) where {T}
     return _apply_toroidal_clebsch_precond_core!(
         z, r, pc.model.layout, pc.M_free_mu, pc.poisson_solver, pc.D, pc.c, pc.work)
-end
-
-function _apply_congruent_precond!(z, pc::ToroidalMHDPreconditioner, r)
-    _apply_toroidal_precond!(z, pc, r)
 end

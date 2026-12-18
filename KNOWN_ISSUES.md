@@ -1176,16 +1176,3 @@
   same counts.
 - **kind:** found late
 - **found:** 2026-12-18 (shared elliptic PCG, critic review)
-
-### K96 · The congruent scale guard of the `ToroidalMHDPreconditioner` and `MetriplecticMHDPreconditioner` constructors cannot fire
-
-- **location:** `src/solvers/elliptic_pcg.jl` `function _congruent_pc_parts(`
-- **evidence:** `_congruent_pc_parts` throws when `_inv_sqrt_nR3(model.n_bg, model.R0)` is not
-  finite and positive. Every public model constructor rejects a domain whose background leaves the
-  range of `T`, so no supported input reaches the throw. A bisection over the full exponent range
-  of `R` and `n_bg`, for five models in `Float32` and `Float64`, reached `inv_sqrt_nR3` between
-  `2.7e-29` and `8.8e31` in `Float32` and between `5.1e-231` and `4.4e236` in `Float64`; the guard
-  fired for no model, and every preconditioner constructor succeeded. A mutant that removes the
-  guard passes the suite. At commit `08a9dd5`, each of the two constructors holds the same guard.
-- **kind:** dead code
-- **found:** 2026-12-18 (shared elliptic PCG, critic review)

@@ -828,18 +828,7 @@ function _apply_S_m!(
         w::_ToroidalMHDWorkspace{R};
         add::Bool = false
 ) where {T, R}
-    fs_f = g.fs_free
-
-    LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m_mat)
-    LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
-
-    RW_u = g.RW_u
-    m_q = w.m_q
-    coeff_q = w.coeff_q
-    @inbounds for idx in eachindex(coeff_q, m_q, RW_u)
-        coeff_q[idx] = m_q[idx] * RW_u[idx]
-    end
-    return _apply_S_m_precomputed!(out, g, phi_mat, w; add = add)
+    return _apply_S_m!(out, g.fs_free, g.RW_u, g.fs_dir, m_mat, phi_mat, w; add = add)
 end
 
 @inline function _apply_S_m!(
@@ -851,27 +840,6 @@ end
         add::Bool = false
 ) where {T, R}
     return _apply_S_m!(out, model.geom, m_mat, phi_mat, w; add = add)
-end
-
-# Evaluate S_m * phi when coeff_q = m_q * R * W_u is already precomputed in w.coeff_q.
-@inline function _apply_S_m_precomputed!(
-        out::AbstractMatrix,
-        g::_ToroidalGeom{T},
-        phi_mat::AbstractMatrix,
-        w::_ToroidalMHDWorkspace{R};
-        add::Bool = false
-) where {T, R}
-    return _apply_S_m_precomputed!(out, g.fs_dir, phi_mat, w; add = add)
-end
-
-@inline function _apply_S_m_precomputed!(
-        out::AbstractMatrix,
-        model::_AbstractToroidalMHDModel{T},
-        phi_mat::AbstractMatrix,
-        w::_ToroidalMHDWorkspace{R};
-        add::Bool = false
-) where {T, R}
-    return _apply_S_m_precomputed!(out, model.geom, phi_mat, w; add = add)
 end
 
 # Compute load_k = load_mu(scale * R^2 * (grad phi1 . grad phi2))

@@ -2594,7 +2594,7 @@ end
     scanned_names = Set(m.name for m in clebsch_methods)
     @test :_clebsch_mass_apply! in scanned_names
     @test :_lift_aug_clebsch_dissipation_res! in scanned_names
-    @test :_apply_metriplectic_precond! in scanned_names
+    @test :_apply_congruent_precond! in scanned_names
     @test :refresh! in scanned_names
     @test :apply_preconditioner! in scanned_names
 
