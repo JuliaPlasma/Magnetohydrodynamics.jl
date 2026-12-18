@@ -903,12 +903,13 @@ has_gauge(::_MetriplecticClebschModel) = false
 
 @inline _metriplectic_pin_wall_m(::MetriplecticMHDClebsch) = false
 @inline _metriplectic_pin_wall_stilde(::MetriplecticMHDClebsch) = false
-@inline function _metriplectic_pin_wall_m(
-        model::Union{MetriplecticMHDPotential, MetriplecticMHDAugmentedClebsch})
+# The models whose dissipation can pin a Dirichlet wall.
+const _MetriplecticWallModel = Union{
+    MetriplecticMHDPotential, MetriplecticMHDAugmentedClebsch}
+@inline function _metriplectic_pin_wall_m(model::_MetriplecticWallModel)
     return model.wall_bc === :dirichlet && _pins_wall_m(model.dissipation)
 end
-@inline function _metriplectic_pin_wall_stilde(
-        model::Union{MetriplecticMHDPotential, MetriplecticMHDAugmentedClebsch})
+@inline function _metriplectic_pin_wall_stilde(model::_MetriplecticWallModel)
     return model.wall_bc === :dirichlet && _pins_wall_stilde(model.dissipation)
 end
 @inline function _metriplectic_pin_wall(model::_MetriplecticMHDModel)
