@@ -4336,7 +4336,7 @@ function invariants(model::MetriplecticMHDAugmentedClebsch{T}, u::AbstractVector
 end
 
 # ---------------------------------------------------------------------------
-# verify_structure hooks for Clebsch models
+# verify_structure hooks for Clebsch models; _verify_bracket serves all three models
 # ---------------------------------------------------------------------------
 
 function _verify_bracket(model::_MetriplecticMHDModel{T}, atol::T, rtol::T) where {T}
@@ -5028,7 +5028,7 @@ function _verify_invariants(
 end
 
 # ---------------------------------------------------------------------------
-# Blob initial condition constructors for Clebsch models
+# Blob initial condition constructors for Clebsch models; _project_mt_blobs! serves all three
 # ---------------------------------------------------------------------------
 
 function _validate_mt_clebsch_amp(fn::String, name::String, val, ::Type{T}) where {T}

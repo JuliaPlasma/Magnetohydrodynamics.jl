@@ -1088,7 +1088,7 @@ end
 
 # ---------------------------------------------------------------------------
 # AbstractFieldModel core: mass_apply!, residual!, jvp!, dg_residual!, dg_jvp!,
-# time_reversal!, project_constraints!, invariants
+# time_reversal! (project_constraints! and invariants are shared, in metriplectic_clebsch_mhd.jl)
 # ---------------------------------------------------------------------------
 
 @noinline function _mt_pot_mass_apply!(
