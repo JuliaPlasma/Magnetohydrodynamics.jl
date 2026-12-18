@@ -138,10 +138,17 @@ julia> (dynamical_fields(m), algebraic_fields(m), has_gauge(m))
 ((:vx, :vy, :bbar_x, :bbar_y), (:bx, :by, :p), true)
 ```
 """
-struct InertialMHD{T, SB <: Union{Nothing, LinearAlgebra.Factorization{Float64}}} <:
-       _AbstractDeRhamMHDModel{T}
-    complex::SimpleSplines.DeRhamComplex{T}
-    space::MultiFieldSpace{T}
+struct InertialMHD{
+    T,
+    DR <: SimpleSplines.DeRhamComplex{T},
+    FS <: MultiFieldSpace{T},
+    M1X <: SimpleSplines.KroneckerMass{T, 2},
+    M1Y <: SimpleSplines.KroneckerMass{T, 2},
+    M2 <: SimpleSplines.KroneckerMass{T, 2},
+    PS <: PoissonSolvers.PoissonSolverSpline{T, 2}
+} <: _AbstractDeRhamMHDModel{T}
+    complex::DR
+    space::FS
     layout::FieldLayout{7, 4, 3}
     de::T
     de2::T
@@ -170,19 +177,19 @@ struct InertialMHD{T, SB <: Union{Nothing, LinearAlgebra.Factorization{Float64}}
     iota2::Matrix{T}
     area::T
     area2::T
-    M1x_op::SimpleSplines.KroneckerMass{T, 2}
-    M1y_op::SimpleSplines.KroneckerMass{T, 2}
-    M2_op::SimpleSplines.KroneckerMass{T, 2}
+    M1x_op::M1X
+    M1y_op::M1Y
+    M2_op::M2
     e2_const::Matrix{T}
     e1x_const::Matrix{T}
     e1y_const::Matrix{T}
-    poisson_solver::PoissonSolvers.PoissonSolverSpline{T, 2}
+    poisson_solver::PS
     Vx_eig::Matrix{T}
     Vy_eig::Matrix{T}
     lam_x::Vector{T}
     lam_y::Vector{T}
     S_B::Union{Nothing, SparseArrays.SparseMatrixCSC{Float64, Int}}
-    S_B_chol::SB
+    S_B_chol::Union{Nothing, SparseArrays.CHOLMOD.Factor{Float64, Int}}
     work::_InertialMHDWorkspace{T}
 end
 
@@ -300,7 +307,10 @@ function InertialMHD(
     qx, qy = size(W)
     work = _InertialMHDWorkspace(T, nx0, ny0, nx1, ny1, qx, qy)
 
-    return InertialMHD{T, typeof(S_B_chol)}(
+    return InertialMHD{
+        T, typeof(dr), typeof(mfs), typeof(M1x_op), typeof(M1y_op), typeof(M2_op),
+        typeof(poisson_solver)
+    }(
         dr, mfs, lay, de_T, de2, periodic, gauge,
         Dx, DxT, Dy, DyT,
         M_bx, M_mx, M_byT, M_myT,
@@ -1131,14 +1141,13 @@ mutable struct InertialMHDPreconditioner{
     M1X <: SimpleSplines.KroneckerMass{T, 2},
     M1Y <: SimpleSplines.KroneckerMass{T, 2},
     PS,
-    SB <: Union{Nothing, LinearAlgebra.Factorization{Float64}},
     WK <: _InertialMHDPrecondWorkspace{T}
 } <: _AbstractDeRhamMHDPreconditioner{T}
     model::M
     M1x_op::M1X
     M1y_op::M1Y
     poisson_solver::PS
-    S_B_chol::SB
+    S_B_chol::Union{Nothing, SparseArrays.CHOLMOD.Factor{Float64, Int}}
     c::T
     ready::Bool
     work::WK
@@ -1165,12 +1174,10 @@ function InertialMHDPreconditioner(model::InertialMHD{T}) where {T}
         Vector{Float64}(undef, n1),
         Vector{Float64}(undef, n1)
     )
-    chol = model.S_B_chol
     return InertialMHDPreconditioner{
-        T, typeof(model), typeof(M1x_op), typeof(M1y_op),
-        typeof(ps), typeof(chol), typeof(work)
+        T, typeof(model), typeof(M1x_op), typeof(M1y_op), typeof(ps), typeof(work)
     }(
-        model, M1x_op, M1y_op, ps, chol, zero(T), false, work
+        model, M1x_op, M1y_op, ps, model.S_B_chol, zero(T), false, work
     )
 end
 

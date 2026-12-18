@@ -143,6 +143,19 @@ so that a compat-only bump can be told apart from an interface change.
   (`core`, `quality`, `rmhd`, `slow`, `integrators`, `metriplectic`, and `metriplectic2`, with
   `once = ["quality", "metriplectic", "metriplectic2"]`) and moved the slow model, I/O, quality,
   and integrator test files out of `core` in `test/runtests.jl` (closing `K8` and `K10`).
+- **`IdealMHD` and `InertialMHD` type every field concretely.** The de Rham complex, the field
+  space, the three `KroneckerMass` operators and the Poisson solver are type parameters:
+  `IdealMHD{T, DR, FS, M1X, M1Y, M2, PS}` and `InertialMHD{T, DR, FS, M1X, M1Y, M2, PS}`. So
+  `IdealMHD(V0)`, `InertialMHD(V0; de)`, `field_space(m)`, `IdealMHDPreconditioner(m)` and
+  `InertialMHDPreconditioner(m)` infer their return types (closing `K15` and `K21`).
+  `InertialMHD` and `InertialMHDPreconditioner` lose the type parameter `SB`: the electron-inertia
+  factor `S_B_chol` is a `Union{Nothing, SparseArrays.CHOLMOD.Factor{Float64, Int}}` field, so
+  `d_e = 0` and `d_e > 0` give the same model type, and `InertialMHD(V0; de)` infers for both.
+  `IdealMHDPreconditioner` takes the model type as its second parameter, as
+  `InertialMHDPreconditioner` does. Each mesh and boundary-condition combination is now its own
+  model type, so the integrators and the solvers compile once per combination. Code that names the
+  old parameters, such as `InertialMHD{T, Nothing}`, must change; `IdealMHD{T}` and
+  `InertialMHD{T}` still match every model of element type `T`.
 
 ### Fixed
 

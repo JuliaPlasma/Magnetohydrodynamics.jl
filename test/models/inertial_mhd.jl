@@ -807,11 +807,19 @@ end
                 BSplineBasis(GradedMesh(N, zero(T) .. one(T)), 2, Dirichlet())
             )
                 for de in (zero(T), T(0.2))
-                    m = InertialMHD(V0; de = de)
+                    m = @inferred InertialMHD(V0; de = de)
                     n = state_length(m)
                     u = _random_inertial_state(m, rng)
                     v = randn(rng, T, n)
                     out = Vector{T}(undef, n)
+
+                    # Cold constructors and accessors infer concretely for both d_e branches
+                    @test @inferred(field_space(m)) === m.space
+                    @test @inferred(InertialMHDPreconditioner(m)) isa
+                          InertialMHDPreconditioner{T}
+                    @test @inferred(mass_apply!(out, m, u)) === out
+                    @test @inferred(residual!(out, m, u)) === out
+                    @test @inferred(jvp!(out, m, u, v)) === out
 
                     # Guarded against --check-bounds=yes (skipped where a run forces --check-bounds=yes)
                     if Base.JLOptions().check_bounds != 1
@@ -885,7 +893,7 @@ end
                     # Asymmetric electron-inertia operator S_B must fail elliptic check
                     sb_asym = copy(m.S_B)
                     sb_asym[1, 2] += max(norm(m.S_B), 1.0)
-                    m_asym_sb = InertialMHD{T, typeof(m.S_B_chol)}(
+                    m_asym_sb = typeof(m)(
                         (fn === :S_B ? sb_asym : getfield(m, fn)
                     for fn in fieldnames(InertialMHD))...
                     )
