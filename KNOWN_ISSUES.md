@@ -249,7 +249,7 @@
 
 ### K25 · `invariants` on `ToroidalMHDPotential` and `ToroidalMHDClebsch` returns `min_temperature = NaN` on a zero state
 
-- **location:** `src/models/toroidal_mhd.jl:1935, 1939`
+- **location:** `src/models/toroidal_mhd.jl` `tv = (sv / mv) * R_pow_2m2g_q[i]`
 - **evidence:** Because shared `invariants(::_AbstractToroidalMHDModel, u)` evaluates the un-clamped
   quadrature-grid temperature `tv = (sv / mv) * R_pow_2m2g_q[i]` without clamping `m` away from
   zero, calling `invariants(m, zeros(T, state_length(m)))` on `ToroidalMHDPotential` or
@@ -326,7 +326,8 @@
 
 ### K32 · `ToroidalMHDPotential` and `ToroidalMHDClebsch` compute `Int64` inputs into `Vector{BigFloat}` output using `Float64` scratch
 
-- **location:** `src/models/toroidal_mhd.jl:743-748, 758-760, 790-801`
+- **location:** `src/models/toroidal_mhd.jl` `function _toroidal_calc_eltype(`,
+  `function _check_toroidal_out(`
 - **evidence:** `_toroidal_calc_eltype(Float64, Int64)` returns `float(Int64) === Float64`, so
   calling `residual!`, `jvp!`, `dg_residual!`, or `dg_jvp!` with `out::Vector{BigFloat}` and
   `u::Vector{Int64}` on a `Float64` `ToroidalMHDPotential` or `ToroidalMHDClebsch` passes
@@ -404,7 +405,7 @@
 
 ### K39 · `_verify_toroidal_dissipative_jvp` fails `verify_structure` under extreme `gamma`, negative-excess, or tiny-`R` scaling with active `chi > 0`
 
-- **location:** `src/models/toroidal_mhd.jl:2231-2322`
+- **location:** `src/models/toroidal_mhd.jl` `function _verify_toroidal_dissipative_jvp(`
 - **evidence:** Under `chi > 0`, `_verify_toroidal_dissipative_jvp` shrinks the finite-difference
   step `h` by `r_target = min(0.25, eps(T)^(1/4))` so `m ± h * dm > 0`. At extreme
   `gamma = 1 + 1e-6`, the equilibrium potential `V_hat ~ 1 / (gamma - 1)` reaches
@@ -432,7 +433,7 @@
 
 ### K42 · `_project_toroidal_blobs_positive!` allocates four load matrices unconditionally and inherits `FieldSpace.lift` ringing on extreme coarse high-degree aspect ratios
 
-- **location:** `src/models/toroidal_mhd.jl:2885-2951`
+- **location:** `src/models/toroidal_mhd.jl` `function _project_toroidal_blobs_positive!(`
 - **evidence:** `_project_toroidal_blobs_positive!` allocates both `(m_load_q, s_load_q)` and
   `(dm_load_q, ds_load_q)` unconditionally per call even when `nonneg_excess` remains `true`,
   and on extreme wide-aspect-ratio coarse `p >= 3` grids (`6×6` `p = 3, 4`, `R = 0.01 .. 100.0`)
@@ -443,8 +444,10 @@
 
 ### K43 · `_project_toroidal_blobs_positive!` and `_project_toroidal_blobs!` form `0 / 0 = NaN` at extreme `wk` and underflow `s_val` for subnormal `Float32` pressure
 
-- **location:** `src/models/toroidal_mhd.jl:2899, 2918`
-- **evidence:** Shared with `_project_toroidal_blobs!` (`src/models/toroidal_mhd.jl:2658, 2671`),
+- **location:** `src/models/toroidal_mhd.jl` `function _project_toroidal_blobs_positive!(`,
+  `s_val = p_val * r2g`
+- **evidence:** Shared with `_project_toroidal_blobs!` (`src/models/toroidal_mhd.jl`
+  `function _project_toroidal_blobs!(`),
   `exp(-d2 / (two * wk * wk))` forms `0 / 0 = NaN` at `wk = floatmin(T)` or `Rk = 1.0f20`,
   `wk = 1.0f20` in `Float32`, and `s_val = p_val * r2g` underflows to `0.0f0` for subnormal
   pressure (`n_bg = 1.0f-10`, `T_bg = 1.0f-28`).
@@ -453,7 +456,7 @@
 
 ### K44 · `_verify_metriplectic_jvp` exceeds `128 * eps(Float64)` on minimal `1×1` `p = 2` meshes due to finite-difference cancellation floor
 
-- **location:** `src/models/metriplectic_mhd.jl:2262-2359`
+- **location:** `src/models/metriplectic_mhd.jl` `function _verify_metriplectic_jvp(`
 - **evidence:** On a minimal `1×1` `p = 2` mesh (`UniformMesh(1, 9.5 .. 10.5) × UniformMesh(1, -0.5 .. 0.5)`,
   20 DOFs, `blob_metriplectic_mhd(mod; phi0 = 0.01)`), `jvp!` agrees with `ForwardDiff` to
   `8.12e-16`, but large cancellation between the pressure-gradient bracket terms gives a
