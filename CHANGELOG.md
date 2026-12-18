@@ -53,7 +53,7 @@ so that a compat-only bump can be told apart from an interface change.
   internals it calls as `Magnetohydrodynamics._name`, so the package no longer defines it.
   None of these names was exported or documented.
 
-- **GeometricSolvers comes from the General registry, at 0.1.9 or later.** `Project.toml`,
+- **GeometricSolvers 0.1, from 0.1.9 on, comes from the General registry.** `Project.toml`,
   `test/Project.toml`, `docs/Project.toml` and `scripts/Project.toml` no longer pin GeometricSolvers
   through `[sources]` to an unregistered commit. `Project.toml` and `scripts/Project.toml` set
   `[compat] GeometricSolvers = "0.1.9"`; the test and docs environments take the bound of the
@@ -106,11 +106,17 @@ so that a compat-only bump can be told apart from an interface change.
   `scripts/run_all_examples.jl` model group name from `dissipative_mhd` to `toroidal_mhd`.
 
 - **Dependency compatibility.** `[compat]` in `Project.toml` and `scripts/Project.toml` is
-  `PoissonSolvers = "0.11"` and `SimpleSplines = "0.8.1"`. SimpleSplines 0.8.1 bounds the
-  quadrature tuple of `TensorProductQuadrature`, which removes the five Julia 1.14 JET reports in
-  this package's SimpleSplines calls, and PoissonSolvers 0.11 is the first release that installs
-  with SimpleSplines 0.8. No source change was needed: none of the breaking changes of
-  SimpleSplines 0.7 and 0.8 or of PoissonSolvers 0.11 reaches a name this package uses.
+  `PoissonSolvers = "0.12"`, `SimpleSplines = "0.9"` and `GeometricBase = "0.15.7"`. SimpleSplines
+  0.8.1 bounds the quadrature tuple of `TensorProductQuadrature`, which removes the five Julia 1.14
+  JET reports in this package's SimpleSplines calls. SimpleSplines 0.9 takes `nbasis` from
+  GeometricBase and requires GeometricBase 0.15.7, which is therefore the floor here too, and
+  PoissonSolvers 0.12 is the release that installs with SimpleSplines 0.9. None of the breaking
+  changes of SimpleSplines 0.7, 0.8 and 0.9 or of PoissonSolvers 0.11 and 0.12 reaches a name
+  this package uses. SimpleSplines 0.9 leaves fewer methods of `Base.zeros`, so JET no longer
+  infers the vector type of some work buffers, and these buffers now assert `::Vector{T}`.
+  SimpleSplines 0.9 and PoissonSolvers 0.12 do not change results: four `GaussLegendreRK(2)`
+  steps of `ReducedMHD` and three `DiscreteGradient` steps of `ToroidalMHDPotential` give the
+  same states, bit for bit, as with SimpleSplines 0.8.2 and PoissonSolvers 0.11.1.
   PoissonSolvers 0.11 rounds the symbols of the 2D periodic Poisson and Helmholtz solvers
   differently, so `IdealMHD`, `InertialMHD` and `ReducedMHD` results move by round-off: a few eps
   normwise for one solve, and about `1e-13` relative after a few time steps.

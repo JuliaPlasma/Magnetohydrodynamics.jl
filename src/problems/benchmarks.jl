@@ -711,7 +711,7 @@ function lamb_dipole(
     space = _scalar_space(model)
     omega_hat = project_l2(space, omega_fn)
 
-    u = zeros(T, state_length(model))
+    u = zeros(T, state_length(model))::Vector{T}
     lay = model.layout
     if model.formulation === :reduced
         copyto!(field_view(u, lay, :omega), omega_hat)

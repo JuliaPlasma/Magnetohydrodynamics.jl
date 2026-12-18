@@ -4105,7 +4105,7 @@ function _build_sparse_jacobian_prototype(
     u_p1 = _fill_positive_mt_probe!(Vector{T}(undef, n), model, UInt64(0x6d68645f73706172))
     u_p2 = _fill_positive_mt_probe!(Vector{T}(undef, n), model, UInt64(0x73655f6a61633032))
 
-    e_k = zeros(T, n)
+    e_k = zeros(T, n)::Vector{T}
     col_m = Vector{T}(undef, n)
     col_j1 = Vector{T}(undef, n)
     col_j2 = Vector{T}(undef, n)
@@ -4143,7 +4143,7 @@ function _build_sparse_jacobian_prototype(
             colptr[gcol + 1] = length(rowval) + 1
         end
     end
-    nzval = ones(T, length(rowval))
+    nzval = ones(T, length(rowval))::Vector{T}
     return SparseArrays.SparseMatrixCSC{T, Int}(N, N, colptr, rowval, nzval)
 end
 
@@ -4154,7 +4154,7 @@ function _build_dg_sparse_jacobian_prototype(model::_MetriplecticClebschModel{T}
     u_p3 = _fill_positive_mt_probe!(Vector{T}(undef, n), model, UInt64(0x64675f7370617233))
     u_p4 = _fill_positive_mt_probe!(Vector{T}(undef, n), model, UInt64(0x64675f7370617234))
 
-    e_k = zeros(T, n)
+    e_k = zeros(T, n)::Vector{T}
     col1 = Vector{T}(undef, n)
     col2 = Vector{T}(undef, n)
     dt_probe = one(T)
@@ -4174,7 +4174,7 @@ function _build_dg_sparse_jacobian_prototype(model::_MetriplecticClebschModel{T}
         end
         colptr[k + 1] = length(rowval) + 1
     end
-    nzval = ones(T, length(rowval))
+    nzval = ones(T, length(rowval))::Vector{T}
     return SparseArrays.SparseMatrixCSC{T, Int}(n, n, colptr, rowval, nzval)
 end
 
@@ -5155,7 +5155,7 @@ function blob_metriplectic_mhd(
     la0 = _validate_mt_clebsch_amp("blob_metriplectic_mhd", "lambda0", lambda0, T)
 
     lay = model.layout
-    u = zeros(T, state_length(model))
+    u = zeros(T, state_length(model))::Vector{T}
     _project_mt_clebsch_blobs!(
         field_view(u, lay, :m), field_view(u, lay, :stilde), model, parsed;
         fn = "blob_metriplectic_mhd", fallback_lumped = true)
@@ -5229,7 +5229,7 @@ function blob_metriplectic_mhd(
     end
 
     lay = model.layout
-    u = zeros(T, state_length(model))
+    u = zeros(T, state_length(model))::Vector{T}
     m_c = field_view(u, lay, :m)
     st_c = field_view(u, lay, :stilde)
     _project_mt_clebsch_blobs!(
