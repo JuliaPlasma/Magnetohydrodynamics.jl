@@ -859,15 +859,6 @@ Base.eltype(::Type{<:MetriplecticMHDPotential{T}}) where {T} = T
 field_space(model::MetriplecticMHDPotential) = model.space
 layout(model::MetriplecticMHDPotential) = model.layout
 has_gauge(::MetriplecticMHDPotential) = false
-@inline function _metriplectic_pin_wall_m(model::MetriplecticMHDPotential)
-    return model.wall_bc === :dirichlet && _pins_wall_m(model.dissipation)
-end
-@inline function _metriplectic_pin_wall_stilde(model::MetriplecticMHDPotential)
-    return model.wall_bc === :dirichlet && _pins_wall_stilde(model.dissipation)
-end
-@inline function _metriplectic_pin_wall(model::MetriplecticMHDPotential)
-    return _metriplectic_pin_wall_m(model) || _metriplectic_pin_wall_stilde(model)
-end
 
 # ---------------------------------------------------------------------------
 # Vector, aliasing, and lossless precision guards
@@ -948,19 +939,6 @@ end
 
 @inline function _promote_mt_vec(v::AbstractVector, ::Type{R}) where {R}
     return eltype(v) === R ? v : collect(R, v)
-end
-
-@inline function _get_mt_scratch(model::MetriplecticMHDPotential{T}, ::Type{R}) where {T, R}
-    if R === T
-        return model.work
-    else
-        g = model.geom
-        nR_f, nZ_f = g.fs_m.sz
-        nR_d, nZ_d = g.fs_dir.sz
-        Q_R, Q_Z = size(g.RW_u)
-        return _MetriplecticMHDWorkspace(
-            R, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, g.M_free_mu, g.M_dir_mu)
-    end
 end
 
 # ---------------------------------------------------------------------------
@@ -1715,111 +1693,6 @@ function time_reversal!(
         p_out[idx] = -convert(O, p_in[idx])
     end
     return out
-end
-
-@noinline function project_constraints!(
-        u::AbstractVector, model::MetriplecticMHDPotential{T}
-) where {T}
-    n = state_length(model)
-    Base.has_offset_axes(u) && _throw_mt_offset("project_constraints!", "u")
-    length(u) == n || _throw_mt_length("project_constraints!", "u", length(u), n)
-    eltype(u) === T || _throw_mt_state_eltype("project_constraints!", eltype(u), T)
-    return _metriplectic_project_constraints!(u, model)
-end
-
-# ---------------------------------------------------------------------------
-# Sparse Jacobian prototype specializations (strictly positive m > 0 probes)
-# ---------------------------------------------------------------------------
-
-function _fill_positive_mt_probe!(
-        u::Vector{T}, model::MetriplecticMHDPotential{T}, seed::UInt64
-) where {T}
-    _det_fill!(u, seed)
-    m_v = field_view(u, model.layout, :m)
-    two = convert(T, 2)
-    half = convert(T, 0.5)
-    @inbounds for idx in eachindex(m_v)
-        m_v[idx] = two + half * m_v[idx]
-    end
-    return u
-end
-
-function _build_sparse_jacobian_prototype(model::MetriplecticMHDPotential{T}, s::Int) where {T}
-    n = state_length(model)
-    u_p1 = _fill_positive_mt_probe!(Vector{T}(undef, n), model, UInt64(0x6d68645f73706172))
-    u_p2 = _fill_positive_mt_probe!(Vector{T}(undef, n), model, UInt64(0x73655f6a61633032))
-
-    e_k = zeros(T, n)
-    col_m = Vector{T}(undef, n)
-    col_j1 = Vector{T}(undef, n)
-    col_j2 = Vector{T}(undef, n)
-
-    col_rows = Vector{Vector{Int}}(undef, n)
-    for k in 1:n
-        e_k[k] = one(T)
-        mass_apply!(col_m, model, e_k)
-        jvp!(col_j1, model, u_p1, e_k)
-        jvp!(col_j2, model, u_p2, e_k)
-        e_k[k] = zero(T)
-        rows = Int[]
-        @inbounds for i in 1:n
-            if !iszero(col_m[i]) || !iszero(col_j1[i]) || !iszero(col_j2[i])
-                push!(rows, i)
-            end
-        end
-        col_rows[k] = rows
-    end
-
-    N = s * n
-    colptr = Vector{Int}(undef, N + 1)
-    rowval = Int[]
-    colptr[1] = 1
-    for q in 1:s
-        for k in 1:n
-            gcol = (q - 1) * n + k
-            rows = col_rows[k]
-            for p_stage in 1:s
-                row_offset = (p_stage - 1) * n
-                for i in rows
-                    push!(rowval, row_offset + i)
-                end
-            end
-            colptr[gcol + 1] = length(rowval) + 1
-        end
-    end
-    nzval = ones(T, length(rowval))
-    return SparseArrays.SparseMatrixCSC{T, Int}(N, N, colptr, rowval, nzval)
-end
-
-function _build_dg_sparse_jacobian_prototype(model::MetriplecticMHDPotential{T}) where {T}
-    n = state_length(model)
-    u_p1 = _fill_positive_mt_probe!(Vector{T}(undef, n), model, UInt64(0x64675f7370617231))
-    u_p2 = _fill_positive_mt_probe!(Vector{T}(undef, n), model, UInt64(0x64675f7370617232))
-    u_p3 = _fill_positive_mt_probe!(Vector{T}(undef, n), model, UInt64(0x64675f7370617233))
-    u_p4 = _fill_positive_mt_probe!(Vector{T}(undef, n), model, UInt64(0x64675f7370617234))
-
-    e_k = zeros(T, n)
-    col1 = Vector{T}(undef, n)
-    col2 = Vector{T}(undef, n)
-    dt_probe = one(T)
-
-    colptr = Vector{Int}(undef, n + 1)
-    rowval = Int[]
-    colptr[1] = 1
-    for k in 1:n
-        e_k[k] = one(T)
-        dg_jvp!(col1, model, u_p1, u_p2, e_k, dt_probe)
-        dg_jvp!(col2, model, u_p3, u_p4, e_k, dt_probe)
-        e_k[k] = zero(T)
-        @inbounds for i in 1:n
-            if !iszero(col1[i]) || !iszero(col2[i])
-                push!(rowval, i)
-            end
-        end
-        colptr[k + 1] = length(rowval) + 1
-    end
-    nzval = ones(T, length(rowval))
-    return SparseArrays.SparseMatrixCSC{T, Int}(n, n, colptr, rowval, nzval)
 end
 
 # ---------------------------------------------------------------------------

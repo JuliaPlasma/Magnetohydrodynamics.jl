@@ -903,17 +903,20 @@ has_gauge(::_MetriplecticClebschModel) = false
 
 @inline _metriplectic_pin_wall_m(::MetriplecticMHDClebsch) = false
 @inline _metriplectic_pin_wall_stilde(::MetriplecticMHDClebsch) = false
-@inline function _metriplectic_pin_wall_m(model::MetriplecticMHDAugmentedClebsch)
+@inline function _metriplectic_pin_wall_m(
+        model::Union{MetriplecticMHDPotential, MetriplecticMHDAugmentedClebsch})
     return model.wall_bc === :dirichlet && _pins_wall_m(model.dissipation)
 end
-@inline function _metriplectic_pin_wall_stilde(model::MetriplecticMHDAugmentedClebsch)
+@inline function _metriplectic_pin_wall_stilde(
+        model::Union{MetriplecticMHDPotential, MetriplecticMHDAugmentedClebsch})
     return model.wall_bc === :dirichlet && _pins_wall_stilde(model.dissipation)
 end
-@inline function _metriplectic_pin_wall(model::MetriplecticMHDAugmentedClebsch)
+@inline function _metriplectic_pin_wall(model::_MetriplecticMHDModel)
     return _metriplectic_pin_wall_m(model) || _metriplectic_pin_wall_stilde(model)
 end
 
-@inline function _get_mt_scratch(model::_MetriplecticClebschModel{T}, ::Type{R}) where {
+# The masses come from the model, because `_ClebschGeom` has no `M_dir_mu`.
+@inline function _get_mt_scratch(model::_MetriplecticMHDModel{T}, ::Type{R}) where {
         T, R}
     if R === T
         return model.work
@@ -3909,7 +3912,7 @@ function momentum_map(model::MetriplecticMHDAugmentedClebsch{T}, u::AbstractVect
 end
 
 @noinline function project_constraints!(
-        u::AbstractVector, model::_MetriplecticClebschModel{T}
+        u::AbstractVector, model::_MetriplecticMHDModel{T}
 ) where {T}
     n = state_length(model)
     Base.has_offset_axes(u) && _throw_mt_offset("project_constraints!", "u")
@@ -4096,7 +4099,7 @@ end
 # ---------------------------------------------------------------------------
 
 function _fill_positive_mt_probe!(
-        u::Vector{T}, model::_MetriplecticClebschModel{T}, seed::UInt64
+        u::Vector{T}, model::_MetriplecticMHDModel{T}, seed::UInt64
 ) where {T}
     _det_fill!(u, seed)
     m_v = field_view(u, model.layout, :m)
@@ -4109,7 +4112,7 @@ function _fill_positive_mt_probe!(
 end
 
 function _build_sparse_jacobian_prototype(
-        model::_MetriplecticClebschModel{T}, s::Int
+        model::_MetriplecticMHDModel{T}, s::Int
 ) where {T}
     n = state_length(model)
     u_p1 = _fill_positive_mt_probe!(Vector{T}(undef, n), model, UInt64(0x6d68645f73706172))
@@ -4157,7 +4160,7 @@ function _build_sparse_jacobian_prototype(
     return SparseArrays.SparseMatrixCSC{T, Int}(N, N, colptr, rowval, nzval)
 end
 
-function _build_dg_sparse_jacobian_prototype(model::_MetriplecticClebschModel{T}) where {T}
+function _build_dg_sparse_jacobian_prototype(model::_MetriplecticMHDModel{T}) where {T}
     n = state_length(model)
     u_p1 = _fill_positive_mt_probe!(Vector{T}(undef, n), model, UInt64(0x64675f7370617231))
     u_p2 = _fill_positive_mt_probe!(Vector{T}(undef, n), model, UInt64(0x64675f7370617232))
