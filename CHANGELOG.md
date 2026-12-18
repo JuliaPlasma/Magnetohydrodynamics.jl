@@ -117,9 +117,10 @@ so that a compat-only bump can be told apart from an interface change.
   `Union{Vector, Matrix{Float64}}` and reports 84 calls on the `Matrix{Float64}` branch. The 28
   allocations behind these reports, in the initial-condition builders, the sparse Jacobian
   prototypes and `MetriplecticStrangSplitting`'s solver set-up, assert `::Vector{T}`, and the
-  package is JET-clean again. SimpleSplines 0.9 and PoissonSolvers 0.12 do not change results: four `GaussLegendreRK(2)` steps of `ReducedMHD` and three
-  `DiscreteGradient` steps of `ToroidalMHDPotential` give the same states, bit for bit, as with
-  SimpleSplines 0.8.2 and PoissonSolvers 0.11.1.
+  package is JET-clean again. SimpleSplines 0.9 and PoissonSolvers 0.12 do not change results:
+  four `GaussLegendreRK(2)` steps of `ReducedMHD` and three `DiscreteGradient` steps of
+  `ToroidalMHDPotential` give the same states, bit for bit, as with SimpleSplines 0.8.2 and
+  PoissonSolvers 0.11.1.
   PoissonSolvers 0.11 rounds the symbols of the 2D periodic Poisson and Helmholtz solvers
   differently, so `IdealMHD`, `InertialMHD` and `ReducedMHD` results move by round-off: a few eps
   normwise for one solve, and about `1e-13` relative after a few time steps.
