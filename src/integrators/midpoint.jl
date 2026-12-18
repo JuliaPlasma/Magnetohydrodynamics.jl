@@ -248,7 +248,7 @@ function _build_sparse_jacobian_prototype(model::AbstractFieldModel, s::Int)
             colptr[gcol + 1] = length(rowval) + 1
         end
     end
-    nzval = ones(T, length(rowval))
+    nzval = ones(T, length(rowval))::Vector{T}
     return SparseArrays.SparseMatrixCSC{T, Int}(N, N, colptr, rowval, nzval)
 end
 

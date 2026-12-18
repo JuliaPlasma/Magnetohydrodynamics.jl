@@ -2125,7 +2125,7 @@ function _build_strang_sparse_prototype(
         end
         colptr[k + 1] = length(rowval) + 1
     end
-    nzval = ones(T, length(rowval))
+    nzval = ones(T, length(rowval))::Vector{T}
     return SparseArrays.SparseMatrixCSC{T, Int}(n, n, colptr, rowval, nzval)
 end
 
@@ -2228,7 +2228,7 @@ function _build_solver(
         is_mf ? Vector{T}() : Vector{T}(undef, n)
     )
 
-    x_init = zeros(T, n)
+    x_init = zeros(T, n)::Vector{T}
     rev_solver = _init_strang_sub_solver(
         model, rev_params, x_init, linsolve,
         f_abstol_T, f_reltol_T, x_abstol_T, x_reltol_T,
@@ -2236,7 +2236,7 @@ function _build_solver(
 
     diss_solver = if has_diss && !use_vs
         _init_strang_sub_solver(
-            model, diss_params, zeros(T, n), linsolve,
+            model, diss_params, zeros(T, n)::Vector{T}, linsolve,
             f_abstol_T, f_reltol_T, x_abstol_T, x_reltol_T,
             rate_test, max_iterations)
     else
