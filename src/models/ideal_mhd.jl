@@ -900,10 +900,11 @@ end
 
 function IdealMHDPreconditioner(model::IdealMHD{T}) where {T}
     dr = model.complex
+    V0 = dr.V0::SimpleSplines.TensorProductBasis{T, 2}
     M1x_op = SimpleSplines.mass_operator(dr.Q1[1])
     M1y_op = SimpleSplines.mass_operator(dr.Q1[2])
-    ps = PoissonSolvers.PoissonSolverSpline(dr.V0)
-    nx0, ny0 = size(dr.V0)
+    ps = PoissonSolvers.PoissonSolverSpline(V0)
+    nx0, ny0 = size(V0)
     w1x = SimpleSplines.mass_workspace(M1x_op, T)
     w1y = SimpleSplines.mass_workspace(M1y_op, T)
     work = _IdealMHDPrecondWorkspace{T, typeof(w1x), typeof(w1y)}(

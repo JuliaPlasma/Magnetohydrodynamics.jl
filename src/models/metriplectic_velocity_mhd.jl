@@ -557,8 +557,8 @@ function MetriplecticMHDVelocity(
 
     bR_free = SimpleSplines.BSplineBasis(mR, pR, SimpleSplines.Free())
     bZ_free = SimpleSplines.BSplineBasis(mZ, pZ, SimpleSplines.Free())
-    nR_free = SimpleSplines.nbasis(bR_free)
-    nZ_free = SimpleSplines.nbasis(bZ_free)
+    nR_free = SimpleSplines.nbasis(bR_free)::Int
+    nZ_free = SimpleSplines.nbasis(bZ_free)::Int
     Q_R = length(SimpleSplines.quadrature_nodes(q0R))
     Q_Z = length(SimpleSplines.quadrature_nodes(q0Z))
     if Q_R < nR_free || Q_Z < nZ_free

@@ -114,6 +114,11 @@ so that a compat-only bump can be told apart from an interface change.
   changes of SimpleSplines 0.7, 0.8 and 0.9 or of PoissonSolvers 0.11 and 0.12 reaches a name
   this package uses. SimpleSplines 0.9 leaves fewer methods of `Base.zeros`, so JET no longer
   infers the vector type of some work buffers, and these buffers now assert `::Vector{T}`.
+  On Julia 1.14, JET also inferred the basis `V0` of the de Rham complex in
+  `IdealMHDPreconditioner` and `InertialMHDPreconditioner` as possibly one-dimensional, and the
+  free-basis sizes in `MetriplecticMHDVelocity` as possibly ranges, and reported three calls with
+  no matching method. These values now assert `TensorProductBasis{T, 2}` and `Int`, which every
+  `DeRhamComplex` and every `Free()` B-spline basis already satisfies.
   SimpleSplines 0.9 and PoissonSolvers 0.12 do not change results: four `GaussLegendreRK(2)`
   steps of `ReducedMHD` and three `DiscreteGradient` steps of `ToroidalMHDPotential` give the
   same states, bit for bit, as with SimpleSplines 0.8.2 and PoissonSolvers 0.11.1.
