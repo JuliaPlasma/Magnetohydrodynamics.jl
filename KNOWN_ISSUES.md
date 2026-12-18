@@ -91,17 +91,6 @@
 - **kind:** found late
 - **found:** 2026-12-02 (`DoubleBracketDissipation` `verify_structure` clause)
 
-### K11 · `IdealMHDPreconditioner` `apply_preconditioner!` allocates on periodic `GradedMesh` inside `SimpleSplines.mass_solve!`
-
-- **location:** `src/models/ideal_mhd.jl` `SimpleSplines.mass_solve!(z_bx, pc.M1x_op, r_bx, w.work_v1x)`
-- **evidence:** Cold `--check-bounds=auto` runs of `apply_preconditioner!` on `GradedMesh` +
-  `Periodic()` allocate `31,232`–`35,328` bytes (`Float64`) and `24,960`–`27,648` bytes
-  (`Float32`) per call inside `SimpleSplines.mass_solve!` on CHOLMOD `FactorizedMass`
-  (`SimpleSplines v0.6.0` `src/mass.jl:532-535`, `src/tensorproduct.jl:503-504`), whereas
-  uniform periodic and uniform/graded `Dirichlet()` meshes allocate `0` bytes.
-- **kind:** upstream
-- **found:** 2026-12-04 (`IdealMHDPreconditioner` zero-allocation clause)
-
 ### K12 · `IdealMHDPreconditioner` `refresh!` admits extreme positive `c` that overflows `inv(c)` or `inv(c)^2` in `apply_preconditioner!`
 
 - **location:** `src/models/derham_mhd.jl` `pc::_AbstractDeRhamMHDPreconditioner{T}, u::AbstractVector, c`

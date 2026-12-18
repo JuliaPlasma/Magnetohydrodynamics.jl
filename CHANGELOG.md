@@ -92,11 +92,16 @@ so that a compat-only bump can be told apart from an interface change.
   `scripts/run_all_examples.jl` model group name from `dissipative_mhd` to `toroidal_mhd`.
 
 - **Dependency compatibility.** `[compat]` in `Project.toml` and `scripts/Project.toml` is
-  `PoissonSolvers = "0.10.3"` and `SimpleSplines = "0.6.2"`. SimpleSplines 0.6 is needed for
-  `DeRhamComplex`, and 0.6.2 is the floor that PoissonSolvers 0.9.2 and later require, so a lower
-  SimpleSplines floor could not be installed together with the PoissonSolvers floor.
+  `PoissonSolvers = "0.11"` and `SimpleSplines = "0.8.1"`. SimpleSplines 0.8.1 bounds the
+  quadrature tuple of `TensorProductQuadrature`, which removes the five Julia 1.14 JET reports in
+  this package's SimpleSplines calls, and PoissonSolvers 0.11 is the first release that installs
+  with SimpleSplines 0.8. No source change was needed: none of the breaking changes of
+  SimpleSplines 0.7 and 0.8 or of PoissonSolvers 0.11 reaches a name this package uses.
+  PoissonSolvers 0.11 rounds the symbols of the 2D periodic Poisson and Helmholtz solvers
+  differently, so `IdealMHD`, `InertialMHD` and `ReducedMHD` results move by round-off: a few eps
+  normwise for one solve, and about `1e-13` relative after a few time steps.
   `PoissonSolvers.issolvable`, which `lamb_dipole` asks, is new in PoissonSolvers 0.10.2.
-  PoissonSolvers 0.10.3 refuses B-spline bases of degree 0 on any axis:
+  PoissonSolvers 0.10.3 and later refuse B-spline bases of degree 0 on any axis:
   `PoissonSolvers.issolvable` is false, and `PoissonSolverSpline` and `HelmholtzSolverSpline` with
   `β > 0` raise an `ArgumentError`. Earlier versions accepted some such bases and returned
   non-finite or wrong, non-convergent solutions without an error. So `lamb_dipole(space;
@@ -105,7 +110,10 @@ so that a compat-only bump can be told apart from an interface change.
   closed), and `ReducedMHD` refuses such a space with an `ArgumentError`. PoissonSolvers 0.10.0
   also refuses a right-hand side or result of another element type in `solve`/`solve!`. Every
   model builds its PoissonSolvers solvers on bases of degree >= 1, so behaviour is unchanged for
-  supported inputs.
+  supported inputs. With the SimpleSplines floor, the periodic mass factors of a `GradedMesh` are
+  `CyclicBandedMass` rather than a CHOLMOD `FactorizedMass`, so `IdealMHDPreconditioner`'s
+  `apply_preconditioner!` on a periodic `GradedMesh` allocates 0 bytes per call, where it allocated
+  25–35 kB (`K11`, now closed).
 - **CI test groups.** Added `test/ci-groups.toml` splitting the test suite into seven CI groups
   (`core`, `quality`, `rmhd`, `slow`, `integrators`, `metriplectic`, and `metriplectic2`, with
   `once = ["quality", "metriplectic", "metriplectic2"]`) and moved the slow model, I/O, quality,
