@@ -76,7 +76,7 @@ struct ReducedMHD{
     BR <: AbstractBracket{T},
     PS,
     MS,
-    D <: Union{Nothing, AbstractDissipation}
+    D <: Union{Nothing, DoubleBracketDissipation{T}}
 } <: AbstractFieldModel
     space::MFS
     layout::LAY

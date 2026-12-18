@@ -1,15 +1,5 @@
 # Known issues
 
-### K1 · `Project.toml` pins unregistered `GeometricSolvers` via `[sources]`, which blocks General registration
-
-- **location:** `Project.toml:32`
-- **evidence:** `Project.toml` declares
-  `GeometricSolvers = {url = "https://github.com/JuliaGNI/GeometricSolvers.jl", rev = "c8317f85b088d945aed129b4c5b933516350d8b3"}`
-  in `[sources]`, because `GeometricSolvers` is not yet registered in the General registry. Remove
-  this `[sources]` entry once `GeometricSolvers` is registered.
-- **kind:** upstream
-- **found:** 2026-11-30
-
 ### K2 · `FieldSpace` weight callable probe evaluates `(x0, y0)` twice and rewrites inner `MethodError`s to `ArgumentError`
 
 - **location:** `src/fields/field_space.jl:118-123`
@@ -47,7 +37,7 @@
 
 ### K5 · Unpreconditioned `GMRES` on `:coupled` `Float32` `ReducedMHD` with `GaussLegendreRK(2, 3)` needs preconditioning or tighter tolerances for 100-step invariant conservation
 
-- **location:** `src/integrators/midpoint.jl:156-163`
+- **location:** `src/integrators/midpoint.jl` `function _default_linsolve(`
 - **evidence:** With the default unpreconditioned `GMRES(maxiter = 100, restart = 50)` and
   `f_abstol = 1f-5`, 100 steps of `GaussLegendreRK(2)` at `dt = 0.08f0` on 5x5 `p = 2` periodic
   `:coupled` `ReducedMHD` (`de = 0.2f0`) give relative energy drift `1.42e-4` and
@@ -114,21 +104,21 @@
 
 ### K12 · `IdealMHDPreconditioner` `refresh!` admits extreme positive `c` that overflows `inv(c)` or `inv(c)^2` in `apply_preconditioner!`
 
-- **location:** `src/models/ideal_mhd.jl` `pc::IdealMHDPreconditioner{T}, u::AbstractVector, c`
+- **location:** `src/models/derham_mhd.jl` `pc::_AbstractDeRhamMHDPreconditioner{T}, u::AbstractVector, c`
 - **evidence:** Because `refresh!(pc, u, c)` and the five-argument `refresh!` check only
   `isfinite(c_T) && c_T > zero(T)`, passing extreme values outside physical time-step regimes
   (`c = nextfloat(zero(T))`, `c = floatmin(T)`, `c = 1.0f-20` in `Float32`, or
   `c = floatmax(T)`) causes `inv(c)`, `(w.p_sol .* inv_c) .* inv_c`, or `c * r_vx` in
-  `_apply_ideal_precond!` (`src/models/ideal_mhd.jl` `function _apply_ideal_precond!(`) to
+  `_apply_derham_precond!` (`src/models/ideal_mhd.jl` `function _apply_derham_precond!(`) to
   overflow to `±Inf`/`NaN` and return non-finite entries in `z`.
 - **kind:** found late
 - **found:** 2026-12-04 (`IdealMHDPreconditioner` exactness and guards clause)
 
 ### K13 · `IdealMHD` precision guards accept `Int64` vectors on `Float32` models, silently rounding large integers
 
-- **location:** `src/models/ideal_mhd.jl` `R = promote_type(T, eltype(u))`
-- **evidence:** `_check_ideal_unary` (`src/models/ideal_mhd.jl` `R = promote_type(T, eltype(u))`),
-  `_check_ideal_jvp` (`src/models/ideal_mhd.jl` `R = promote_type(T, eltype(u), eltype(v))`), and
+- **location:** `src/models/derham_mhd.jl` `R = promote_type(T, eltype(u))`
+- **evidence:** `_check_derham_unary` (`src/models/derham_mhd.jl` `R = promote_type(T, eltype(u))`),
+  `_check_derham_jvp` (`src/models/derham_mhd.jl` `R = promote_type(T, eltype(u), eltype(v))`), and
   `_check_precision_input` (`src/models/ideal_mhd.jl`
   `_check_precision_input("reconstruct_potential", "u", u, T)`,
   `_check_precision_input("invariants", "u", u, T)`) test `promote_type(T, eltype(u))`, which evaluates
@@ -180,21 +170,21 @@
 
 ### K18 · `InertialMHDPreconditioner` `refresh!` admits extreme positive `c` that overflows `inv(c)` or `inv(c)^2` in `apply_preconditioner!`
 
-- **location:** `src/models/inertial_mhd.jl` `pc::InertialMHDPreconditioner{T}, u::AbstractVector, c`
+- **location:** `src/models/derham_mhd.jl` `pc::_AbstractDeRhamMHDPreconditioner{T}, u::AbstractVector, c`
 - **evidence:** Because `refresh!(pc, u, c)` and the five-argument `refresh!` check only
   `isfinite(c_T) && c_T > zero(T)`, passing extreme values outside physical time-step regimes
   (`c = nextfloat(zero(T))`, `c = floatmin(T)`, or `c = floatmax(T)`) or right-hand sides near
   `floatmax(T) / 2` causes `inv(c)`, `(w.p_sol .* inv_c) .* inv_c`, or `c * r_vx` in
-  `_apply_inertial_precond!` (`src/models/inertial_mhd.jl` `function _apply_inertial_precond!(`)
+  `_apply_derham_precond!` (`src/models/inertial_mhd.jl` `function _apply_derham_precond!(`)
   to overflow to `±Inf`/`NaN` and return non-finite entries in `z`.
 - **kind:** found late
 - **found:** 2026-12-05 (`InertialMHDPreconditioner` exactness and guards clause)
 
 ### K19 · `InertialMHD` precision guards accept `Int64` vectors on `Float32` models, silently rounding large integers
 
-- **location:** `src/models/inertial_mhd.jl` `R = promote_type(T, eltype(u))`
-- **evidence:** `_check_inertial_unary` (`src/models/inertial_mhd.jl`
-  `R = promote_type(T, eltype(u))`), `_check_inertial_jvp` (`src/models/inertial_mhd.jl`
+- **location:** `src/models/derham_mhd.jl` `R = promote_type(T, eltype(u))`
+- **evidence:** `_check_derham_unary` (`src/models/derham_mhd.jl`
+  `R = promote_type(T, eltype(u))`), `_check_derham_jvp` (`src/models/derham_mhd.jl`
   `R = promote_type(T, eltype(u), eltype(v))`), and `_check_precision_input`
   (`src/models/inertial_mhd.jl` `_check_precision_input("reconstruct_potential", "u", u, T)`,
   `_check_precision_input("invariants", "u", u, T)`) test `promote_type(T, eltype(u))`, which
@@ -202,7 +192,7 @@
   `fill(Int64(10^9), n)` to `Float32` `InertialMHD` `residual!` therefore succeeds without
   throwing (`norm(r) = 4.0453345e10`) and silently rounds integers beyond `2^24`.
 - **kind:** found late
-- **found:** 2026-12-05 (`InertialMHD` vector guards clause)
+- **found:** 2026-12-05 (`InertialMHD` vector guards clause); K13
 
 ### K20 · `_verify_elliptic` pressure-gauge scale floor fails `verify_structure` on pure-pressure zero-flow `InertialMHD` states
 
@@ -217,7 +207,8 @@
 ### K21 · `InertialMHD` stores cold-path operator fields abstractly and parameterizes `S_B_chol`, so cold constructors are not `@inferred`
 
 - **location:** `src/models/inertial_mhd.jl` `struct InertialMHD{T, SB`,
-  `field_space(model::InertialMHD) = model.space`, `function InertialMHDPreconditioner(`
+  `function InertialMHDPreconditioner(`; `src/models/derham_mhd.jl`
+  `field_space(model::_AbstractDeRhamMHDModel) = model.space`
 - **evidence:** `InertialMHD{T, SB}` types `complex::DeRhamComplex{T}`, `space::MultiFieldSpace{T}`,
   `M1x_op`/`M1y_op`/`M2_op::KroneckerMass{T, 2}`, and `poisson_solver::PoissonSolverSpline{T, 2}`
   without their inner type parameters and branches `SB` between `Nothing` (`de == 0`) and
@@ -269,7 +260,7 @@
 
 ### K26 · `ToroidalMHDPotential`, `ToroidalMHDClebsch` cold constructors and `init_integrator(..., DiscreteGradient(), ...)` are not `@inferred`
 
-- **location:** `src/models/toroidal_mhd.jl:499, 522-536, 637, 656-668`, `src/integrators/discrete_gradient.jl:160-203`
+- **location:** `src/models/toroidal_mhd.jl` `br = bracket === :cyclic ?`, `src/integrators/midpoint.jl` `function _init_step_solver(`, `src/integrators/discrete_gradient.jl` `function _uses_default_dg_hooks(`
 - **evidence:** `ToroidalMHDPotential(mR, mZ, p; bracket)`, `ToroidalMHDPotential(b_free; bracket)`,
   `ToroidalMHDClebsch(mR, mZ, p; bracket)`, and `ToroidalMHDClebsch(b_free; bracket)` branch on the
   runtime keyword `bracket::Symbol` between `CyclicBracket` and `RawBracket`, and
@@ -535,7 +526,8 @@
 - **evidence:** On a `p = 1` tight-aspect uniform grid (`5×4` on `[0.3, 1.7] × [-0.5, 0.5]`,
   `blob_metriplectic_mhd(m; blobs = ((0.85, 0.05, 0.18, 0.7, 3.0),), phi0 = 0.04)`,
   `min_m = 0.0130`), shifting `stilde .+= 0.2` creates a large boundary temperature spike whose
-  consistent `L^2(Ω, μ)` projection `T_bar_hat` (from `src/models/metriplectic_mhd.jl:1408`)
+  consistent `L^2(Ω, μ)` projection `T_bar_hat` (from `src/models/metriplectic_mhd.jl`
+  `@noinline function _mt_compute_functional_derivs_and_jvp!(`)
   undershoots negative (`extrema(T_bar_q) = (-376.96, 2770.34)`) even though both endpoint
   states have strictly positive quadrature temperature (`min_temperature = 0.952` and `1.640`).
   Because dissipative brackets never silently clamp `T <= 0`, `dg_residual!` and `dg_jvp!`
@@ -1029,18 +1021,167 @@
 - **kind:** dead code
 - **found:** #32
 
-### K86 · Up to PoissonSolvers 0.10.2, `lamb_dipole(space; formulation = :coupled)` returns a non-finite `phi` on a periodic `FieldSpace` of degree 0
+### K87 · `MetriplecticMHDPotential`, `MetriplecticMHDClebsch` and `MetriplecticMHDAugmentedClebsch` cold constructors are not `@inferred`, because `bracket::Symbol` selects the bracket type
 
-- **location:** `src/problems/benchmarks.jl` `phi_hat = if PoissonSolvers.issolvable(b)`
-- **evidence:** PoissonSolvers 0.10.2 has `issolvable(::PeriodicBSplineBasis) = true` for every
-  degree, and its 2D `PoissonSolverSpline` accepts a degree-0 tensor product, whose stiffness matrix
-  is zero. `lamb_dipole` then takes the solve route:
-  `B = PeriodicBSplineBasis(UniformMesh{Float64}(8, (-1.0, 1.0)), 0)`,
-  `all(isfinite, lamb_dipole(FieldSpace(B ⊗ B); R = 0.3, formulation = :coupled))` is `false`.
-  PoissonSolvers.jl#44 makes `issolvable` return `false` for a basis of degree 0 and makes the
-  constructor refuse it; it is merged and not in a release. The fix is the `[compat]` bound of the
-  first release that holds it, which sends degree 0 to the projection of the lab-frame
-  streamfunction. `ReducedMHD` builds the same solver unconditionally
-  (`src/models/rmhd.jl` `poisson_solver = PoissonSolvers.PoissonSolverSpline(b)`).
-- **kind:** upstream
-- **found:** #33
+- **location:** `src/models/metriplectic_mhd.jl`
+  `br = bracket === :cyclic ? CyclicBracket(fs_m; weighted = false) :`
+- **evidence:** `MetriplecticMHDPotential` and `_build_mt_clebsch_common` branch on the keyword
+  `bracket::Symbol` between `CyclicBracket` and `RawBracket`, at the line above and at
+  `src/models/metriplectic_clebsch_mhd.jl`
+  `br = bracket === :cyclic ? CyclicBracket(fs_m; weighted = false) :`. `Base.return_types` of
+  the constructor calls with the keyword forms that the tests use (Julia 1.13.5, `Float64` and
+  `Float32` agree) gives a `Union` of 2 concrete types, one per bracket, for the ideal
+  `MetriplecticMHDPotential`, `MetriplecticMHDClebsch` and `MetriplecticMHDAugmentedClebsch`.
+  With `dissipation = JorekViscosity(...)` on `MetriplecticMHDPotential` or
+  `MetriplecticMHDAugmentedClebsch`, it gives a non-concrete `UnionAll` in which the bracket
+  parameter is open, beside the dissipation parameter. `MetriplecticMHDClebsch` takes no
+  `dissipation` keyword. The hot paths (`residual!`, `jvp!`, `mass_apply!`, `refresh!`,
+  `apply_preconditioner!`) infer concretely and allocate 0 bytes on the constructed models. A
+  function barrier does not remove the `Union` from the constructor's return type; a fix needs an
+  API change, such as a bracket object or a `Val` keyword in place of the `Symbol`.
+- **kind:** defect
+- **found:** 2026-12-16 (package audit)
+
+### K88 · `MetriplecticMHDPreconditioner(::MetriplecticMHDPotential)` is not `@inferred`, also on an ideal model
+
+- **location:** `src/solvers/metriplectic_preconditioner.jl` `isempty(jorek_terms) ? nothing :`
+- **evidence:** The constructor sets `visc_data` to `nothing` or to a
+  `_MetriplecticViscousSchurData` by the run-time emptiness of the vector that
+  `_collect_mt_jorek_terms!` fills. For `dissipation === nothing` the call falls to the method
+  `src/solvers/metriplectic_preconditioner.jl` `_collect_mt_jorek_terms!(terms::Vector{Tuple{T, Int}}, ::Any) where {T} = terms`,
+  so inference cannot decide the emptiness, also for an ideal model. `Base.return_types` of the
+  constructor call (Julia 1.13.5, `Float64` and `Float32` agree) gives a `Union`. On the Clebsch
+  models the constructor infers concretely. `refresh!` and `apply_preconditioner!` infer
+  concretely and allocate 0 bytes on the constructed preconditioner. A fix decides `visc_data` by
+  a trait on the dissipation type: `JorekViscosity` gives true, `CompositeDissipation{OPS}` gives
+  true when any type in `OPS.parameters` gives true, and every other type gives false. The trait
+  is valid because no constructor stores an inactive `JorekViscosity` term; that invariant needs
+  a test.
+- **kind:** defect
+- **found:** 2026-12-16 (package audit)
+
+### K89 · `ReducedMHD` cold constructor is not `@inferred`
+
+- **location:** `src/models/rmhd.jl` `mfs = if formulation === :reduced`
+- **evidence:** The keyword `formulation::Symbol` becomes the type parameter `F`, on which the
+  methods dispatch (`ReducedMHD{T, :reduced}` and `ReducedMHD{T, :coupled}`), and selects the
+  layout `FieldLayout{2, 2, 0}` or `FieldLayout{4, 2, 2}`. `Base.return_types` of `ReducedMHD(fs)`
+  and of every keyword form that the tests use (Julia 1.13.5, `Float64` and `Float32` agree)
+  gives a `Union` of 4 non-concrete types. The hot paths (`residual!`, `jvp!`, `mass_apply!`)
+  infer concretely and allocate 0 bytes on the constructed models. A fix needs an API change,
+  such as `formulation::Val`.
+- **kind:** defect
+- **found:** 2026-12-16 (package audit)
+
+### K90 · Dissipative `MetriplecticMHDPotential`, `MetriplecticMHDAugmentedClebsch` and `MetriplecticMHDVelocity` cold constructors are not `@inferred`, because an inactive dissipation becomes `nothing`
+
+- **location:** `src/models/metriplectic_mhd.jl`
+  `return _has_active_metriplectic_dissipation(adapted) ? adapted : nothing`
+- **evidence:** The dissipation validators return `nothing` for an inactive dissipation, so that
+  the model reduces bit-for-bit to the ideal model: `_validate_metriplectic_dissipation` at the
+  line above, `_validate_clebsch_dissipation` at `src/models/metriplectic_clebsch_mhd.jl`
+  `return _has_active_metriplectic_dissipation(adapted) ? adapted : nothing`, and
+  `_validate_vel_dissipation` at `src/models/metriplectic_velocity_mhd.jl`
+  `return _has_active_metriplectic_dissipation(adapted) ? adapted : nothing`. Each validator,
+  called alone, infers a `Union` of `Nothing` and the type of its argument. `Base.return_types`
+  of the constructor calls with the keyword forms that the tests use (Julia 1.13.5, `Float64` and
+  `Float32` agree) gives: for `MetriplecticMHDVelocity` with
+  `dissipation = NewtonianViscosity(0.01, 0.005)`, a `Union` of 2 concrete types; for
+  `MetriplecticMHDPotential` and `MetriplecticMHDAugmentedClebsch` with
+  `dissipation = JorekViscosity(...)`, a non-concrete `UnionAll` in which the dissipation
+  parameter is open; with a `CompositeDissipation` on `MetriplecticMHDAugmentedClebsch`, a
+  `Union` of 4 non-concrete types. The ideal `MetriplecticMHDVelocity` infers concretely. The hot
+  paths (`residual!`, `jvp!`, `mass_apply!`) infer concretely and allocate 0 bytes on the
+  constructed models. A function barrier does not remove the `Union` from the constructor's
+  return type. A fix makes the field type follow from the type of the `dissipation` argument, not
+  from its run-time activity; it changes the reduction to the ideal model, so it needs an API
+  decision.
+- **kind:** defect
+- **found:** 2026-12-16 (package audit)
+
+### K91 · `logmean_heat_step!` and `dual_mass_heat_step!` form and factor dense matrices, O(n³) per Newton iteration, so they do not scale to model-size grids
+
+- **location:** `src/integrators/positivity_solvers.jl` `function _pos_solve_lu_n!(`
+- **evidence:** Each Newton iteration assembles a dense Jacobian into the `J::Matrix{T}` field of
+  `LogMeanHeatWorkspace` (`n × n`) or `DualMassHeatWorkspace` (`2n × 2n`) and solves it with the
+  dense partial-pivoting elimination `_pos_solve_lu_n!`, whatever the sparsity of the graph
+  Laplacian `L` within each connected component. The residual and the Jacobian assembly of both
+  solvers also loop over every pair of nodes of a component, O(nc²) per evaluation and per
+  backtracking step, and the validation of `L` and the component search read all n² entries of
+  `L`. On a chain Laplacian:
+
+  ```julia
+  L = zeros(n, n); for i in 1:(n - 1); L[i:(i + 1), i:(i + 1)] .+= [1 -1; -1 1]; end
+  g = [1 + 9 * exp(-((i - n / 2) / (n / 8))^2) for i in 1:n]; m = 2 .- (g .- 1) ./ 18
+  logmean_heat_step!(similar(g), g, ones(n), L, 1.0; kappa = 1.0,
+      workspace = LogMeanHeatWorkspace(n))
+  dual_mass_heat_step!(similar(m), similar(g), m, g, L, 1.0; D = 0.4, kappa = 0.05,
+      cross_coupling = :fickian, workspace = DualMassHeatWorkspace(n))
+  ```
+
+  The median of 5 warm calls on one workspace takes 8.5 s per call of `logmean_heat_step!` at
+  `n = 1024` and 7.1 s per call of `dual_mass_heat_step!` at `n = 512`, each with 2 Newton
+  iterations. Between the two largest sizes measured, the time per iteration grows by a factor of
+  8.3 (`logmean_heat_step!`, `n = 512` to `1024`) and 7.4 (`dual_mass_heat_step!`, `n = 256` to
+  `512`). Each call allocates 0 bytes. Measured 2026-12-17 in a fresh process, Julia 1.13.5,
+  `--check-bounds=auto`, BLAS 1 thread, load average 33. No model calls either solver; wiring
+  one into a step needs the residual, the Jacobian and the check of `L` over the edges of `L`
+  together with a sparse or banded solve, or a restriction to small `n`.
+- **kind:** defect
+- **found:** 2026-12-16
+
+### K93 · The `MetriplecticStrangSplitting` substep Jacobian fills repeat the column loops of `_jac_from_jvp!`
+
+- **location:** `src/integrators/metriplectic_splitting.jl` `function _strang_sub_sparse_jac!(`
+- **evidence:** `_strang_sub_sparse_jac!` and `_strang_sub_dense_jac!` hold the same loops as the
+  sparse and the dense method of `_jac_from_jvp!` in `src/integrators/midpoint.jl`, with
+  `_strang_sub_jvp!` as the column JVP. The loops of `_jac_from_jvp!` differ only in that they
+  first copy `x` into `p.diff` and pass the copy, so that `x` may alias a step buffer.
+  `_StrangSubstepParams` has no `diff` field; with one, each fill can be the one line
+  `_jac_from_jvp!(J, x, p, _strang_sub_jvp!)`. Without the copy, a Strang fill at an `x` that is
+  `p.e_k` zeroes `x` before the first column; no caller passes such an `x`.
+- **kind:** defect
+- **found:** #42 (review)
+
+### K94 · `step!` through `UMFPACKFactorization` allocates on every warm step, although the `IntegratorCache` docstring promises allocation-free stepping
+
+- **location:** `src/integrators/midpoint.jl` `mutable struct IntegratorCache{`
+- **evidence:** Two warm `step!` calls, then the minimum of `@allocated step!(c)` over 5 calls, on
+  the `p = 2` periodic `ReducedMHD` (`de = 0.2`, `formulation = :reduced`) from `orszag_tang`,
+  `dt = 0.04`, in a fresh process, Julia 1.13.5, `--check-bounds=auto`:
+
+  | grid | n | GMRES | `LUFactorization` | `UMFPACKFactorization` |
+  |:--|--:|--:|--:|--:|
+  | 4×4 | 32 | 0 | 0 | 421728 |
+  | 8×8 | 128 | 0 | 0 | 3009984 |
+
+  `ImplicitMidpoint` and `DiscreteGradient` give the same bytes, on the base of #42 and on its
+  head. The source of the allocation inside the UMFPACK solve path is not traced.
+- **kind:** defect
+- **found:** #42 (review)
+
+### K95 · `apply_preconditioner!` of `ToroidalMHDPreconditioner` and `MetriplecticMHDPreconditioner` returns `NaN` in part of `z` for a finite residual entry near `floatmax(T)`
+
+- **location:** `src/solvers/elliptic_pcg.jl` `return _apply_congruent_precond!(z, pc, r)`
+- **evidence:** The apply entry returns an all-`NaN` `z` only for a non-finite entry of `r`. A
+  finite entry near `floatmax(T)` passes that check, and the model's apply forms `NaN` in part of
+  `z`. On a `6×5` mesh (`R ∈ [9.5, 10.5]`, `Z ∈ [-0.5, 0.5]`) with `p = 2`, the default blob state,
+  `refresh!(pc, u, 0.025)` and `r = ones(T, n)` with `r[1] = floatmax(T)` or `floatmax(T) / 2`,
+  `z` holds 56 `NaN` and no `Inf`: 56 of 172 entries for `ToroidalMHDPotential` and
+  `MetriplecticMHDPotential`, 56 of 254 for `ToroidalMHDClebsch` and `MetriplecticMHDClebsch`, in
+  `Float64` and in `Float32`. The base of the shared preconditioner core gives the same counts.
+- **kind:** found late
+- **found:** 2026-12-18 (shared elliptic PCG, critic review)
+
+### K96 · The congruent scale guard of the `ToroidalMHDPreconditioner` and `MetriplecticMHDPreconditioner` constructors cannot fire
+
+- **location:** `src/solvers/elliptic_pcg.jl` `function _congruent_pc_parts(`
+- **evidence:** `_congruent_pc_parts` throws when `_inv_sqrt_nR3(model.n_bg, model.R0)` is not
+  finite and positive. Every public model constructor rejects a domain whose background leaves the
+  range of `T`, so no supported input reaches the throw. A bisection over the full exponent range
+  of `R` and `n_bg`, for five models in `Float32` and `Float64`, reached `inv_sqrt_nR3` between
+  `2.7e-29` and `8.8e31` in `Float32` and between `5.1e-231` and `4.4e236` in `Float64`; the guard
+  fired for no model, and every preconditioner constructor succeeded. A mutant that removes the
+  guard passes the suite. Both constructors held the guard before they shared it.
+- **kind:** dead code
+- **found:** 2026-12-18 (shared elliptic PCG, critic review)

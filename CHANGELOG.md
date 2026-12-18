@@ -25,12 +25,62 @@ so that a compat-only bump can be told apart from an interface change.
   residual both return `z = 0` without applying the model's blocks. The exported names and their
   documented signatures are unchanged.
 
+- **`ImplicitMidpoint` and `DiscreteGradient` share their step plumbing.** One alias check and one
+  set of trial prediction and reconstruction hooks serve both methods. `DiscreteGradient` builds
+  its nonlinear solver through the set-up that `ImplicitMidpoint` and `GaussLegendreRK` use, which
+  takes the sparse Jacobian prototype of UMFPACK from the method's step parameters, so each method
+  keeps its own pattern. The dense and sparse Jacobian fills of both methods build each column from
+  the method's Jacobian–vector product in one shared loop each. Each loop copies its input once
+  into the step buffer `diff`, which no step Jacobian–vector product writes, and linearises at the
+  copy, so the fills are exact when the input is itself one of the step buffers (`u_mid`,
+  `res_buf`, `col_buf`, `e_k`). Before this change, the `DiscreteGradient` fills were not exact at
+  such an input: the first column overwrote it and the later columns linearised at another state,
+  with a relative error of 1e-3 to 1e-2 on `ReducedMHD`, and a model with its own discrete-gradient
+  hooks threw an alias error. The `ImplicitMidpoint` fills were exact. No caller in the package or
+  in GeometricSolvers passes such an input, so no step is affected. `DiscreteGradient` now also
+  allocates `diff` for a model with its own discrete-gradient hooks when the linear solver is not
+  matrix-free. No result changes: two steps of each method on `ReducedMHD`, through GMRES, LU and
+  UMFPACK, and of `DiscreteGradient` on `ToroidalMHDPotential` give the same states as before the
+  change, bit for bit, and a warm `step!` allocates as much as before. New tests check that each
+  UMFPACK method hands its own prototype to the solver, and that the fills are exact at an input
+  that aliases a step buffer.
+
+- **The lifted Clebsch metric-bracket oracle moves from the package to the tests.** The reference
+  implementation of the lifted metric bracket of `MetriplecticMHDAugmentedClebsch`, the 15 methods
+  of the internal functions `_clebsch_lift`, `_clebsch_hamiltonian_pullback_derivs`,
+  `_clebsch_metric_bracket` and their helpers, served only the Clebsch tests. It is now
+  `test/helpers/clebsch_metric_bracket.jl`, unchanged except that it names the four package
+  internals it calls as `Magnetohydrodynamics._name`, so the package no longer defines it.
+  None of these names was exported or documented.
+
+- **GeometricSolvers comes from the General registry, at 0.1.9 or later.** `Project.toml`,
+  `test/Project.toml`, `docs/Project.toml` and `scripts/Project.toml` no longer pin GeometricSolvers
+  through `[sources]` to an unregistered commit. `Project.toml` and `scripts/Project.toml` set
+  `[compat] GeometricSolvers = "0.1.9"`; the test and docs environments take the bound of the
+  package. 0.1.9 is the newest registered release and the only one this package is tested against,
+  so the Downgrade job and the other jobs test the same release; it is not a proven minimum. Pkg
+  honours `[sources]` only in the active project, so a user of the package already resolved a
+  registered release while CI tested the pinned commit; CI and users now resolve the same registered
+  releases. With the old pin, `init_integrator` threw a `MethodError` from GeometricSolvers' walk
+  for `ForwardDiff.Dual` types on Julia 1.14; the registered release does not. This closes `K1` of
+  `KNOWN_ISSUES.md`.
+
 - **`ConvexDissipationPotential{T}(kappa, alpha_fs)` is removed.** The type parameters of
   `ConvexDissipationPotential` are the types of the potential and its gradient, not a precision, so
   the object that `ConvexDissipationPotential{Float64}(kappa, alpha_fs)` returned was not an
   instance of `ConvexDissipationPotential{Float64}`. Use `ConvexDissipationPotential(kappa,
   alpha_fs)` or the keyword form: the precision follows the arguments, and a model converts the
   coefficients to its own element type. `eltype` still gives the precision of the SOL limiter.
+
+- **`IdealMHD` and `InertialMHD` share one copy of their common code.** The new internal
+  supertypes `_AbstractDeRhamMHDModel{T}` (of both models) and `_AbstractDeRhamMHDPreconditioner{T}`
+  (of `IdealMHDPreconditioner` and `InertialMHDPreconditioner`), in `src/models/derham_mhd.jl`,
+  carry the code that both model files defined identically: the accessors (`eltype` of each model
+  and of each preconditioner, `field_space`, `layout`, `has_gauge`), the weak divergence, the weak
+  divergence-free projection, the boundary and `nq` constructor guards, the vector guards, the
+  domain extents, both `refresh!` methods, `apply_preconditioner!` and the two error helpers of the
+  preconditioners. A fix there now reaches both models. Exports, type parameters, fields and error
+  messages are unchanged; the constructor guards still name their own model.
 
 - **Model compile-time optimisation and CI group split.** Factored mesh- and dissipation-independent
   hot-path operators (`_ScalarOps`, `_BracketOps`, `_DirichletPoisson2D`, and per-model geometry
@@ -55,16 +105,25 @@ so that a compat-only bump can be told apart from an interface change.
   `docs/src/theory/toroidal_mhd.md`, and `docs/src/manual/toroidal_mhd.md`) and updated the
   `scripts/run_all_examples.jl` model group name from `dissipative_mhd` to `toroidal_mhd`.
 
-- **Dependency compatibility.** Tightened `[compat]` in `Project.toml` and `scripts/Project.toml`
-  to `SimpleSplines = "0.6.2"` and `PoissonSolvers = "0.10.2"` (for `PoissonSolvers.issolvable`).
-  `DeRhamComplex` needs SimpleSplines 0.6, and PoissonSolvers 0.10.2 itself requires SimpleSplines
-  0.6.2, so 0.6.2 is the lowest version that resolves; a lower bound of 0.6.0 cannot be installed
-  together with the PoissonSolvers bound.
-- **CI test groups and dependency compatibility.** Added `test/ci-groups.toml` splitting the test
-  suite into five CI groups (`core`, `quality` with `once = ["quality"]`, `rmhd`, `slow`, and
-  `integrators`) and moved the slow model, I/O, quality, and integrator test files out of `core`
-  in `test/runtests.jl` (closing `K8` and `K10`). Widened `[compat]` in `Project.toml` and
-  `scripts/Project.toml` to `PoissonSolvers = "0.8, 0.9"` and `SimpleSplines = "0.4, 0.5, 0.6"`.
+- **Dependency compatibility.** `[compat]` in `Project.toml` and `scripts/Project.toml` is
+  `PoissonSolvers = "0.10.3"` and `SimpleSplines = "0.6.2"`. SimpleSplines 0.6 is needed for
+  `DeRhamComplex`, and 0.6.2 is the floor that PoissonSolvers 0.9.2 and later require, so a lower
+  SimpleSplines floor could not be installed together with the PoissonSolvers floor.
+  `PoissonSolvers.issolvable`, which `lamb_dipole` asks, is new in PoissonSolvers 0.10.2.
+  PoissonSolvers 0.10.3 refuses B-spline bases of degree 0 on any axis:
+  `PoissonSolvers.issolvable` is false, and `PoissonSolverSpline` and `HelmholtzSolverSpline` with
+  `β > 0` raise an `ArgumentError`. Earlier versions accepted some such bases and returned
+  non-finite or wrong, non-convergent solutions without an error. So `lamb_dipole(space;
+  formulation = :coupled)` on a periodic `FieldSpace` of degree 0 now projects the lab-frame
+  streamfunction and returns a finite state, where it returned a non-finite `phi` (`K86`, now
+  closed), and `ReducedMHD` refuses such a space with an `ArgumentError`. PoissonSolvers 0.10.0
+  also refuses a right-hand side or result of another element type in `solve`/`solve!`. Every
+  model builds its PoissonSolvers solvers on bases of degree >= 1, so behaviour is unchanged for
+  supported inputs.
+- **CI test groups.** Added `test/ci-groups.toml` splitting the test suite into seven CI groups
+  (`core`, `quality`, `rmhd`, `slow`, `integrators`, `metriplectic`, and `metriplectic2`, with
+  `once = ["quality", "metriplectic", "metriplectic2"]`) and moved the slow model, I/O, quality,
+  and integrator test files out of `core` in `test/runtests.jl` (closing `K8` and `K10`).
 
 ### Fixed
 
@@ -73,6 +132,19 @@ so that a compat-only bump can be told apart from an interface change.
   `Inf32` for `n_bg < 1 / floatmax(Float32)`, so `project_constraints!` and `refresh!` threw at
   `n_bg = 1.0f-39` even when `n / n_bg` is of order one. The scaling divides `n / n_bg`, as the
   metriplectic models did.
+
+- **The dissipation parameter of `ReducedMHD` admits only what the constructor accepts.** The
+  type parameter `D` of `ReducedMHD{T, F, …, D}` is bound to `Union{Nothing,
+  DoubleBracketDissipation{T}}`, where it was `Union{Nothing, AbstractDissipation}`. The
+  constructor already rejected every other dissipation with an `ArgumentError`, and still does.
+  Writing the type `ReducedMHD{T}` with a `T` that is not an `AbstractFloat` (`ReducedMHD{Int64}`,
+  `ReducedMHD{Rational{Int64}}`, `ReducedMHD{Any}`) now raises a `TypeError` from
+  `DoubleBracketDissipation`, where it formed a `UnionAll`; no model is affected, as the
+  constructor could not build one with such a `T` before either, and `ReducedMHD{Float32}` and
+  `ReducedMHD{Float64}` still form.
+  On Julia 1.14, JET analysed `residual!` and `jvp!` of the `:coupled` formulation with a
+  `ToroidalMHDDissipation` in the field and reported four calls with no matching method; these
+  reports are gone. Julia 1.13 reported nothing before and after.
 
 - **`lamb_dipole(space; formulation = :coupled)` asks `PoissonSolvers.issolvable` which route
   to take.** It caught every `ArgumentError` of `PoissonSolverSpline` and then projected the

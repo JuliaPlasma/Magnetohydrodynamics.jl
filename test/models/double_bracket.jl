@@ -507,6 +507,11 @@ end
     for T in (Float64, Float32)
         fs = _get_space(T, :uniform, :periodic)
 
+        for formulation in (:reduced, :coupled)
+            @test fieldtype(ReducedMHD{T, formulation}, :dissipation) ==
+                  Union{Nothing, DoubleBracketDissipation{T}}
+        end
+
         m_none = ReducedMHD(fs)
         @test m_none.dissipation === nothing
         @test m_none.db_work === nothing

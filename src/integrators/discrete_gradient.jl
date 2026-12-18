@@ -29,8 +29,9 @@ mutable struct _DiscreteGradientParams{T, M <: AbstractFieldModel}
     col_buf::Vector{T}
 end
 
+# The alias check of both one-stage methods; an empty buffer aliases no state vector.
 @inline function _check_params_no_alias(
-        fn::String, u::AbstractVector, p::_DiscreteGradientParams
+        fn::String, u::AbstractVector, p::Union{_MidpointParams, _DiscreteGradientParams}
 )
     _arrays_alias(u, p.u_prev) && _throw_int_alias(fn, "params.u_prev")
     _arrays_alias(u, p.u_mid) && _throw_int_alias(fn, "params.u_mid")
@@ -83,6 +84,11 @@ function _build_dg_sparse_jacobian_prototype(model::AbstractFieldModel)
     return SparseArrays.SparseMatrixCSC{T, Int}(n, n, colptr, rowval, nzval)
 end
 
+function _sparse_jacobian_prototype(
+        model::AbstractFieldModel, ::_DiscreteGradientParams, s::Int)
+    return _build_dg_sparse_jacobian_prototype(model)
+end
+
 # ---------------------------------------------------------------------------
 # DiscreteGradient residual, JVP, and dense/sparse Jacobian callbacks
 # ---------------------------------------------------------------------------
@@ -113,96 +119,20 @@ function _dg_step_jvp!(
 end
 
 function _dg_sparse_jac!(
-        J::SparseArrays.SparseMatrixCSC{T, Int},
-        x::AbstractVector{T},
-        p::_DiscreteGradientParams{T}
-) where {T}
-    n = length(p.u_prev)
-    e_k = p.e_k
-    col_buf = p.col_buf
-    colptr = J.colptr
-    rowval = J.rowval
-    nzval = J.nzval
-    fill!(e_k, zero(T))
-    for k in 1:n
-        @inbounds e_k[k] = one(T)
-        _dg_step_jvp!(col_buf, x, e_k, p)
-        @inbounds e_k[k] = zero(T)
-        range = colptr[k]:(colptr[k + 1] - 1)
-        @inbounds for idx in range
-            nzval[idx] = col_buf[rowval[idx]]
-        end
-        _check_sparse_column(col_buf, nzval, range, k)
-    end
-    return J
+        J::SparseArrays.SparseMatrixCSC{T, Int}, x::AbstractVector{T},
+        p::_DiscreteGradientParams{T}) where {T}
+    return _jac_from_jvp!(J, x, p, _dg_step_jvp!)
 end
 
 function _dg_dense_jac!(
-        J::AbstractMatrix{T}, x::AbstractVector{T}, p::_DiscreteGradientParams{T}
-) where {T}
-    n = length(p.u_prev)
-    e_k = p.e_k
-    col_buf = p.col_buf
-    fill!(e_k, zero(T))
-    for k in 1:n
-        @inbounds e_k[k] = one(T)
-        _dg_step_jvp!(col_buf, x, e_k, p)
-        @inbounds e_k[k] = zero(T)
-        @inbounds for i in 1:n
-            J[i, k] = col_buf[i]
-        end
-    end
-    return J
+        J::AbstractMatrix{T}, x::AbstractVector{T}, p::_DiscreteGradientParams{T}) where {T}
+    return _jac_from_jvp!(J, x, p, _dg_step_jvp!)
 end
 
 # ---------------------------------------------------------------------------
-# Solver construction, prediction, and reconstruction hooks for DiscreteGradient
+# Solver construction for DiscreteGradient, and the trial prediction and state reconstruction
+# hooks of both one-stage methods, whose trial is the next state
 # ---------------------------------------------------------------------------
-
-function _init_dg_step_solver(
-        model::AbstractFieldModel,
-        params::_DiscreteGradientParams{T},
-        x_init::Vector{T},
-        linsolve,
-        f_abstol_T::T,
-        f_reltol_T::T,
-        x_abstol_T::T,
-        x_reltol_T::T,
-        rate_test::Bool,
-        max_iterations::Int
-) where {T}
-    if GeometricSolvers.matrix_free(linsolve)
-        prob = GeometricSolvers.NonlinearProblem(_dg_step_residual!)
-        nl_method = GeometricSolvers.Newton(;
-            linsolve = linsolve,
-            jacobian = GeometricSolvers.JVPFunction(_dg_step_jvp!)
-        )
-    elseif linsolve isa GeometricSolvers.UMFPACKFactorization
-        if !(T === Float64 || T === ComplexF64)
-            throw(ArgumentError(
-                "init_integrator: UMFPACKFactorization requires Float64 model precision, got $T"))
-        end
-        J_proto = _build_dg_sparse_jacobian_prototype(model)
-        prob = GeometricSolvers.NonlinearProblem(
-            _dg_step_residual!, _dg_sparse_jac!; jacobian_prototype = J_proto)
-        nl_method = GeometricSolvers.Newton(; linsolve = linsolve)
-    else
-        prob = GeometricSolvers.NonlinearProblem(_dg_step_residual!, _dg_dense_jac!)
-        nl_method = GeometricSolvers.Newton(; linsolve = linsolve)
-    end
-    return GeometricSolvers.init(
-        prob,
-        x_init,
-        nl_method,
-        params;
-        f_abstol = f_abstol_T,
-        f_reltol = f_reltol_T,
-        x_abstol = x_abstol_T,
-        x_reltol = x_reltol_T,
-        rate_test = rate_test,
-        max_iterations = max_iterations
-    )
-end
 
 function _uses_default_dg_hooks(model::AbstractFieldModel, ::Type{T}) where {T}
     M = typeof(model)
@@ -238,7 +168,8 @@ function _build_solver(
     is_mf = GeometricSolvers.matrix_free(linsolve)
     use_midpoint = _uses_default_dg_hooks(model, T)
     u_mid = use_midpoint ? Vector{T}(undef, n) : Vector{T}()
-    diff = use_midpoint ? Vector{T}(undef, n) : Vector{T}()
+    # The midpoint residual and the Jacobian fills, which copy their `x` into it, use `diff`.
+    diff = use_midpoint || !is_mf ? Vector{T}(undef, n) : Vector{T}()
     res_buf = use_midpoint ? Vector{T}(undef, n) : Vector{T}()
     e_k = is_mf ? Vector{T}() : zeros(T, n)
     col_buf = is_mf ? Vector{T}() : Vector{T}(undef, n)
@@ -255,10 +186,15 @@ function _build_solver(
         col_buf
     )
     x_init = zeros(T, n)
-    solver = _init_dg_step_solver(
+    solver = _init_step_solver(
         model,
+        1,
         params,
         x_init,
+        _dg_step_residual!,
+        _dg_step_jvp!,
+        _dg_sparse_jac!,
+        _dg_dense_jac!,
         linsolve,
         f_abstol_T,
         f_reltol_T,
@@ -271,22 +207,21 @@ function _build_solver(
 end
 
 @inline function _predict_trial!(
-        cache::IntegratorCache{T, DiscreteGradient}, u::AbstractVector{T}, dt_T::T
-) where {T}
+        cache::IntegratorCache{T, <:Union{ImplicitMidpoint, DiscreteGradient}},
+        u::AbstractVector{T}, dt_T::T) where {T}
     _predict_at!(cache.trial, u, cache.history, dt_T, one(T))
     return cache.trial
 end
 
 @inline function _fill_previous_trial!(
-        cache::IntegratorCache{T, DiscreteGradient}, u::AbstractVector{T}
-) where {T}
+        cache::IntegratorCache{T, <:Union{ImplicitMidpoint, DiscreteGradient}},
+        u::AbstractVector{T}) where {T}
     copyto!(cache.trial, u)
     return cache.trial
 end
 
 @inline function _reconstruct_next!(
-        cache::IntegratorCache{T, DiscreteGradient}
-) where {T}
+        cache::IntegratorCache{T, <:Union{ImplicitMidpoint, DiscreteGradient}}) where {T}
     copyto!(cache.next_buf, cache.trial)
     return cache.next_buf
 end

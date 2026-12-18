@@ -92,6 +92,65 @@ end
         MHD._build_strang_sparse_prototype(mt, MHD._mt_diss_dg_jvp!), copy(v0), p_st)
 end
 
+# The DG and the midpoint pattern coincide on ReducedMHD; on this MetriplecticMHDVelocity mesh
+# the midpoint pattern is a strict superset, so only there does the DG case tell the builders
+# apart.
+@testset "Each UMFPACK method gets its own sparse prototype" begin
+    m = _rmhd_model()
+    u0 = orszag_tang(m)
+    c_mid = init_integrator(
+        m, ImplicitMidpoint(), u0, 0.04; linsolve = UMFPACKFactorization())
+    @test c_mid.solver.prob.jacobian_prototype == MHD._build_sparse_jacobian_prototype(m, 1)
+    c_gl = init_integrator(
+        m, GaussLegendreRK(2), u0, 0.04; linsolve = UMFPACKFactorization())
+    @test c_gl.solver.prob.jacobian_prototype == MHD._build_sparse_jacobian_prototype(m, 2)
+
+    mv = MetriplecticMHDVelocity(UniformMesh(5, 9.5 .. 10.5), UniformMesh(4, -0.5 .. 0.5), 2)
+    P_dg = MHD._build_dg_sparse_jacobian_prototype(mv)
+    @test nnz(P_dg) < nnz(MHD._build_sparse_jacobian_prototype(mv, 1))
+    c_dg = init_integrator(mv, DiscreteGradient(), ones(state_length(mv)), 0.04;
+        linsolve = UMFPACKFactorization())
+    @test c_dg.solver.prob.jacobian_prototype == P_dg
+end
+
+# A fill at an x that is a buffer of the step parameters runs the operations of a fill at a copy
+# of x on the same values, so the two agree to the few ulp of a change of compilation context:
+# the bound is 8 eps. A fill whose first column overwrites x linearises the later columns at
+# another state. The must-fail case is a fill at x scaled by 1 + sqrt(eps), which the same bound
+# must tell apart. ToroidalMHDPotential has its own DG hooks, ReducedMHD the default ones.
+@testset "Jacobian fills at an x that aliases a step buffer" begin
+    m = _rmhd_model()
+    mt = ToroidalMHDPotential(UniformMesh(6, 9.5 .. 10.5), UniformMesh(5, -0.5 .. 0.5), 2)
+    ut = blob_toroidal_mhd(mt; blobs = ((9.85, 0.05, 0.18, 0.5, 2.0),), phi0 = 0.03)
+    cases = (
+        ("IM", m, orszag_tang(m), ImplicitMidpoint(),
+            MHD._midpoint_dense_jac!, MHD._midpoint_sparse_jac!),
+        ("DG", m, orszag_tang(m), DiscreteGradient(),
+            MHD._dg_dense_jac!, MHD._dg_sparse_jac!),
+        ("DG toroidal", mt, ut, DiscreteGradient(),
+            MHD._dg_dense_jac!, MHD._dg_sparse_jac!))
+    rtol = 8 * eps()
+    @testset "$label" for (label, model, u, method, dense!, sparse!) in cases
+        c = init_integrator(model, method, u, 0.04; linsolve = UMFPACKFactorization())
+        p = c.params
+        copyto!(p.u_prev, 0.9 .* u)
+        n = length(u)
+        proto = c.solver.prob.jacobian_prototype
+        J_ref = dense!(zeros(n, n), copy(u), p)
+        Js_ref = sparse!(copy(proto), copy(u), p)
+        @test isapprox(Matrix(Js_ref), J_ref; rtol)
+        @test !isapprox(dense!(zeros(n, n), (1 + sqrt(eps())) .* u, p), J_ref; rtol)
+        for name in (:u_mid, :diff, :res_buf, :e_k, :col_buf)
+            buf = getfield(p, name)
+            isempty(buf) && continue
+            copyto!(buf, u)
+            @test isapprox(dense!(zeros(n, n), buf, p), J_ref; rtol)
+            copyto!(buf, u)
+            @test isapprox(Matrix(sparse!(copy(proto), buf, p)), J_ref; rtol)
+        end
+    end
+end
+
 # alpha = c max(0, T - Tc) vanishes at the probe states of the pattern builders, whose
 # temperature is far below Tc, and is active on the physical state.
 struct _ThresholdAlpha
