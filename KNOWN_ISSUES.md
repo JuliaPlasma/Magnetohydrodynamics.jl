@@ -1172,7 +1172,8 @@
   `refresh!(pc, u, 0.025)` and `r = ones(T, n)` with `r[1] = floatmax(T)` or `floatmax(T) / 2`,
   `z` holds 56 `NaN` and no `Inf`: 56 of 172 entries for `ToroidalMHDPotential` and
   `MetriplecticMHDPotential`, 56 of 254 for `ToroidalMHDClebsch` and `MetriplecticMHDClebsch`, in
-  `Float64` and in `Float32`. The base of the shared preconditioner core gives the same counts.
+  `Float64` and in `Float32`. Commit `08a9dd5`, with one apply entry per preconditioner, gives the
+  same counts.
 - **kind:** found late
 - **found:** 2026-12-18 (shared elliptic PCG, critic review)
 
@@ -1185,6 +1186,6 @@
   of `R` and `n_bg`, for five models in `Float32` and `Float64`, reached `inv_sqrt_nR3` between
   `2.7e-29` and `8.8e31` in `Float32` and between `5.1e-231` and `4.4e236` in `Float64`; the guard
   fired for no model, and every preconditioner constructor succeeded. A mutant that removes the
-  guard passes the suite. Both constructors held the guard before they shared it.
+  guard passes the suite. At commit `08a9dd5`, each of the two constructors holds the same guard.
 - **kind:** dead code
 - **found:** 2026-12-18 (shared elliptic PCG, critic review)
