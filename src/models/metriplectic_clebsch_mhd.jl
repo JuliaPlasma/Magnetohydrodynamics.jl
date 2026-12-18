@@ -4192,11 +4192,11 @@ function _build_dg_sparse_jacobian_prototype(model::_MetriplecticMHDModel{T}) wh
 end
 
 # ---------------------------------------------------------------------------
-# GeometricBase.invariants for Clebsch models
+# GeometricBase.invariants for the Potential and Clebsch models
 # ---------------------------------------------------------------------------
 
-function _clebsch_common_invariants(
-        model::_MetriplecticClebschModel{T}, u::AbstractVector
+function _mt_common_invariants(
+        model::_MetriplecticMHDModel{T}, u::AbstractVector
 ) where {T}
     n = state_length(model)
     Base.has_offset_axes(u) && _throw_mt_offset("invariants", "u")
@@ -4292,12 +4292,15 @@ function _clebsch_common_invariants(
     )
 end
 
-function invariants(model::MetriplecticMHDClebsch{T}, u::AbstractVector) where {T}
-    return _clebsch_common_invariants(model, u)
+function invariants(
+        model::Union{MetriplecticMHDPotential{T}, MetriplecticMHDClebsch{T}},
+        u::AbstractVector
+) where {T}
+    return _mt_common_invariants(model, u)
 end
 
 function invariants(model::MetriplecticMHDAugmentedClebsch{T}, u::AbstractVector) where {T}
-    base = _clebsch_common_invariants(model, u)
+    base = _mt_common_invariants(model, u)
     lay = model.layout
     w = model.work
     fs_f = model.space.dynamical.m
@@ -4335,7 +4338,7 @@ end
 # verify_structure hooks for Clebsch models
 # ---------------------------------------------------------------------------
 
-function _verify_bracket(model::_MetriplecticClebschModel{T}, atol::T, rtol::T) where {T}
+function _verify_bracket(model::_MetriplecticMHDModel{T}, atol::T, rtol::T) where {T}
     br = model.bracket
     sz = size(model.space.dynamical.m)
     a = Matrix{T}(undef, sz...)
@@ -5038,13 +5041,13 @@ function _validate_mt_clebsch_amp(fn::String, name::String, val, ::Type{T}) wher
     return v
 end
 
-function _project_mt_clebsch_blobs!(
+function _project_mt_blobs!(
         m_c::AbstractMatrix{T},
         st_c::AbstractMatrix{T},
-        model::_MetriplecticClebschModel{T},
+        model::_MetriplecticMHDModel{T},
         parsed::Vector{NTuple{5, T}};
         fn::String = "blob_metriplectic_mhd",
-        fallback_lumped::Bool = true
+        fallback_lumped::Bool
 ) where {T}
     fs_f = model.space.dynamical.m
     w = model.work
@@ -5169,7 +5172,7 @@ function blob_metriplectic_mhd(
 
     lay = model.layout
     u = zeros(T, state_length(model))
-    _project_mt_clebsch_blobs!(
+    _project_mt_blobs!(
         field_view(u, lay, :m), field_view(u, lay, :stilde), model, parsed;
         fn = "blob_metriplectic_mhd", fallback_lumped = true)
     _project_smooth_clebsch_mode!(field_view(u, lay, :alpha), model, al0, 1)
@@ -5245,7 +5248,7 @@ function blob_metriplectic_mhd(
     u = zeros(T, state_length(model))
     m_c = field_view(u, lay, :m)
     st_c = field_view(u, lay, :stilde)
-    _project_mt_clebsch_blobs!(
+    _project_mt_blobs!(
         m_c, st_c, model, parsed; fn = "blob_metriplectic_mhd", fallback_lumped = true)
     if _metriplectic_pin_wall_m(model)
         _mt_pin_boundary!(m_c, model.space.dynamical.m.lift)
