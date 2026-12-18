@@ -2156,9 +2156,9 @@ end
                 @test inv_mb.min_density > zero(T)
                 @test inv_mb.min_temperature > zero(T)
                 # jvp_error here is the Richardson finite-difference floor of
-                # _verify_metriplectic_jvp (KNOWN_ISSUES.md K44), about 130 eps on
-                # the graded Float64 mesh; the analytic jvp! itself agrees with
-                # ForwardDiff to well under one eps on this state.
+                # _verify_metriplectic_jvp (the mechanism of K44 in KNOWN_ISSUES.md),
+                # about 130 eps on the graded Float64 mesh; the analytic jvp! itself
+                # agrees with ForwardDiff to well under one eps on this state.
                 @test verify_structure(model, u_mb; rtol = 256 * eps(T)).passed === true
             end
 
