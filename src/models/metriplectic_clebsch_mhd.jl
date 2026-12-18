@@ -446,7 +446,7 @@ struct MetriplecticMHDClebsch{
     R2_W_w::Matrix{T}
     geom::_ClebschGeom{T, MF}
     work::WK
-    pcg_work::_MetriplecticPCGWorkspace{T}
+    pcg_work::_EllipticPCGWorkspace{T}
 end
 
 @doc raw"""
@@ -539,7 +539,7 @@ struct MetriplecticMHDAugmentedClebsch{
     geom::_ClebschGeom{T, MF}
     work::_MetriplecticMHDWorkspace{T, WF, WD}
     cwork::_MetriplecticClebschWorkspace{T, WF, WD}
-    pcg_work::_MetriplecticPCGWorkspace{T}
+    pcg_work::_EllipticPCGWorkspace{T}
     dissipation::DISS
     diss_work::DW
 end
@@ -729,7 +729,7 @@ function _build_mt_clebsch_common(
     Z_min = first(bpZ)
     Z_max = last(bpZ)
     R0 = half * (R_min + R_max)
-    pcg_work = _build_metriplectic_pcg_workspace(b_free, b_dir)
+    pcg_work = _build_elliptic_pcg_workspace(b_free, b_dir)
     geom = _ClebschGeom(
         _ScalarOps(fs_m), _ScalarOps(fs_stilde), _ScalarOps(fs_dir),
         fs_m.lift, fs_stilde.lift, br.ops,
@@ -944,26 +944,6 @@ end
 # Shared S_m and thermodynamic load evaluators for Clebsch models
 # ---------------------------------------------------------------------------
 
-@inline function _mt_clebsch_apply_S_m_precomputed!(
-        out::AbstractMatrix,
-        g::_ClebschGeom{T},
-        phi_mat::AbstractMatrix,
-        w::_MetriplecticMHDWorkspace{R};
-        add::Bool = false
-) where {T, R}
-    return _mt_apply_S_m_precomputed_ops!(out, g.fs_dir, phi_mat, w; add = add)
-end
-
-@inline function _mt_clebsch_apply_S_m_precomputed!(
-        out::AbstractMatrix,
-        model::_MetriplecticClebschModel{T},
-        phi_mat::AbstractMatrix,
-        w::_MetriplecticMHDWorkspace{R};
-        add::Bool = false
-) where {T, R}
-    return _mt_clebsch_apply_S_m_precomputed!(out, model.geom, phi_mat, w; add = add)
-end
-
 function _mt_clebsch_apply_S_m!(
         out::AbstractMatrix,
         g::_ClebschGeom{T},
@@ -972,17 +952,7 @@ function _mt_clebsch_apply_S_m!(
         w::_MetriplecticMHDWorkspace{R};
         add::Bool = false
 ) where {T, R}
-    fs_f = g.fs_m
-    LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m_mat)
-    LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
-
-    RW_u = g.RW_u
-    m_q = w.m_q
-    coeff_q = w.coeff_q
-    @inbounds for idx in eachindex(coeff_q, m_q, RW_u)
-        coeff_q[idx] = m_q[idx] * RW_u[idx]
-    end
-    return _mt_clebsch_apply_S_m_precomputed!(out, g, phi_mat, w; add = add)
+    return _apply_S_m!(out, g.fs_m, g.RW_u, g.fs_dir, m_mat, phi_mat, w; add = add)
 end
 @inline function _mt_clebsch_apply_S_m!(
         out::AbstractMatrix,

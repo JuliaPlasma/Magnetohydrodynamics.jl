@@ -1367,7 +1367,7 @@ end
     project_constraints!(u, model)
     pw = model.pcg_work
     Ap = similar(pw.rhs)
-    Magnetohydrodynamics._mt_apply_S_m_precomputed_ops!(
+    Magnetohydrodynamics._apply_S_m_precomputed!(
         Ap, model.geom.fs_dir, phi, model.work)
     @test norm(Ap .- pw.rhs) / norm(pw.rhs) <= 100 * eps(Float64)
 
@@ -1377,10 +1377,10 @@ end
         UniformMesh(64, 9.5f0 .. 10.5f0), UniformMesh(64, -0.5f0 .. 0.5f0), 2)
     u32 = blob_metriplectic_mhd(m32; phi0 = 0.05f0)
     phi32 = copy(field_view(u32, layout(m32), :phi))
-    Magnetohydrodynamics._mt_apply_S_m_precomputed_ops!(
+    Magnetohydrodynamics._apply_S_m_precomputed!(
         m32.pcg_work.rhs, m32.geom.fs_dir, phi32, m32.work)
     phi32_in = copy(phi32)
-    Magnetohydrodynamics._mt_pcg_solve_core!(phi32, m32.geom.fs_dir, m32.work, m32.pcg_work)
+    Magnetohydrodynamics._elliptic_pcg_solve!(phi32, m32.geom.fs_dir, m32.work, m32.pcg_work)
     @test phi32 == phi32_in
 
     # A PCG capped at one iteration per pass cannot converge, and the solve says so.
@@ -1390,8 +1390,32 @@ end
         u_T = blob_metriplectic_mhd(m; phi0 = T(0.05))
         project_constraints!(u_T, m)
         phi_T = zeros(T, size(field_view(u_T, layout(m), :phi)))
-        @test_throws r"^ArgumentError: project_constraints!: elliptic PCG did not converge" Magnetohydrodynamics._mt_pcg_solve_core!(
+        @test_throws r"^ArgumentError: project_constraints!: elliptic PCG did not converge" Magnetohydrodynamics._elliptic_pcg_solve!(
             phi_T, m.geom.fs_dir, m.work, m.pcg_work; maxiter = 1)
+    end
+end
+
+@testset "MetriplecticMHDPreconditioner non-finite or zero residual" begin
+    # A non-finite residual entry gives an all-NaN z; an all-zero residual gives z = 0.
+    for T in (Float64, Float32)
+        mR, mZ = _make_meshes(T, 6, 5)
+        for model in (MetriplecticMHDPotential(mR, mZ, 2), MetriplecticMHDClebsch(mR, mZ, 2))
+            u = blob_metriplectic_mhd(model)
+            pc = MetriplecticMHDPreconditioner(model)
+            GeometricSolvers.refresh!(pc, u, convert(T, 0.025))
+            n = state_length(model)
+            z = zeros(T, n)
+            for bad in (T(NaN), T(Inf), -T(Inf))
+                r = ones(T, n)
+                r[1] = bad
+                fill!(z, zero(T))
+                GeometricSolvers.apply_preconditioner!(z, pc, r)
+                @test all(isnan, z)
+            end
+            fill!(z, T(NaN))
+            GeometricSolvers.apply_preconditioner!(z, pc, zeros(T, n))
+            @test all(iszero, z)
+        end
     end
 end
 

@@ -11,6 +11,20 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **One elliptic PCG and one congruent preconditioner core for the toroidal and metriplectic
+  models.** `ToroidalMHDPotential`, `ToroidalMHDClebsch`, `MetriplecticMHDPotential`,
+  `MetriplecticMHDClebsch` and `MetriplecticMHDAugmentedClebsch` solve the elliptic constraint of
+  `project_constraints!` with one two-pass PCG, and `ToroidalMHDPreconditioner` and
+  `MetriplecticMHDPreconditioner` share one congruent density scaling, one pinned-boundary mass
+  solve, one three- and one five-argument `refresh!` and one `apply_preconditioner!` entry, in
+  `src/solvers/elliptic_pcg.jl`. The two copies of each had drifted. Both preconditioners now
+  divide `n / n_bg` in the density scaling, so the toroidal scaling moves by one rounding at a
+  `n_bg` that is not a power of two. For a residual with a non-finite entry,
+  `apply_preconditioner!` of `MetriplecticMHDPreconditioner` returns an all-`NaN` `z`, as
+  `ToroidalMHDPreconditioner` does; it returned `NaN` in only part of `z`. For an all-zero
+  residual both return `z = 0` without applying the model's blocks. The exported names and their
+  documented signatures are unchanged.
+
 - **`ImplicitMidpoint` and `DiscreteGradient` share their step plumbing.** One alias check and one
   set of trial prediction and reconstruction hooks serve both methods. `DiscreteGradient` builds
   its nonlinear solver through the set-up that `ImplicitMidpoint` and `GaussLegendreRK` use, which
@@ -120,6 +134,12 @@ so that a compat-only bump can be told apart from an interface change.
   and integrator test files out of `core` in `test/runtests.jl` (closing `K8` and `K10`).
 
 ### Fixed
+
+- **`ToroidalMHDPotential`, `ToroidalMHDClebsch` and `ToroidalMHDPreconditioner` accept a subnormal
+  Float32 `n_bg` (closing `K33`).** The congruent density scaling computed `inv(n_bg)`, which
+  overflows to `Inf32` for `n_bg < 1 / floatmax(Float32)`, so `project_constraints!` and `refresh!`
+  threw at `n_bg = 1.0f-39` even when `n / n_bg` is of order one. The scaling divides `n / n_bg`,
+  as the metriplectic models did.
 
 - **The dissipation parameter of `ReducedMHD` admits only what the constructor accepts.** The
   type parameter `D` of `ReducedMHD{T, F, …, D}` is bound to `Union{Nothing,

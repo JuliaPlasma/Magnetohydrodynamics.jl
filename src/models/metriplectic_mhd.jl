@@ -424,79 +424,7 @@ function _MetriplecticMHDWorkspace(
     )
 end
 
-struct _MetriplecticPCGWorkspace{T}
-    poisson_solver::_DirichletPoisson2D{T}
-    E_R::SparseArrays.SparseMatrixCSC{T, Int}
-    E_Z_T::SparseArrays.SparseMatrixCSC{T, Int}
-    inv_R2_nodes::Vector{T}
-    tmp_nodes::Matrix{T}
-    m_nodes::Matrix{T}
-    D::Matrix{T}
-    rhs::Matrix{T}
-    r::Matrix{T}
-    z::Matrix{T}
-    p::Matrix{T}
-    Ap::Matrix{T}
-    tmp_ps::Matrix{T}
-    phi_sol::Matrix{T}
-end
-
-function _build_mt_1d_collocation(
-        b::SimpleSplines.AbstractBSplineBasis{T},
-        pts::AbstractVector{T}
-) where {T}
-    n_pts = length(pts)
-    n_bas = SimpleSplines.nbasis(b)
-    I_idx = Int[]
-    J_idx = Int[]
-    V_val = T[]
-    for (row, x) in enumerate(pts)
-        first_i, vals = SimpleSplines.evaluate_all(b, x)
-        for (k, v) in enumerate(vals)
-            if !iszero(v)
-                push!(I_idx, row)
-                push!(J_idx, first_i + k - 1)
-                push!(V_val, convert(T, v))
-            end
-        end
-    end
-    return SparseArrays.sparse(I_idx, J_idx, V_val, n_pts, n_bas)
-end
-
-function _build_metriplectic_pcg_workspace(
-        b_free::SimpleSplines.TensorProductBasis{T, 2},
-        b_dir::SimpleSplines.TensorProductBasis{T, 2}
-) where {T}
-    bR_f, bZ_f = SimpleSplines.bases(b_free)
-    bR_d, bZ_d = SimpleSplines.bases(b_dir)
-    nR_d, nZ_d = size(b_dir)
-    _, nZ_f = size(b_free)
-
-    R_nodes_d = collect(T, SimpleSplines.nodes(bR_d))
-    Z_nodes_d = collect(T, SimpleSplines.nodes(bZ_d))
-    E_R = _build_mt_1d_collocation(bR_f, R_nodes_d)
-    E_Z = _build_mt_1d_collocation(bZ_f, Z_nodes_d)
-    E_Z_T = SparseArrays.SparseMatrixCSC{T, Int}(transpose(E_Z))
-    inv_R2_nodes = T[inv(r * r) for r in R_nodes_d]
-
-    ps = _build_dirichlet_poisson_2d(b_dir)
-    return _MetriplecticPCGWorkspace{T}(
-        ps,
-        E_R,
-        E_Z_T,
-        inv_R2_nodes,
-        Matrix{T}(undef, nR_d, nZ_f),
-        Matrix{T}(undef, nR_d, nZ_d),
-        Matrix{T}(undef, nR_d, nZ_d),
-        Matrix{T}(undef, nR_d, nZ_d),
-        Matrix{T}(undef, nR_d, nZ_d),
-        Matrix{T}(undef, nR_d, nZ_d),
-        Matrix{T}(undef, nR_d, nZ_d),
-        Matrix{T}(undef, nR_d, nZ_d),
-        Matrix{T}(undef, nR_d, nZ_d),
-        Matrix{T}(undef, nR_d, nZ_d)
-    )
-end
+_S_m_quad_buffer(w::_MetriplecticMHDWorkspace) = w.q_buf1
 
 # Concrete, mesh-free, bracket-free, dissipation-free geometry bundle shared across
 # UniformMesh/GradedMesh, :cyclic/:raw brackets, and all dissipation types.
@@ -619,7 +547,7 @@ struct MetriplecticMHDPotential{
     R2_W_w::Matrix{T}
     geom::_MetriplecticPotentialGeom{T, MF, MD}
     work::WK
-    pcg_work::_MetriplecticPCGWorkspace{T}
+    pcg_work::_EllipticPCGWorkspace{T}
     dissipation::DISS
     diss_work::DW
 end
@@ -876,7 +804,7 @@ function MetriplecticMHDPotential(
 
     work = _MetriplecticMHDWorkspace(
         T, nR_f, nZ_f, nR_d, nZ_d, Q_R, Q_Z, M_free_mu, M_dir_mu)
-    pcg_work = _build_metriplectic_pcg_workspace(b_free, b_dir)
+    pcg_work = _build_elliptic_pcg_workspace(b_free, b_dir)
 
     model_data = (;
         fs_m, fs_stilde, fs_dir, gamma = gamma_T, n_bg = n_bg_T, T_bg = T_bg_T,
@@ -1164,50 +1092,6 @@ end
     return out_free
 end
 
-# Apply S_m * phi on shared quadrature: (S_m phi)_I = \int m R (\nabla psi_I . \nabla phi) dR dZ.
-@inline function _mt_apply_S_m_precomputed_ops!(
-        out::AbstractMatrix,
-        fs_d::_ScalarOps{T},
-        phi_mat::AbstractMatrix,
-        w::_MetriplecticMHDWorkspace{R};
-        add::Bool = false
-) where {T, R}
-    LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X1T, phi_mat)
-    LinearAlgebra.mul!(w.phi_R, w.tmp_qR_d, fs_d.Y0)
-    LinearAlgebra.mul!(w.tmp_qR_d, fs_d.X0T, phi_mat)
-    LinearAlgebra.mul!(w.phi_Z, w.tmp_qR_d, fs_d.Y1)
-
-    coeff_q = w.coeff_q
-    q_buf = w.q_buf1
-    phi_R = w.phi_R
-    phi_Z = w.phi_Z
-    @inbounds for idx in eachindex(q_buf, coeff_q, phi_R)
-        q_buf[idx] = coeff_q[idx] * phi_R[idx]
-    end
-    LinearAlgebra.mul!(w.tmp_qR_d, q_buf, fs_d.Y0T)
-    if add
-        LinearAlgebra.mul!(out, fs_d.X1, w.tmp_qR_d, one(R), one(R))
-    else
-        LinearAlgebra.mul!(out, fs_d.X1, w.tmp_qR_d)
-    end
-    @inbounds for idx in eachindex(q_buf, coeff_q, phi_Z)
-        q_buf[idx] = coeff_q[idx] * phi_Z[idx]
-    end
-    LinearAlgebra.mul!(w.tmp_qR_d, q_buf, fs_d.Y1T)
-    LinearAlgebra.mul!(out, fs_d.X0, w.tmp_qR_d, one(R), one(R))
-    return out
-end
-
-@inline function _mt_apply_S_m_precomputed!(
-        out::AbstractMatrix,
-        g::_MetriplecticPotentialGeom{T},
-        phi_mat::AbstractMatrix,
-        w::_MetriplecticMHDWorkspace{R};
-        add::Bool = false
-) where {T, R}
-    return _mt_apply_S_m_precomputed_ops!(out, g.fs_dir, phi_mat, w; add = add)
-end
-
 @inline function _mt_apply_S_m_precomputed!(
         out::AbstractMatrix,
         model::MetriplecticMHDPotential{T},
@@ -1215,7 +1099,7 @@ end
         w::_MetriplecticMHDWorkspace{R};
         add::Bool = false
 ) where {T, R}
-    return _mt_apply_S_m_precomputed_ops!(out, model.geom.fs_dir, phi_mat, w; add = add)
+    return _apply_S_m_precomputed!(out, model.geom.fs_dir, phi_mat, w; add = add)
 end
 
 function _mt_apply_S_m!(
@@ -1226,17 +1110,7 @@ function _mt_apply_S_m!(
         w::_MetriplecticMHDWorkspace{R};
         add::Bool = false
 ) where {T, R}
-    fs_f = g.fs_m
-    LinearAlgebra.mul!(w.tmp_qR_f, fs_f.X0T, m_mat)
-    LinearAlgebra.mul!(w.m_q, w.tmp_qR_f, fs_f.Y0)
-
-    RW_u = g.RW_u
-    m_q = w.m_q
-    coeff_q = w.coeff_q
-    @inbounds for idx in eachindex(coeff_q, m_q, RW_u)
-        coeff_q[idx] = m_q[idx] * RW_u[idx]
-    end
-    return _mt_apply_S_m_precomputed_ops!(out, g.fs_dir, phi_mat, w; add = add)
+    return _apply_S_m!(out, g.fs_m, g.RW_u, g.fs_dir, m_mat, phi_mat, w; add = add)
 end
 
 @inline function _mt_apply_S_m!(

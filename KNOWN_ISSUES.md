@@ -238,7 +238,7 @@
 
 ### K25 · `invariants` on `ToroidalMHDPotential` and `ToroidalMHDClebsch` returns `min_temperature = NaN` on a zero state
 
-- **location:** `src/models/toroidal_mhd.jl:1935, 1939`
+- **location:** `src/models/toroidal_mhd.jl` `tv = (sv / mv) * R_pow_2m2g_q[i]`
 - **evidence:** Because shared `invariants(::_AbstractToroidalMHDModel, u)` evaluates the un-clamped
   quadrature-grid temperature `tv = (sv / mv) * R_pow_2m2g_q[i]` without clamping `m` away from
   zero, calling `invariants(m, zeros(T, state_length(m)))` on `ToroidalMHDPotential` or
@@ -274,7 +274,7 @@
 
 ### K29 · `verify_structure` on `ToroidalMHDPotential` fails at `zeta .= floatmin(T)` due to IEEE 754 subnormal precision loss
 
-- **location:** `src/models/toroidal_mhd.jl:2060-2075`
+- **location:** `src/models/toroidal_mhd.jl` `@noinline function project_constraints!(`
 - **evidence:** When `zeta .= floatmin(T)` on `R ∈ [9.5, 10.5]` (`phi_max = 9.65e-313` in
   `Float64`, `5.10f-43` in `Float32`) or `R ∈ [0.05, 0.1]` (subnormal `b_max`),
   `project_constraints!` matches `floatmin(T) * (zeta = 1 solve)` to `0.0` relative error,
@@ -288,9 +288,9 @@
 
 ### K30 · Three extreme-parameter `ToroidalMHDPotential` and `ToroidalMHDPreconditioner` edge probes were not run in final review
 
-- **location:** `src/solvers/toroidal_preconditioner.jl`
+- **location:** `src/solvers/elliptic_pcg.jl`
   `inv_sqrt_nR3 = _inv_sqrt_nR3(model.n_bg, model.R0)`,
-  `pc::ToroidalMHDPreconditioner{T}, prob, x::AbstractVector, Fx, p`, `src/models/toroidal_mhd.jl`
+  `pc::_AbstractCongruentPreconditioner{T}, prob, x::AbstractVector, Fx, p`, `src/models/toroidal_mhd.jl`
   `# verify_structure hooks for ToroidalMHDPotential and ToroidalMHDClebsch`
 - **evidence:** Five-argument `refresh!` at `dt = floatmin(T) / 2`, `ToroidalMHDPreconditioner`
   on a tiny-`n_bg` model near `inv_sqrt_nR3` overflow/underflow, and `verify_structure` at
@@ -315,7 +315,8 @@
 
 ### K32 · `ToroidalMHDPotential` and `ToroidalMHDClebsch` compute `Int64` inputs into `Vector{BigFloat}` output using `Float64` scratch
 
-- **location:** `src/models/toroidal_mhd.jl:743-748, 758-760, 790-801`
+- **location:** `src/models/toroidal_mhd.jl` `function _toroidal_calc_eltype(`,
+  `function _check_toroidal_out(`
 - **evidence:** `_toroidal_calc_eltype(Float64, Int64)` returns `float(Int64) === Float64`, so
   calling `residual!`, `jvp!`, `dg_residual!`, or `dg_jvp!` with `out::Vector{BigFloat}` and
   `u::Vector{Int64}` on a `Float64` `ToroidalMHDPotential` or `ToroidalMHDClebsch` passes
@@ -323,20 +324,6 @@
   and computing intermediate products in `Float64` rather than `BigFloat`.
 - **kind:** found late
 - **found:** 2026-12-05 (`ToroidalMHDPotential` and `ToroidalMHDClebsch` vector and precision guards clauses)
-
-### K33 · `_eval_congruent_scaling!` overflows `inv(n_bg)` in `Float32` for subnormal `n_bg`
-
-- **location:** `src/solvers/toroidal_preconditioner.jl` `inv_nbg = inv(n_bg)`,
-  `d_val = ((nv * inv_nbg)^neg_exp) * inv_sqrt_nR3`
-- **evidence:** `_eval_congruent_scaling!` computes `inv_nbg = inv(n_bg)` and
-  `((nv * inv_nbg)^neg_exp) * inv_sqrt_nR3`, overflowing `Float32` to `Inf32` for subnormal
-  `n_bg < 1 / floatmax(Float32) ≈ 2.94f-39` even when `nv / n_bg` is `O(1)`. With
-  `n_bg = 1.0f-39` and `T_bg = 1.0f12`, `project_constraints!` throws
-  `ArgumentError: project_constraints!: congruent density scaling overflowed or underflowed in Float32 for n = 1.216375e-39`,
-  whereas `n_bg = 1.0f-38` passes with `all(isfinite, z)`. Dividing `nv / n_bg` directly avoids
-  the `inv(n_bg)` overflow.
-- **kind:** found late
-- **found:** 2026-12-06 (`ToroidalMHDClebsch` and `ToroidalMHDPreconditioner` clauses)
 
 ### K34 · `MagnetohydrodynamicsCairoMakieExt` imports five non-public helpers, failing `ExplicitImports` when loaded first
 
@@ -407,7 +394,7 @@
 
 ### K39 · `_verify_toroidal_dissipative_jvp` fails `verify_structure` under extreme `gamma`, negative-excess, or tiny-`R` scaling with active `chi > 0`
 
-- **location:** `src/models/toroidal_mhd.jl:2231-2322`
+- **location:** `src/models/toroidal_mhd.jl` `function _verify_toroidal_dissipative_jvp(`
 - **evidence:** Under `chi > 0`, `_verify_toroidal_dissipative_jvp` shrinks the finite-difference
   step `h` by `r_target = min(0.25, eps(T)^(1/4))` so `m ± h * dm > 0`. At extreme
   `gamma = 1 + 1e-6`, the equilibrium potential `V_hat ~ 1 / (gamma - 1)` reaches
@@ -435,7 +422,7 @@
 
 ### K42 · `_project_toroidal_blobs_positive!` allocates four load matrices unconditionally and inherits `FieldSpace.lift` ringing on extreme coarse high-degree aspect ratios
 
-- **location:** `src/models/toroidal_mhd.jl:2885-2951`
+- **location:** `src/models/toroidal_mhd.jl` `function _project_toroidal_blobs_positive!(`
 - **evidence:** `_project_toroidal_blobs_positive!` allocates both `(m_load_q, s_load_q)` and
   `(dm_load_q, ds_load_q)` unconditionally per call even when `nonneg_excess` remains `true`,
   and on extreme wide-aspect-ratio coarse `p >= 3` grids (`6×6` `p = 3, 4`, `R = 0.01 .. 100.0`)
@@ -446,8 +433,10 @@
 
 ### K43 · `_project_toroidal_blobs_positive!` and `_project_toroidal_blobs!` form `0 / 0 = NaN` at extreme `wk` and underflow `s_val` for subnormal `Float32` pressure
 
-- **location:** `src/models/toroidal_mhd.jl:2899, 2918`
-- **evidence:** Shared with `_project_toroidal_blobs!` (`src/models/toroidal_mhd.jl:2658, 2671`),
+- **location:** `src/models/toroidal_mhd.jl` `function _project_toroidal_blobs_positive!(`,
+  `s_val = p_val * r2g`
+- **evidence:** Shared with `_project_toroidal_blobs!` (`src/models/toroidal_mhd.jl`
+  `function _project_toroidal_blobs!(`),
   `exp(-d2 / (two * wk * wk))` forms `0 / 0 = NaN` at `wk = floatmin(T)` or `Rk = 1.0f20`,
   `wk = 1.0f20` in `Float32`, and `s_val = p_val * r2g` underflows to `0.0f0` for subnormal
   pressure (`n_bg = 1.0f-10`, `T_bg = 1.0f-28`).
@@ -456,7 +445,7 @@
 
 ### K44 · `_verify_metriplectic_jvp` exceeds `128 * eps(Float64)` on minimal `1×1` `p = 2` meshes due to finite-difference cancellation floor
 
-- **location:** `src/models/metriplectic_mhd.jl:2262-2359`
+- **location:** `src/models/metriplectic_mhd.jl` `function _verify_metriplectic_jvp(`
 - **evidence:** On a minimal `1×1` `p = 2` mesh (`UniformMesh(1, 9.5 .. 10.5) × UniformMesh(1, -0.5 .. 0.5)`,
   20 DOFs, `blob_metriplectic_mhd(mod; phi0 = 0.01)`), `jvp!` agrees with `ForwardDiff` to
   `8.12e-16`, but large cancellation between the pressure-gradient bracket terms gives a
@@ -529,7 +518,8 @@
 - **evidence:** On a `p = 1` tight-aspect uniform grid (`5×4` on `[0.3, 1.7] × [-0.5, 0.5]`,
   `blob_metriplectic_mhd(m; blobs = ((0.85, 0.05, 0.18, 0.7, 3.0),), phi0 = 0.04)`,
   `min_m = 0.0130`), shifting `stilde .+= 0.2` creates a large boundary temperature spike whose
-  consistent `L^2(Ω, μ)` projection `T_bar_hat` (from `src/models/metriplectic_mhd.jl:1408`)
+  consistent `L^2(Ω, μ)` projection `T_bar_hat` (from `src/models/metriplectic_mhd.jl`
+  `@noinline function _mt_compute_functional_derivs_and_jvp!(`)
   undershoots negative (`extrema(T_bar_q) = (-376.96, 2770.34)`) even though both endpoint
   states have strictly positive quadrature temperature (`min_temperature = 0.952` and `1.640`).
   Because dissipative brackets never silently clamp `T <= 0`, `dg_residual!` and `dg_jvp!`
@@ -1161,3 +1151,17 @@
   head. The source of the allocation inside the UMFPACK solve path is not traced.
 - **kind:** defect
 - **found:** #42 (review)
+
+### K95 · `apply_preconditioner!` of `ToroidalMHDPreconditioner` and `MetriplecticMHDPreconditioner` returns `NaN` in part of `z` for a finite residual entry near `floatmax(T)`
+
+- **location:** `src/solvers/elliptic_pcg.jl` `return _apply_congruent_precond!(z, pc, r)`
+- **evidence:** The apply entry returns an all-`NaN` `z` only for a non-finite entry of `r`. A
+  finite entry near `floatmax(T)` passes that check, and the model's apply forms `NaN` in part of
+  `z`. On a `6×5` mesh (`R ∈ [9.5, 10.5]`, `Z ∈ [-0.5, 0.5]`) with `p = 2`, the default blob state,
+  `refresh!(pc, u, 0.025)` and `r = ones(T, n)` with `r[1] = floatmax(T)` or `floatmax(T) / 2`,
+  `z` holds 56 `NaN` and no `Inf`: 56 of 172 entries for `ToroidalMHDPotential` and
+  `MetriplecticMHDPotential`, 56 of 254 for `ToroidalMHDClebsch` and `MetriplecticMHDClebsch`, in
+  `Float64` and in `Float32`. Commit `08a9dd5`, with one apply entry per preconditioner, gives the
+  same counts.
+- **kind:** found late
+- **found:** 2026-12-18 (shared elliptic PCG, critic review)

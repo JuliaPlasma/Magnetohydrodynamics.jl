@@ -2584,7 +2584,8 @@ end
             parentmodule(m) === Magnetohydrodynamics || continue
             f = String(m.file)
             if occursin("metriplectic_clebsch_mhd.jl", f) ||
-               occursin("metriplectic_preconditioner.jl", f)
+               occursin("metriplectic_preconditioner.jl", f) ||
+               occursin("elliptic_pcg.jl", f)
                 m in clebsch_methods || push!(clebsch_methods, m)
             end
         end
@@ -2593,7 +2594,7 @@ end
     scanned_names = Set(m.name for m in clebsch_methods)
     @test :_clebsch_mass_apply! in scanned_names
     @test :_lift_aug_clebsch_dissipation_res! in scanned_names
-    @test :_apply_metriplectic_precond! in scanned_names
+    @test :_apply_congruent_precond! in scanned_names
     @test :refresh! in scanned_names
     @test :apply_preconditioner! in scanned_names
 
