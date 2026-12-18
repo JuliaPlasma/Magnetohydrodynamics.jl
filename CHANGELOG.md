@@ -53,7 +53,7 @@ so that a compat-only bump can be told apart from an interface change.
   internals it calls as `Magnetohydrodynamics._name`, so the package no longer defines it.
   None of these names was exported or documented.
 
-- **GeometricSolvers comes from the General registry, at 0.1.9 or later.** `Project.toml`,
+- **GeometricSolvers 0.1, from 0.1.9 on, comes from the General registry.** `Project.toml`,
   `test/Project.toml`, `docs/Project.toml` and `scripts/Project.toml` no longer pin GeometricSolvers
   through `[sources]` to an unregistered commit. `Project.toml` and `scripts/Project.toml` set
   `[compat] GeometricSolvers = "0.1.9"`; the test and docs environments take the bound of the
@@ -112,15 +112,11 @@ so that a compat-only bump can be told apart from an interface change.
   GeometricBase and requires GeometricBase 0.15.7, which is therefore the floor here too, and
   PoissonSolvers 0.12 is the release that installs with SimpleSplines 0.9. None of the breaking
   changes of SimpleSplines 0.7, 0.8 and 0.9 or of PoissonSolvers 0.11 and 0.12 reaches a name
-  this package uses. SimpleSplines 0.9 no longer loads ContinuumArrays, so fewer methods of
-  `Base.zeros` exist, and `JET.report_package` now infers `zeros(T, n)` with an unbound `T` as
-  `Union{Vector, Matrix{Float64}}` and reports 84 calls on the `Matrix{Float64}` branch. The 28
-  allocations behind these reports, in the initial-condition builders, the sparse Jacobian
-  prototypes and `MetriplecticStrangSplitting`'s solver set-up, assert `::Vector{T}`, and the
-  package is JET-clean again. SimpleSplines 0.9 and PoissonSolvers 0.12 do not change results:
-  four `GaussLegendreRK(2)` steps of `ReducedMHD` and three `DiscreteGradient` steps of
-  `ToroidalMHDPotential` give the same states, bit for bit, as with SimpleSplines 0.8.2 and
-  PoissonSolvers 0.11.1.
+  this package uses. SimpleSplines 0.9 leaves fewer methods of `Base.zeros`, so JET no longer
+  infers the vector type of some work buffers, and these buffers now assert `::Vector{T}`.
+  SimpleSplines 0.9 and PoissonSolvers 0.12 do not change results: four `GaussLegendreRK(2)`
+  steps of `ReducedMHD` and three `DiscreteGradient` steps of `ToroidalMHDPotential` give the
+  same states, bit for bit, as with SimpleSplines 0.8.2 and PoissonSolvers 0.11.1.
   PoissonSolvers 0.11 rounds the symbols of the 2D periodic Poisson and Helmholtz solvers
   differently, so `IdealMHD`, `InertialMHD` and `ReducedMHD` results move by round-off: a few eps
   normwise for one solve, and about `1e-13` relative after a few time steps.
