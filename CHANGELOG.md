@@ -95,7 +95,7 @@ so that a compat-only bump can be told apart from an interface change.
   messages are unchanged; the constructor guards still name their own model.
 
 - **Model compile-time optimisation and CI group split.** Factored mesh- and dissipation-independent
-  hot-path operators (`_ScalarOps`, `_BracketOps`, `_DirichletPoisson2D`, and per-model geometry
+  hot-path operators (`_ScalarOps`, `_BracketOps`, and per-model geometry
   bundles) out of `ReducedMHD`, `ToroidalMHDPotential`, `ToroidalMHDClebsch`,
   `MetriplecticMHDPotential`, `MetriplecticMHDVelocity`, `MetriplecticMHDClebsch`,
   `MetriplecticMHDAugmentedClebsch`, and their preconditioners while keeping all struct fields
