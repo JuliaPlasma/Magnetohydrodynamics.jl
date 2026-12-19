@@ -11,6 +11,24 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **`MetriplecticMHDPotential` and the two Clebsch models share their load kernels, helpers and
+  invariants.** The four thermodynamic load kernels, the `S_m` wrapper, the work-type scratch,
+  the pin-wall predicates, `project_constraints!`, the sparse Jacobian prototypes, the blob
+  projection, the bracket check and the common part of `invariants` have one definition each
+  for `MetriplecticMHDPotential`, `MetriplecticMHDClebsch` and `MetriplecticMHDAugmentedClebsch`,
+  in `src/models/metriplectic_clebsch_mhd.jl`; about 690 repeated lines of source are gone. The
+  shared code is the Clebsch code, so `MetriplecticMHDPotential` changes in two places, both by
+  round-off: `residual!`, `jvp!` and `invariants` compute the temperature and the internal
+  energy in the log form of the Clebsch models, `exp(log V + log m + (γ - 1) (s + log m))` for
+  the internal energy, instead of the power form `V m^γ exp((γ - 1) s)`; and `invariants`
+  computes the kinetic energy with the overflow-safe scaled dot product of the Clebsch models.
+  `verify_structure` moves with them: on the graded `8×8` state of
+  `multi_blob_metriplectic_mhd`, its finite-difference `jvp_error` rises from 126 to 130
+  `eps(Float64)`, past the default `rtol = 128 * eps(T)` (the floor of K44), so the test of that
+  state passes `rtol = 256 * eps(T)`. The Clebsch models compute what they computed before, and
+  without dissipation their hot paths still skip the mass solves of the projected derivatives,
+  which a new test checks. The exported names and their documented signatures are unchanged.
+
 - **One elliptic PCG and one congruent preconditioner core for the toroidal and metriplectic
   models.** `ToroidalMHDPotential`, `ToroidalMHDClebsch`, `MetriplecticMHDPotential`,
   `MetriplecticMHDClebsch` and `MetriplecticMHDAugmentedClebsch` solve the elliptic constraint of

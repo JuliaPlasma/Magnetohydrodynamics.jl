@@ -2319,7 +2319,7 @@ end
         blob = (convert(T, 9.85), zero(T), convert(T, 0.08), one(T), convert(T, 20))
         # The consistent projection of m undershoots on this mesh, so the fallback fires.
         m_l2 = zeros(T, size(model.space.dynamical.m))
-        Magnetohydrodynamics._project_mt_clebsch_blobs!(
+        Magnetohydrodynamics._project_mt_blobs!(
             m_l2, similar(m_l2), model, [blob]; fallback_lumped = false)
         @test minimum(m_l2) < zero(T)
         u = blob_metriplectic_mhd(model; blobs = (blob,))
@@ -2331,6 +2331,111 @@ end
         tol = 8 * eps(T) * maximum(abs, s_req)
         @test minimum(s_nodal) >= minimum(s_req) - tol
         @test maximum(s_nodal) <= maximum(s_req) + tol
+    end
+end
+
+# Without dissipation the Clebsch hot paths read only the weak loads, so the shared load
+# kernels must skip every mass solve and leave the projected derivatives as they were.
+@testset "Clebsch hot paths without dissipation leave the projected derivatives untouched" begin
+    for T in (Float64, Float32)
+        mR, mZ = _mt6_mesh(T, 4, 4)
+        dt = convert(T, 0.02)
+        for model in Any[
+            MetriplecticMHDClebsch(mR, mZ, 2),
+            MetriplecticMHDAugmentedClebsch(mR, mZ, 2)
+        ]
+            w = model.work
+            projected = (w.H_m_hat, w.T_hat, w.dH_m_hat, w.dT_hat)
+            u = _mt6_make_nontrivial_state(model)
+            @test minimum(field_view(u, layout(model), :m)) > zero(T)
+            v = convert.(T, randn(MersenneTwister(77), state_length(model)))
+            u2 = u .+ convert(T, 0.005) .* v
+            out = similar(u)
+            calls = (
+                () -> residual!(out, model, u),
+                () -> jvp!(out, model, u, v),
+                () -> Magnetohydrodynamics.dg_residual!(out, model, u, u2, dt),
+                () -> Magnetohydrodynamics.dg_jvp!(out, model, u, u2, v, dt)
+            )
+            for call in calls
+                foreach(A -> fill!(A, convert(T, NaN)), projected)
+                call()
+                @test all(isfinite, out)
+                @test all(A -> all(isnan, A), projected)
+            end
+        end
+
+        # Control: with dissipation the residual projects, so the sentinel is overwritten.
+        diss = OnsagerDiffusion(
+            convert(T, 0.02), convert(T, 0.01); coupling = :type_b, cross_coupling = :fickian)
+        aug = MetriplecticMHDAugmentedClebsch(mR, mZ, 2; dissipation = diss)
+        w = aug.work
+        fill!(w.H_m_hat, convert(T, NaN))
+        fill!(w.T_hat, convert(T, NaN))
+        u = _mt6_make_nontrivial_state(aug)
+        residual!(similar(u), aug, u)
+        @test all(isfinite, w.H_m_hat)
+        @test all(isfinite, w.T_hat)
+    end
+end
+
+# The model-level load-kernel wrappers project unless told otherwise, and the pin-wall
+# predicate holds when either field is pinned, for each model family.
+@testset "Shared load-kernel wrappers project by default and pin-wall predicates" begin
+    MH = Magnetohydrodynamics
+    for T in (Float64, Float32)
+        mR, mZ = _mt6_mesh(T, 4, 4)
+        for model in Any[
+            MetriplecticMHDPotential(mR, mZ, 2),
+            MetriplecticMHDClebsch(mR, mZ, 2),
+            MetriplecticMHDAugmentedClebsch(mR, mZ, 2)
+        ]
+            w = model.work
+            lay = layout(model)
+            u = blob_metriplectic_mhd(model; blobs = _mt6_asymmetric_blobs(T))
+            v = convert.(T, randn(MersenneTwister(78), state_length(model)))
+            u2 = u .+ convert(T, 0.005) .* v
+            m, st, p = (field_view(u, lay, s) for s in (:m, :stilde, :phi))
+            m2, st2, p2 = (field_view(u2, lay, s) for s in (:m, :stilde, :phi))
+            dm, dst, dp = (field_view(v, lay, s) for s in (:m, :stilde, :phi))
+            values = (w.H_m_hat, w.T_hat)
+            projected = (w.H_m_hat, w.T_hat, w.dH_m_hat, w.dT_hat)
+            calls = (
+                (() -> MH._mt_compute_functional_derivs!(model, m, st, p, w), values),
+                (
+                    () -> MH._mt_compute_functional_derivs_and_jvp!(
+                        model, m, st, p, dm, dst, dp, w),
+                    projected),
+                (
+                    () -> MH._mt_compute_dg_functional_derivs!(
+                        model, m, st, p, m2, st2, p2, w),
+                    values),
+                (
+                    () -> MH._mt_compute_dg_functional_derivs_and_jvp!(
+                        model, m, st, p, m2, st2, p2, dm, dst, dp, w),
+                    projected)
+            )
+            for (call, written) in calls
+                foreach(A -> fill!(A, convert(T, NaN)), projected)
+                call()
+                @test all(A -> all(isfinite, A), written)
+            end
+        end
+
+        @test !MH._metriplectic_pin_wall(MetriplecticMHDClebsch(mR, mZ, 2))
+        for M in (MetriplecticMHDPotential, MetriplecticMHDAugmentedClebsch),
+            (D, kappa, wall_bc) in Iterators.product(
+                (zero(T), convert(T, 0.02)), (zero(T), convert(T, 0.01)),
+                (:isolated, :dirichlet))
+
+            model = M(
+                mR, mZ, 2; dissipation = OnsagerDiffusion(D, kappa), wall_bc = wall_bc)
+            pin_m = wall_bc === :dirichlet && !iszero(D)
+            pin_st = wall_bc === :dirichlet && !iszero(kappa)
+            @test MH._metriplectic_pin_wall_m(model) == pin_m
+            @test MH._metriplectic_pin_wall_stilde(model) == pin_st
+            @test MH._metriplectic_pin_wall(model) == (pin_m || pin_st)
+        end
     end
 end
 
