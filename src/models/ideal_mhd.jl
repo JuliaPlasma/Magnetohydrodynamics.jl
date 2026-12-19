@@ -94,9 +94,17 @@ julia> (dynamical_fields(m), algebraic_fields(m), has_gauge(m))
 ((:vx, :vy, :bx, :by), (:p,), true)
 ```
 """
-struct IdealMHD{T} <: _AbstractDeRhamMHDModel{T}
-    complex::SimpleSplines.DeRhamComplex{T}
-    space::MultiFieldSpace{T}
+struct IdealMHD{
+    T,
+    DR <: SimpleSplines.DeRhamComplex{T},
+    FS <: MultiFieldSpace{T},
+    M1X <: SimpleSplines.KroneckerMass{T, 2},
+    M1Y <: SimpleSplines.KroneckerMass{T, 2},
+    M2 <: SimpleSplines.KroneckerMass{T, 2},
+    PS <: PoissonSolvers.PoissonSolverSpline{T, 2}
+} <: _AbstractDeRhamMHDModel{T}
+    complex::DR
+    space::FS
     layout::FieldLayout{5, 4, 1}
     periodic::Bool
     gauge::Bool
@@ -123,13 +131,13 @@ struct IdealMHD{T} <: _AbstractDeRhamMHDModel{T}
     iota2::Matrix{T}
     area::T
     area2::T
-    M1x_op::SimpleSplines.KroneckerMass{T, 2}
-    M1y_op::SimpleSplines.KroneckerMass{T, 2}
-    M2_op::SimpleSplines.KroneckerMass{T, 2}
+    M1x_op::M1X
+    M1y_op::M1Y
+    M2_op::M2
     e2_const::Matrix{T}
     e1x_const::Matrix{T}
     e1y_const::Matrix{T}
-    poisson_solver::PoissonSolvers.PoissonSolverSpline{T, 2}
+    poisson_solver::PS
     Vx_eig::Matrix{T}
     Vy_eig::Matrix{T}
     lam_x::Vector{T}
@@ -224,7 +232,10 @@ function IdealMHD(dr::SimpleSplines.DeRhamComplex{T}) where {T}
     qx, qy = size(W)
     work = _IdealMHDWorkspace(T, nx0, ny0, nx1, ny1, qx, qy)
 
-    return IdealMHD{T}(
+    return IdealMHD{
+        T, typeof(dr), typeof(mfs), typeof(M1x_op), typeof(M1y_op), typeof(M2_op),
+        typeof(poisson_solver)
+    }(
         dr, mfs, lay, periodic, gauge,
         Dx, DxT, Dy, DyT,
         M_bx, M_mx, M_byT, M_myT,
@@ -884,12 +895,13 @@ to one task.
 """
 mutable struct IdealMHDPreconditioner{
     T,
+    M <: IdealMHD{T},
     M1X <: SimpleSplines.KroneckerMass{T, 2},
     M1Y <: SimpleSplines.KroneckerMass{T, 2},
     PS,
     WK <: _IdealMHDPrecondWorkspace{T}
 } <: _AbstractDeRhamMHDPreconditioner{T}
-    model::IdealMHD{T}
+    model::M
     M1x_op::M1X
     M1y_op::M1Y
     poisson_solver::PS
@@ -914,7 +926,7 @@ function IdealMHDPreconditioner(model::IdealMHD{T}) where {T}
         Matrix{T}(undef, nx0, ny0)
     )
     return IdealMHDPreconditioner{
-        T, typeof(M1x_op), typeof(M1y_op), typeof(ps), typeof(work)
+        T, typeof(model), typeof(M1x_op), typeof(M1y_op), typeof(ps), typeof(work)
     }(
         model, M1x_op, M1y_op, ps, zero(T), false, work
     )

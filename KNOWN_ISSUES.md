@@ -129,21 +129,6 @@
 - **kind:** found late
 - **found:** 2026-12-04 (`IdealMHD` benchmark initial conditions clause)
 
-### K15 · `IdealMHD` stores cold-path operator fields abstractly, so `IdealMHDPreconditioner(model)` is not `@inferred`
-
-- **location:** `src/models/ideal_mhd.jl` `struct IdealMHD{T}`,
-  `function IdealMHDPreconditioner(`
-- **evidence:** `IdealMHD{T}` types `complex::DeRhamComplex{T}`, `space::MultiFieldSpace{T}`,
-  `M1x_op`/`M1y_op`/`M2_op::KroneckerMass{T, 2}`, and `poisson_solver::PoissonSolverSpline{T, 2}`
-  without their inner type parameters so `IdealMHD{T}` stays single-parameter and avoids
-  re-compiling `ImplicitMidpoint`, `GaussLegendreRK`, `GMRES`, and `JET` per mesh and
-  boundary-condition combination. Consequently `IdealMHDPreconditioner(model)` fails `@inferred` on
-  constructor return type, while all hot paths (`mass_apply!`, `residual!`, `jvp!`,
-  `project_constraints!`, `apply_preconditioner!`) never touch those fields and remain `@inferred`,
-  `JET.report_opt`-clean, and 0-byte allocating.
-- **kind:** defect
-- **found:** 2026-12-04 (`IdealMHD` and `IdealMHDPreconditioner` clause)
-
 ### K17 · `_verify_elliptic` pressure-gauge scale floor fails `verify_structure` on pure-pressure or extreme `P0 / ‖V, B‖` states
 
 - **location:** `src/models/ideal_mhd.jl` `p_scale = max(convert(T, LinearAlgebra.norm(p)), one(T))`
@@ -192,22 +177,6 @@
   round-off, yielding `elliptic_error = 1.0` and `passed === false` in `Float64` and `Float32`.
 - **kind:** found late
 - **found:** 2026-12-05 (`InertialMHD` `verify_structure` clause)
-
-### K21 · `InertialMHD` stores cold-path operator fields abstractly and parameterizes `S_B_chol`, so cold constructors are not `@inferred`
-
-- **location:** `src/models/inertial_mhd.jl` `struct InertialMHD{T, SB`,
-  `function InertialMHDPreconditioner(`; `src/models/derham_mhd.jl`
-  `field_space(model::_AbstractDeRhamMHDModel) = model.space`
-- **evidence:** `InertialMHD{T, SB}` types `complex::DeRhamComplex{T}`, `space::MultiFieldSpace{T}`,
-  `M1x_op`/`M1y_op`/`M2_op::KroneckerMass{T, 2}`, and `poisson_solver::PoissonSolverSpline{T, 2}`
-  without their inner type parameters and branches `SB` between `Nothing` (`de == 0`) and
-  `CHOLMOD.Factor{Float64, Int}` (`de > 0`). Consequently `InertialMHD(V0; de)`, `field_space(m)`,
-  and `InertialMHDPreconditioner(m)` fail `@inferred` on return type, while all hot paths
-  (`mass_apply!`, `residual!`, `jvp!`, `project_constraints!`, `reconstruct_potential`,
-  `invariants`, `refresh!`, `apply_preconditioner!`, `reconnection_inertial_mhd`) infer concretely,
-  pass `JET.report_opt`, and allocate 0 bytes where specified.
-- **kind:** defect
-- **found:** 2026-12-05 (`InertialMHD` and `InertialMHDPreconditioner` clause)
 
 ### K22 · `reconnection_inertial_mhd` accepts homogeneous `Dirichlet()` `InertialMHD` models without throwing
 

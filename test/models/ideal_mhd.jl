@@ -571,11 +571,18 @@ end
                 BSplineBasis(GradedMesh(N, zero(T) .. one(T)), 2, Dirichlet()) ⊗
                 BSplineBasis(GradedMesh(N, zero(T) .. one(T)), 2, Dirichlet())
             )
-                m = IdealMHD(V0)
+                m = @inferred IdealMHD(V0)
                 n = state_length(m)
                 u = _random_divfree_state(m, rng)
                 v = randn(rng, T, n)
                 out = Vector{T}(undef, n)
+
+                # Constructors, accessors and hot paths infer concretely
+                @test @inferred(field_space(m)) === m.space
+                @test @inferred(IdealMHDPreconditioner(m)) isa IdealMHDPreconditioner{T}
+                @test @inferred(mass_apply!(out, m, u)) === out
+                @test @inferred(residual!(out, m, u)) === out
+                @test @inferred(jvp!(out, m, u, v)) === out
 
                 # Guarded against --check-bounds=yes (skipped where a run forces --check-bounds=yes)
                 if Base.JLOptions().check_bounds != 1
