@@ -419,7 +419,7 @@
 - **kind:** found late
 - **found:** 2026-12-06 (`multi_blob_toroidal_mhd` domain-positivity clause)
 
-### K44 · `_verify_metriplectic_jvp` exceeds `128 * eps(Float64)` on minimal `1×1` `p = 2` meshes due to finite-difference cancellation floor
+### K44 · `_verify_metriplectic_jvp` exceeds `128 * eps(Float64)` on valid `p = 2` states, from minimal `1×1` meshes to `8×8` multi-blob states, due to finite-difference cancellation floor
 
 - **location:** `src/models/metriplectic_mhd.jl` `function _verify_metriplectic_jvp(`
 - **evidence:** On a minimal `1×1` `p = 2` mesh (`UniformMesh(1, 9.5 .. 10.5) × UniformMesh(1, -0.5 .. 0.5)`,
@@ -427,9 +427,14 @@
   `8.12e-16`, but large cancellation between the pressure-gradient bracket terms gives a
   minimum 2-step Richardson finite-difference error of `8.27e-14` (`2.51e-13` at the default
   step `h`), exceeding `128 * eps(Float64) ≈ 2.84e-14` and returning `passed === false` in
-  `Float64` (`Float32` passes with `jvp_error = 2.00f-6`).
+  `Float64` (`Float32` passes with `jvp_error = 2.00f-6`). On `8×8` `p = 2` meshes on
+  `[9.5, 10.5] × [-0.5, 0.5]` (`Float64`), `multi_blob_metriplectic_mhd(model; n_blobs = 4, seed)`
+  over `seed in 1:40` gives `jvp_error` above `128 * eps(Float64)` for 7 seeds on `GradedMesh`
+  (largest `147.9` eps) and for 1 seed on `UniformMesh` (largest `135.3` eps); the default
+  `seed = 42` on `GradedMesh` gives `130.1` eps and `passed === false`.
 - **kind:** found late
-- **found:** 2026-12-07 (`MetriplecticMHDPotential` `verify_structure` clause)
+- **found:** 2026-12-07 (`MetriplecticMHDPotential` `verify_structure` clause); `8×8` multi-blob
+  evidence 2026-12-19 (#49 review)
 
 ### K45 · `logmean` nested second-order `ForwardDiff` returns `NaN` in `_logmean_borchardt` at `floatmin(T)` and wide subnormal-to-`floatmax` ratios give `da = Inf`
 
@@ -499,8 +504,10 @@
 - **evidence:** On a `p = 1` tight-aspect uniform grid (`5×4` on `[0.3, 1.7] × [-0.5, 0.5]`,
   `blob_metriplectic_mhd(m; blobs = ((0.85, 0.05, 0.18, 0.7, 3.0),), phi0 = 0.04)`,
   `min_m = 0.0130`), shifting `stilde .+= 0.2` creates a large boundary temperature spike whose
-  consistent `L^2(Ω, μ)` projection `T_bar_hat` (from `src/models/metriplectic_mhd.jl`
-  `@noinline function _mt_compute_functional_derivs_and_jvp!(`)
+  consistent `L^2(Ω, μ)` projection `T_bar_hat` (from `src/models/metriplectic_clebsch_mhd.jl`
+  `@noinline function _mt_compute_dg_functional_derivs!(` for `dg_residual!` and
+  `src/models/metriplectic_clebsch_mhd.jl`
+  `@noinline function _mt_compute_dg_functional_derivs_and_jvp!(` for `dg_jvp!`)
   undershoots negative (`extrema(T_bar_q) = (-376.96, 2770.34)`) even though both endpoint
   states have strictly positive quadrature temperature (`min_temperature = 0.952` and `1.640`).
   Because dissipative brackets never silently clamp `T <= 0`, `dg_residual!` and `dg_jvp!`
@@ -710,14 +717,19 @@
 - **kind:** found late
 - **found:** 2026-12-09 (`MetriplecticMHDPotential` `_verify_invariants` extreme-scale clause)
 
-### K67 · `MetriplecticMHDPotential` `invariants` and `_verify_invariants` form unscaled `kinetic_energy` and `ke_quad` that lose precision or underflow/overflow at extreme `phi` scales
+### K67 · `MetriplecticMHDPotential` `_verify_invariants` forms an unscaled `ke_quad` that loses precision or underflows/overflows at extreme `phi` scales
 
-- **location:** `src/models/metriplectic_mhd.jl` `function invariants(model::MetriplecticMHDPotential{T}` and `src/models/metriplectic_mhd.jl` `function _verify_invariants(`
+- **location:** `src/models/metriplectic_mhd.jl` `function _verify_invariants(`
 - **evidence:** On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) with
-  `MetriplecticMHDPotential`: at `(n_bg = 1.0, T_bg = 1e160, phi0 = 1e-160)` (`Float64`),
-  unscaled `dot(phi, w.tmp_d)` and `p_R.^2 + p_Z.^2` lose subnormal mantissa bits, giving
-  `ke = 2.47504e-317` and `_verify_invariants` `energy = 3.59e-6` (`1.51e-6` with two blobs)
-  with `passed === false`; at `(n_bg = 1e150, T_bg = 1.0, phi0 = 1e-165)` (`Float64`) and
+  `MetriplecticMHDPotential(mR, mZ, 2; n_bg, T_bg)` and the state
+  `blob_metriplectic_mhd(model; phi0)`, read through `invariants` and `verify_structure`: at
+  `(n_bg = 1.0, T_bg = 1e160, phi0 = 1e-160)` (`Float64`), the kinetic energy of `invariants`
+  is subnormal (`ke = 2.5266947e-317`) and correctly rounded (relative error `9.5e-8` against
+  a `phi`-rescaled reference, below the half-spacing `9.8e-8` of subnormals at that
+  magnitude), while the unscaled `p_R.^2 + p_Z.^2` of `_verify_invariants` loses subnormal
+  mantissa bits, giving `energy = 2.74e-6` (`3.32e-6` for
+  `multi_blob_metriplectic_mhd(model; n_blobs = 2, phi0)`) with `passed === false`; at
+  `(n_bg = 1e150, T_bg = 1.0, phi0 = 1e-165)` (`Float64`) and
   `(n_bg = 1f15, T_bg = 1f0, phi0 = 1f-25)` (`Float32`), true kinetic energy is normal
   (`2.47504e-177` and `2.47504f-32`) while unscaled `p_R.^2 + p_Z.^2` underflows `ke_quad` to
   `0`, causing `_verify_invariants` to fail with `energy = 1.0`.
@@ -1153,3 +1165,16 @@
   same counts.
 - **kind:** found late
 - **found:** 2026-12-18 (shared elliptic PCG, critic review)
+
+### K97 · `dg_residual!` throws a `DomainError` from `_dg_scale_shift` when every `m` is `Inf`, instead of returning a non-finite residual
+
+- **location:** `src/models/thermodynamics.jl` `function _dg_scale_shift(`
+- **evidence:** `_dg_scale_shift` calls `exponent(mmax)`, which throws for a non-finite
+  argument. On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`), with the default
+  `blob_metriplectic_mhd(model)` state and every coefficient of `m` set to `Inf`,
+  `dg_residual!(out, model, u, u, 0.01)` throws `DomainError with Inf: Cannot be NaN or Inf.`
+  for `MetriplecticMHDPotential`, `MetriplecticMHDClebsch` and
+  `MetriplecticMHDAugmentedClebsch` (`Float64`). Commit `62c2d32`, with one set of load
+  kernels per model family, throws the same error.
+- **kind:** defect
+- **found:** 2026-12-18 (shared metriplectic load kernels, critic review)

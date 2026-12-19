@@ -1254,9 +1254,9 @@ end
                             q_Tmid[i, j] = convert(R_e, fs_fc.W_weighted[i, j]) * Tv
                         end
                         T_mid_hat = Matrix{R_e}(undef, size(fs_fc)...)
-                        load_buf = Matrix{R_e}(undef, size(fs_fc)...)
-                        Magnetohydrodynamics._mt_project_load_free!(
-                            T_mid_hat, load_buf, q_Tmid, fs_fc, mod_c.M_free_mu, w_c)
+                        load_buf = fs_fc.X0 * q_Tmid * fs_fc.Y0T
+                        SimpleSplines.mass_solve!(
+                            T_mid_hat, mod_c.M_free_mu, load_buf, w_c.work_free)
                         F_m = field_view(F, lay_c, :m)
                         F_st = field_view(F, lay_c, :stilde)
                         F_vp = field_view(F, lay_c, :varpi)

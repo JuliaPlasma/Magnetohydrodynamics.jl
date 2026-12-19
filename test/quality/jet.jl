@@ -22,6 +22,25 @@ function _test_jet_opt(@nospecialize(f), @nospecialize(argtypes))
     return nothing
 end
 
+# The DG load kernels take a geometry union and sit behind a `@noinline` call, so check them
+# directly on the model's own geometry, with the default `project` and with the keyword.
+function _test_jet_dg_load_kernels(@nospecialize(m), u::AbstractVector)
+    lay = layout(m)
+    M = typeof(field_view(u, lay, :m))
+    S = typeof(field_view(u, lay, :stilde))
+    P = typeof(field_view(u, lay, :phi))
+    G = typeof(m.geom)
+    W = typeof(m.work)
+    kw = NamedTuple{(:project,), Tuple{Bool}}
+    f_dg = Magnetohydrodynamics._mt_compute_dg_functional_derivs!
+    f_dg_jvp = Magnetohydrodynamics._mt_compute_dg_functional_derivs_and_jvp!
+    _test_jet_opt(f_dg, (G, M, S, P, M, S, P, W))
+    _test_jet_opt(Core.kwcall, (kw, typeof(f_dg), G, M, S, P, M, S, P, W))
+    _test_jet_opt(f_dg_jvp, (G, M, S, P, M, S, P, M, S, P, W))
+    _test_jet_opt(Core.kwcall, (kw, typeof(f_dg_jvp), G, M, S, P, M, S, P, M, S, P, W))
+    return nothing
+end
+
 @testset "JET report_package" begin
     result = JET.report_package(
         Magnetohydrodynamics;
@@ -429,6 +448,7 @@ end
             _test_jet_opt(project_constraints!, (typeof(u), typeof(m)))
             _test_jet_opt(time_reversal!, (typeof(out), typeof(m), typeof(u)))
             _test_jet_opt(invariants, (typeof(m), typeof(u)))
+            _test_jet_dg_load_kernels(m, u)
             _test_jet_opt(
                 GeometricSolvers.apply_preconditioner!,
                 (typeof(out), typeof(pc), typeof(v))
@@ -736,6 +756,7 @@ end
                 _test_jet_opt(time_reversal!, (typeof(out), typeof(m), typeof(u)))
                 _test_jet_opt(invariants, (typeof(m), typeof(u)))
                 _test_jet_opt(momentum_map, (typeof(m), typeof(u)))
+                _test_jet_dg_load_kernels(m, u)
                 _test_jet_opt(
                     GeometricSolvers.apply_preconditioner!,
                     (typeof(out), typeof(pc), typeof(v))
