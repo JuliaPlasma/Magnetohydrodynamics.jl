@@ -10,7 +10,7 @@
 # ---------------------------------------------------------------------------
 
 struct _EllipticPCGWorkspace{T}
-    poisson_solver::_DirichletPoisson2D{T}
+    poisson_solver::PoissonSolvers.SplineOperator2DEigen{T}
     E_R::SparseArrays.SparseMatrixCSC{T, Int}
     E_Z_T::SparseArrays.SparseMatrixCSC{T, Int}
     inv_R2_nodes::Vector{T}
@@ -64,7 +64,7 @@ function _build_elliptic_pcg_workspace(
     E_Z_T = SparseArrays.SparseMatrixCSC{T, Int}(transpose(E_Z))
     inv_R2_nodes = T[inv(r * r) for r in R_nodes_d]
 
-    ps = _build_dirichlet_poisson_2d(b_dir)
+    ps = PoissonSolvers.SplineOperator2DEigen(b_dir)
     return _EllipticPCGWorkspace{T}(
         ps,
         E_R,
@@ -165,11 +165,7 @@ end
     @inbounds for idx in eachindex(tmp_ps, D, rhs)
         tmp_ps[idx] = D[idx] * rhs[idx]
     end
-    if ps isa _DirichletPoisson2D
-        _solve_dirichlet_poisson!(out, ps, tmp_ps)
-    else
-        PoissonSolvers.solve!(out, ps, tmp_ps)
-    end
+    PoissonSolvers.solve!(out, ps, tmp_ps)
     @inbounds for idx in eachindex(out, D)
         out[idx] *= D[idx]
     end
@@ -518,7 +514,7 @@ function _congruent_pc_parts(
 
     b_free = SimpleSplines.basis(model.space.dynamical.m)
     b_dir = SimpleSplines.basis(model.space.algebraic.phi)
-    ps = _build_dirichlet_poisson_2d(b_dir)
+    ps = PoissonSolvers.SplineOperator2DEigen(b_dir)
 
     nR_f, nZ_f = size(b_free)
     nR_d, nZ_d = size(b_dir)

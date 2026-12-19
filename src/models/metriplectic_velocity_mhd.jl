@@ -192,7 +192,7 @@ function _VelMHDWorkspace(
 end
 
 struct _VelPCGWorkspace{T}
-    poisson_solver::_DirichletPoisson2D{T}
+    poisson_solver::PoissonSolvers.SplineOperator2DEigen{T}
     E_R::SparseArrays.SparseMatrixCSC{T, Int}
     E_Z_T::SparseArrays.SparseMatrixCSC{T, Int}
     tmp_nodes::Matrix{T}
@@ -228,7 +228,7 @@ function _build_vel_pcg_workspace(
     E_Z = _build_1d_collocation(bZ_f, Z_nodes_d)
     E_Z_T = SparseArrays.SparseMatrixCSC{T, Int}(transpose(E_Z))
 
-    ps = _build_dirichlet_poisson_2d(b_dir)
+    ps = PoissonSolvers.SplineOperator2DEigen(b_dir)
     return _VelPCGWorkspace{T}(
         ps,
         E_R,
