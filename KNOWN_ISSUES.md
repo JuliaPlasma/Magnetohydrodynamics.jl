@@ -2,7 +2,7 @@
 
 ### K2 · `FieldSpace` weight callable probe evaluates `(x0, y0)` twice and rewrites inner `MethodError`s to `ArgumentError`
 
-- **location:** `src/fields/field_space.jl:118-123`
+- **location:** `src/fields/field_space.jl` `f(x0, y0)`
 - **evidence:** `_build_weighted_matrix` calls `f(x0, y0)` inside a `try`/`catch` block before
   `_fill_weighted!` loops over `(xs, ys)`, evaluating the first quadrature node `(x0, y0)` twice
   and catching any `MethodError` thrown inside a 2-argument `weight(x, y)` at `(x0, y0)` to
@@ -12,7 +12,7 @@
 
 ### K3 · Quadratic `residual!` underflows to subnormal/zero below `sqrt(floatmin(T))` in `verify_structure`
 
-- **location:** `src/models/abstract_model.jl:372-376`
+- **location:** `src/models/abstract_model.jl` `@. u_plus = u + h * v`
 - **evidence:** Because `ReducedMHD` has a quadratic residual `r(u) ~ u^2`, calling
   `verify_structure(m, u)` on a state with magnitude below `sqrt(floatmin(T))` (for example
   `u = 1e-160 .* randn(MersenneTwister(1), Float64, state_length(m))` on a 6x7 periodic
@@ -25,10 +25,10 @@
 
 ### K4 · `_verify_jvp` overflows `T(2) * h` to `Inf` when `h > floatmax(T) / 2` on linear custom models
 
-- **location:** `src/models/abstract_model.jl:376`
+- **location:** `src/models/abstract_model.jl` `@. jv_fd = (r_plus - r_minus) / (T(2) * h)`
 - **evidence:** In `_verify_jvp`, `h = iszero(u_norm) ? one(T) : (isfinite(u_norm) ? u_norm : u_max)`
   sets `h > floatmax(T) / 2` when `norm(u) > floatmax(T) / 2`, so `T(2) * h` in
-  `@. jv_fd = (r_plus - r_minus) / (T(2) * h)` (line 376) and `fd_scale` (line 378) overflows to
+  `@. jv_fd = (r_plus - r_minus) / (T(2) * h)` and `fd_scale` overflows to
   `Inf` and yields `jv_fd == 0`. Unreachable for quadratic `ReducedMHD` (whose residual overflows
   well below `sqrt(floatmax(T))`), but reachable for a custom linear `AbstractFieldModel` whose
   `residual!` stays finite near `floatmax(T)`.
@@ -69,7 +69,7 @@
 
 ### K7 · `_check_precision_input` accepts `Int64` vectors on `Float32` `ReducedMHD`, silently narrowing large integers
 
-- **location:** `src/models/rmhd.jl:241-249`
+- **location:** `src/models/rmhd.jl` `promote_type(T, V) !== T`
 - **evidence:** `_check_precision_input` guards precision via `promote_type(T, V) !== T`, which
   evaluates to `promote_type(Float32, Int64) === Float32` in Julia. Calling
   `residual!(zeros(Float32, n), m32, fill(Int64(10^9), n))` on a 5x5 periodic `Float32`
@@ -81,7 +81,7 @@
 
 ### K9 · `_verify_jvp` produces `NaN` on cubic models when `h / 2` underflows to zero at subnormal state magnitude
 
-- **location:** `src/models/abstract_model.jl:381-386`
+- **location:** `src/models/abstract_model.jl` `h_half = h / T(2)`
 - **evidence:** When `_is_cubic_residual(model)` is `true` and `u` has subnormal magnitude
   `nextfloat(zero(T))`, `h_half = h / T(2)` underflows to `zero(T)`, so
   `@. d_half = (r_plus - r_minus) / (T(2) * h_half)` evaluates `0 / 0 = NaN` and
@@ -233,7 +233,7 @@
 
 ### K28 · `AbstractTimeIntegrator` docstring omits `DiscreteGradient`
 
-- **location:** `src/integrators/midpoint.jl:7`
+- **location:** `src/integrators/midpoint.jl` `Concrete subtypes are`
 - **evidence:** The docstring of `AbstractTimeIntegrator` states
   `Concrete subtypes are [ImplicitMidpoint](@ref) and [GaussLegendreRK](@ref).` and omits
   `DiscreteGradient`; `src/integrators/midpoint.jl` is outside the file scope of the
@@ -296,7 +296,12 @@
 
 ### K34 · `MagnetohydrodynamicsCairoMakieExt` imports five non-public helpers, failing `ExplicitImports` when loaded first
 
-- **location:** `ext/MagnetohydrodynamicsCairoMakieExt.jl:32, 54-55, 67, 173`, `test/quality/explicit_imports.jl:14`
+- **location:** `ext/MagnetohydrodynamicsCairoMakieExt.jl`
+  `fields = Magnetohydrodynamics._PLOT_FIELD_NAMES,`,
+  `Magnetohydrodynamics._extract_rmhd_fields(model, u)`,
+  `Magnetohydrodynamics._scalar_space(model)`, `Magnetohydrodynamics._sample_field_grid(`,
+  `Magnetohydrodynamics._reconnection_growth_rate(`, `test/quality/explicit_imports.jl`
+  `check_all_qualified_accesses_are_public(`
 - **evidence:** `MagnetohydrodynamicsCairoMakieExt` accesses five non-public helpers
   (`_PLOT_FIELD_NAMES`, `_extract_rmhd_fields`, `_scalar_space`, `_sample_field_grid`,
   `_reconnection_growth_rate`) from `Magnetohydrodynamics`. Running `test/plots.jl` before
@@ -309,7 +314,7 @@
 
 ### K35 · `bracket_jvp!` promotes `Int32` inputs against `Float32` brackets to `Float32`, rounding large integers
 
-- **location:** `src/fields/bracket.jl:457`
+- **location:** `src/fields/bracket.jl` `function bracket_jvp!(`
 - **evidence:** `bracket_jvp!` computes `R = promote_type(T, eltype(a), eltype(b), eltype(δa), eltype(δb))`,
   which evaluates to `Float32` when `T === Float32` and an input matrix has element type `Int32`.
   Passing non-`Float32`-representable `Int32` matrices (`Int32(10^9 + i % 7)`) to `bracket_jvp!`
@@ -379,12 +384,14 @@
 
 ### K41 · `_build_toroidal_dissipation_workspace` checks `inv_R_q`/`inv_R3_q` redundantly before the `M_R_r3`/`K_R_r3` guard
 
-- **location:** `src/models/toroidal_dissipation.jl:222-226`
+- **location:** `src/models/toroidal_dissipation.jl` `all(x -> isfinite(x) && x > zero(T), inv_R_q) &&`
 - **evidence:** The `inv_R_q`/`inv_R3_q` positivity and finiteness guard at
-  `src/models/toroidal_dissipation.jl:222-226` is redundant with the `M_R_r3`/`K_R_r3` guard at
-  `src/models/toroidal_dissipation.jl:254-259`: `R ∈ [1.0f-13, 2.0f-13]` trips both guards,
+  `src/models/toroidal_dissipation.jl` `all(x -> isfinite(x) && x > zero(T), inv_R_q) &&` is
+  redundant with the `M_R_r3`/`K_R_r3` guard at `src/models/toroidal_dissipation.jl`
+  `if !(all(isfinite, M_R_r3.nzval) && all(isfinite, K_R_r3.nzval) &&`:
+  `R ∈ [1.0f-13, 2.0f-13]` trips both guards,
   whereas `1.0f10 .. 2.0f10`, `1.0f-12 .. 2.0f-12`, `1.0e80 .. 2.0e80`, and
-  `1.0e-90 .. 2.0e-90` trip only the `M_R_r3`/`K_R_r3` guard, so deleting lines 222-226
+  `1.0e-90 .. 2.0e-90` trip only the `M_R_r3`/`K_R_r3` guard, so deleting the first guard
   still passes all `R^3` overflow and underflow tests.
 - **kind:** dead code
 - **found:** 2026-12-06 (`ToroidalMHDDissipation` domain-guard clause)
@@ -426,7 +433,7 @@
 
 ### K45 · `logmean` nested second-order `ForwardDiff` returns `NaN` in `_logmean_borchardt` at `floatmin(T)` and wide subnormal-to-`floatmax` ratios give `da = Inf`
 
-- **location:** `src/models/thermodynamics.jl:233-261`
+- **location:** `src/models/thermodynamics.jl` `@inline function _logmean_borchardt(`
 - **evidence:** Evaluating nested second-order `ForwardDiff` (`ForwardDiff.derivative(x -> ForwardDiff.derivative(y -> logmean(x, y), x), floatmin(T))`
   and `ForwardDiff.hessian(v -> logmean(v[1], v[2]), T[floatmin(T), floatmin(T)])`) through
   `_logmean_borchardt` returns `NaN` in `Float64` and `NaN32` in `Float32`; in addition,
@@ -438,7 +445,8 @@
 
 ### K47 · `_dg_m_step_with_partials` forms `0 * Inf = NaN` in `dhm_dm2` at extreme negative `stilde`
 
-- **location:** `src/models/thermodynamics.jl:621-623`
+- **location:** `src/models/thermodynamics.jl`
+  `dhm_dm2 = E * (half * phi2_p * psi * (sc + dsc) + dpsi_dm2 * sc)`
 - **evidence:** At extreme negative entropy density (`m = 1.0, stilde = -1.0e160` in `Float64` or
   `m = 1.0f0, stilde = -1.0f20` in `Float32`), `phi2_p * psi` overflows to `Inf` while
   `E = V_eff * exp(phibar)` underflows to `0`, so `E * (half * phi2_p * psi * (sc + dsc) + dpsi_dm2 * sc)`
@@ -449,7 +457,9 @@
 
 ### K48 · `_dg_rescale_triple` overflows `ldexp(st, k)` at extreme small `m` with huge negative `stilde`, producing `NaN` in `dg_internal_energy`
 
-- **location:** `src/models/thermodynamics.jl:491, 521-568, 581-640`
+- **location:** `src/models/thermodynamics.jl` `@inline function _dg_rescale_triple(`,
+  `@inline function _dg_s_step_val(`, `@inline function _dg_s_step_with_partials(`,
+  `@inline function _dg_m_step_val(`, `@inline function _dg_m_step_with_partials(`
 - **evidence:** When `_dg_scale_shift` picks `k > 0` for small `m` and `stilde` has large
   negative magnitude (`(1e-200, -1e200)`, `(0.1, -1e308)` in `Float64`; `(1f-25, -1f25)`,
   `(0.1f0, -1f38)` in `Float32`), `ldexp(st, k)` overflows to `-Inf`, causing `_dg_s_step_val`,
@@ -461,7 +471,8 @@
 
 ### K49 · `_dg_add_tangent` corrupts primal `acc` to `NaN` when called with `coeff = NaN` and zero-primal nonzero-tangent `d`
 
-- **location:** `src/models/thermodynamics.jl:471`
+- **location:** `src/models/thermodynamics.jl` `@inline function _dg_add_tangent(` (its last
+  `return`)
 - **evidence:** When `coeff` is `NaN` and `d` has zero primal with nonzero tangent (such as
   `ForwardDiff.Dual(0.0, 1.0)`, where `iszero(d)` is `false`), `_dg_add_tangent(acc, coeff, d)`
   falls through to `acc + coeff * d` and turns a finite primal `acc` (e.g. `2.5`) into `NaN`
@@ -471,10 +482,10 @@
 
 ### K50 · `_dg_apply_pow2_scale` `NaN`/`0`/`Inf` early-return guards lack direct unit tests for `abs(shift) > 8192`
 
-- **location:** `src/models/thermodynamics.jl:500-505`
-- **evidence:** `_dg_apply_pow2_scale` returns early on `isnan(val) || isnan(V)` (lines 500-502)
-  and `iszero(val) || isinf(val)` (lines 503-505) so the `!(abs(shift) <= 8192.0)` clamp on
-  line 507 does not convert `NaN`, `0`, or `Inf` to signed `0` or `Inf`, yet
+- **location:** `src/models/thermodynamics.jl` `if isnan(val) || isnan(V)`
+- **evidence:** `_dg_apply_pow2_scale` returns early on `isnan(val) || isnan(V)`
+  and `iszero(val) || isinf(val)` so the `!(abs(shift) <= 8192.0)` clamp
+  does not convert `NaN`, `0`, or `Inf` to signed `0` or `Inf`, yet
   `test/models/metriplectic_mhd.jl` does not directly test `_dg_apply_pow2_scale` on
   `(NaN, 1.0)`, `(0.0, 1.0)`, and `(Inf, 1.0)` when `abs(shift) > 8192` (mutating either guard
   leaves all `3906/3906` tests passing).
@@ -483,7 +494,8 @@
 
 ### K51 · Consistent `L^2(Ω, μ)` projection `T_bar_hat` can undershoot negative on `p = 1` sharp-gradient grids, propagating `NaN` into dissipative `dg_residual!` and `dg_jvp!`
 
-- **location:** `src/models/metriplectic_dissipation.jl:1390, 1569`
+- **location:** `src/models/metriplectic_dissipation.jl`
+  `if !(mv > zero(R) && Tv > zero(R) && Tdv > zero(R))`, `if !(mv > zero(R) && Tv > zero(R))`
 - **evidence:** On a `p = 1` tight-aspect uniform grid (`5×4` on `[0.3, 1.7] × [-0.5, 0.5]`,
   `blob_metriplectic_mhd(m; blobs = ((0.85, 0.05, 0.18, 0.7, 3.0),), phi0 = 0.04)`,
   `min_m = 0.0130`), shifting `stilde .+= 0.2` creates a large boundary temperature spike whose
@@ -498,7 +510,8 @@
 
 ### K52 · High-degree `p = 4` `OnsagerDiffusion` Type B `jvp!` and `dg_jvp!` exceed `8 * eps(T)` relative to `ForwardDiff` due to `M_free_mu` conditioning
 
-- **location:** `src/models/metriplectic_dissipation.jl:1239-1266, 1494-1520`
+- **location:** `src/models/metriplectic_dissipation.jl` `@inline function _onsager_PB_shift!(`,
+  `# Type B shift P_B(phi) and its directional variation dP_B(phi; dphi)`
 - **evidence:** On a tight-aspect `5×4` `p = 4` uniform mesh (`[0.4, 1.9] × [-0.5, 0.5]`) with
   `OnsagerDiffusion(0.05, 0.02; coupling = :type_b, cross_coupling = :fickian)` and
   `blob_metriplectic_mhd(m; blobs = ((1.0, 0.05, 0.22, 0.7, 3.0),), phi0 = 0.04)`, the consistent
@@ -506,7 +519,9 @@
   `jvp!` versus `ForwardDiff` to `80.1 * eps(Float64)` / `122.6 * eps(Float32)` relative to
   `norm(jv_ad)` (`~16 * eps(T)` scaled by `opnorm(J) * norm(v)`). On `[9.5, 10.5]` `4×4` `p = 4`
   domains, `cross_coupling = :fickian` stays within `8 * eps(T)` (`<= 7.11 * eps(T)` in
-  `test/models/metriplectic_dissipation.jl:1238-1292`), whereas `cross_coupling = :diagonal`
+  `test/models/metriplectic_dissipation.jl`
+  `# Higher and lower spline degrees p in (1, 3, 4) vs ForwardDiff`), whereas
+  `cross_coupling = :diagonal`
   Type B `dg_jvp!` versus `ForwardDiff` scaled by `opnorm(J_dg) * norm(v)` measures
   `10.72 * eps(Float64)` and `11.73 * eps(Float32)` from `κ(M_free_mu) ≈ 6800.16`
   (`f32_dgj_vs_ref64_ulps = 14.28`, `f32_ad_vs_ref64_ulps = 14.08`).
@@ -515,11 +530,13 @@
 
 ### K53 · Zero-flow non-finite tangent tests for `NewtonianViscosity` do not isolate single-component `deRZ` finite overflow
 
-- **location:** `src/models/metriplectic_dissipation.jl:921-923`
-- **evidence:** `test/models/metriplectic_dissipation.jl:1410-1433` fills `dphi` with `NaN`/`Inf`,
-  making all four cylindrical strain tangents non-finite simultaneously, so dropping
-  `&& isfinite(deRZ)` alone (or `isfinite(deRR)` alone) at
-  `src/models/metriplectic_dissipation.jl:922` leaves all `1476/1476` tests in
+- **location:** `src/models/metriplectic_dissipation.jl`
+  `isfinite(deRR) && isfinite(deZZ) && isfinite(dephi) && isfinite(deRZ) &&`
+- **evidence:** The test at `test/models/metriplectic_dissipation.jl`
+  `# Non-finite tangents at zero flow and positive T propagate NaN into jvp!` fills `dphi` with
+  `NaN`/`Inf`, making all four cylindrical strain tangents non-finite simultaneously, so dropping
+  `&& isfinite(deRZ)` alone (or `isfinite(deRR)` alone) from that condition leaves all
+  `1476/1476` tests in
   `test/models/metriplectic_dissipation.jl` passing. A finite extreme-scale tangent
   `dphi_rz = (floatmax(T) / convert(T, 500)) .* ([convert(T, (-1)^i) for i in 1:sz_d[1]] * convert.(T, [0.5, 1.0, 1.0, 0.5])')`
   overflows `deRZ` alone (`nRR = 0`, `nZZ = 0`, `nphi = 0`, `nRZ = 120`) and turns `jvst` from
@@ -529,8 +546,9 @@
 
 ### K54 · `JorekViscosity` `R^3` overflow/underflow guard test matches `(Float64|Float32)` instead of the active loop precision
 
-- **location:** `test/models/metriplectic_dissipation.jl:370`
-- **evidence:** The `@test_throws` regex at `test/models/metriplectic_dissipation.jl:370` matches
+- **location:** `test/models/metriplectic_dissipation.jl`
+  `JorekViscosity R\^3 operators overflow or underflow (Float64|Float32)`
+- **evidence:** The `@test_throws` regex of that line matches
   `(Float64|Float32)` instead of interpolating the active loop type `$T`, so an error message
   naming the other floating-point precision still passes the assertion.
 - **kind:** missing test
@@ -538,11 +556,12 @@
 
 ### K55 · `MetriplecticMHDPotential` under `wall_bc = :dirichlet` with Type B `OnsagerDiffusion` solves `mdot` on unpinned boundary DOFs
 
-- **location:** `src/models/metriplectic_dissipation.jl:1452`
+- **location:** `src/models/metriplectic_dissipation.jl`
+  `# Type B vorticity coupling: r_varpi_diff = +S_{M_free_mu^{-1} r_m_diff} * phi_eval`
 - **evidence:** Under `wall_bc = :dirichlet` with `OnsagerDiffusion(D > 0; coupling = :type_b)`
   and `phi0 = 0.05` on `[9.5, 10.5] × [-0.5, 0.5]` (`blobs = ((10.0, 0.0, 0.18, 0.5, 5.0),)`,
   4 `DiscreteGradient()` steps at `dt = 0.01`), `_add_onsager_residual_core!` computes
-  `SimpleSplines.mass_solve!(ds.mdot, model.M_free_mu, ds.r_m_buf, ds.work_free)` on unpinned
+  `SimpleSplines.mass_solve!(ds.mdot, g.M_free_mu, ds.r_m_buf, ds.work_free)` on unpinned
   `Free()` DOFs even though boundary density DOFs are pinned (`mdot[bnd] = 0`). The resulting
   boundary flux diverges from `MetriplecticMHDVelocity` Type B (`dK_p = +0.001389` vs
   `dK_v = +0.005646` at `6×6`; `+0.002528` vs `+0.004521` at `12×12`).
@@ -740,7 +759,7 @@
 
 ### K70 · High-order `JorekViscosity(1e-4; order = 2)` at `dt = 0.05` exceeds default `f_abstol` roundoff floor on `DiscreteGradient` and `MetriplecticStrangSplitting`
 
-- **location:** `src/models/metriplectic_dissipation.jl` `function _add_jorek_residual!(`
+- **location:** `src/models/metriplectic_dissipation.jl` `@noinline function _add_jorek_residual!(`
 - **evidence:** On a `4×4` `p = 2` uniform mesh (`[9.5, 10.5] × [-0.5, 0.5]`) with
   `JorekViscosity(1e-4; order = 2)` and `blob_metriplectic_mhd(mod; phi0 = 0.05)` at `dt = 0.05`,
   the fourth-order hyperviscosity residual has initial norm `fnorm ≈ 2.45e5` (`O(h^-4 * R^6)`).
