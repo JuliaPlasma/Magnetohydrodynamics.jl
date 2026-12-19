@@ -3,6 +3,7 @@ using GeometricBase
 using GeometricSolvers
 using LinearAlgebra
 using Magnetohydrodynamics
+using PoissonSolvers
 using Random
 using SimpleSplines
 using SparseArrays
@@ -2204,5 +2205,34 @@ end
             @test minimum(s_nodal) >= minimum(s_req) - tol
             @test maximum(s_nodal) <= maximum(s_req) + tol
         end
+    end
+end
+
+@testset "MetriplecticMHDPreconditioner Poisson block matches the PoissonSolverSpline reference" begin
+    # The inviscid apply eliminates the (varpi, phi) block as
+    # z_phi = D * K0^(-1) * D * (r_varpi - r_phi / c); with r_phi = 0 the reference is
+    # D .* (K0^(-1) (D .* r_varpi)), with K0^(-1) from an independent PoissonSolverSpline.
+    for T in (Float64, Float32)
+        m = MetriplecticMHDPotential(
+            UniformMesh(6, T(9.5) .. T(10.5)), UniformMesh(5, T(-0.5) .. T(0.5)), 2)
+        lay = layout(m)
+        u = blob_metriplectic_mhd(m; phi0 = T(0.02))
+        pc = MetriplecticMHDPreconditioner(m)
+        GeometricSolvers.refresh!(pc, u, T(0.05))
+
+        n = state_length(m)
+        r = zeros(T, n)
+        r_varpi = field_view(r, lay, :varpi)
+        r_varpi .= convert.(T, randn(MersenneTwister(2718), size(r_varpi)...))
+        z = zeros(T, n)
+        GeometricSolvers.apply_preconditioner!(z, pc, r)
+        z_phi = Matrix(field_view(z, lay, :phi))
+
+        ps_ref = PoissonSolvers.PoissonSolverSpline(SimpleSplines.basis(field_space(m)[:phi]))
+        phi_ref = similar(z_phi)
+        PoissonSolvers.solve!(phi_ref, ps_ref, pc.D .* Matrix(r_varpi))
+        ref = pc.D .* phi_ref
+        @test norm(z_phi) > zero(T)
+        @test norm(z_phi .- ref) <= 64 * eps(T) * max(norm(ref), one(T))
     end
 end

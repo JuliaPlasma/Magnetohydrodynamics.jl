@@ -366,6 +366,33 @@ end
     end
 end
 
+@testset "Constraint PCG preconditioner: declared solver types and one cold pass within its iteration bound" begin
+    # CG converges with any SPD preconditioner, so only an iteration bound sees a Poisson
+    # preconditioner that stops solving. On this model, mesh and blob, one cold pass takes 46-47
+    # iterations in Float64 and 20 in Float32 with the Poisson solve, and 77-78 and 38-39 with
+    # the solve replaced by a copy of its right-hand side; the default maxiter hides the gap.
+    for (T, maxiter) in ((Float64, 60), (Float32, 28)), M in (UniformMesh, GradedMesh)
+
+        m = ToroidalMHDPotential(M(16, T(9.5) .. T(10.5)), M(16, T(-0.5) .. T(0.5)), 2)
+        pc = ToroidalMHDPreconditioner(m)
+        @test fieldtype(typeof(m.pcg_work), :poisson_solver) ===
+              PoissonSolvers.SplineOperator2DEigen{T}
+        @test fieldtype(typeof(pc), :poisson_solver) ===
+              PoissonSolvers.SplineOperator2DEigen{T}
+        @test isconcretetype(fieldtype(typeof(m), :pcg_work))
+
+        u = blob_toroidal_mhd(
+            m; blobs = ((T(9.85), T(0.02), T(0.15), T(2), T(2)),), phi0 = T(0.05))
+        project_constraints!(u, m)
+        pw = m.pcg_work
+        phi = zeros(T, size(pw.rhs))
+        converged = Magnetohydrodynamics._elliptic_pcg_pass!(
+            phi, m.geom.fs_dir, m.work, pw, maxiter)
+        @test converged
+        @test norm(phi) > zero(T)
+    end
+end
+
 @testset "ToroidalMHDPreconditioner subnormal n_bg and non-finite or zero residual" begin
     # Subnormal n_bg = 1.0f-39 with an O(1) density ratio: the congruent scaling divides
     # n / n_bg, so neither the state, nor D, nor z overflows in Float32.
