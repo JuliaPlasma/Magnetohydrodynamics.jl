@@ -2218,6 +2218,8 @@ end
         lay = layout(m)
         u = blob_metriplectic_mhd(m; phi0 = T(0.02))
         pc = MetriplecticMHDPreconditioner(m)
+        @test fieldtype(typeof(pc), :poisson_solver) ===
+              PoissonSolvers.SplineOperator2DEigen{T}
         GeometricSolvers.refresh!(pc, u, T(0.05))
 
         n = state_length(m)
