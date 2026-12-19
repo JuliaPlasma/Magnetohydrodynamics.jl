@@ -20,8 +20,9 @@ so that a compat-only bump can be told apart from an interface change.
   matrices in the working precision `T`, where the copy decomposed them in `Float64` and rounded
   to `T`. Results in `Float64` are unchanged bit for bit. In `Float32` they move by round-off, by
   at most `0.21 * eps(Float32) * max(‖result‖, 1)` in norm on the six models at 8 × 7 cells,
-  degree 2, and PCG iteration counts can change. The copy's `Float16` support goes with it; no
-  model runs in `Float16`. The exported names and their documented signatures are unchanged.
+  degree 2, and PCG iteration counts can change. A `Float16` basis gets its eigenbasis computed
+  in `Float32` and rounded, where the copy computed it in `Float64`; no test runs a model in
+  `Float16`. The exported names and their documented signatures are unchanged.
 
 - **One elliptic PCG and one congruent preconditioner core for the toroidal and metriplectic
   models.** `ToroidalMHDPotential`, `ToroidalMHDClebsch`, `MetriplecticMHDPotential`,

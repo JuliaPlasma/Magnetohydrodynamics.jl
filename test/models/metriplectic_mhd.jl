@@ -2208,10 +2208,11 @@ end
     end
 end
 
-@testset "MetriplecticMHDPreconditioner Poisson block matches the PoissonSolverSpline reference" begin
+@testset "MetriplecticMHDPreconditioner Poisson block matches a dense Galerkin solve" begin
     # The inviscid apply eliminates the (varpi, phi) block as
     # z_phi = D * K0^(-1) * D * (r_varpi - r_phi / c); with r_phi = 0 the reference is
-    # D .* (K0^(-1) (D .* r_varpi)), with K0^(-1) from an independent PoissonSolverSpline.
+    # D .* (K0^(-1) (D .* r_varpi)), with K0 = M_Z ⊗ K_R + K_Z ⊗ M_R assembled densely and
+    # solved by LU in Float64, independent of the eigendecomposition under test.
     for T in (Float64, Float32)
         m = MetriplecticMHDPotential(
             UniformMesh(6, T(9.5) .. T(10.5)), UniformMesh(5, T(-0.5) .. T(0.5)), 2)
@@ -2230,10 +2231,15 @@ end
         GeometricSolvers.apply_preconditioner!(z, pc, r)
         z_phi = Matrix(field_view(z, lay, :phi))
 
-        ps_ref = PoissonSolvers.PoissonSolverSpline(SimpleSplines.basis(field_space(m)[:phi]))
-        phi_ref = similar(z_phi)
-        PoissonSolvers.solve!(phi_ref, ps_ref, pc.D .* Matrix(r_varpi))
-        ref = pc.D .* phi_ref
+        q_R, q_Z = SimpleSplines.quadratures(SimpleSplines.TensorProductQuadrature(
+            SimpleSplines.basis(field_space(m)[:phi])))
+        K_R = Matrix{Float64}(SimpleSplines.stiffness_matrix(q_R))
+        M_R = Matrix{Float64}(SimpleSplines.mass_matrix(q_R))
+        K_Z = Matrix{Float64}(SimpleSplines.stiffness_matrix(q_Z))
+        M_Z = Matrix{Float64}(SimpleSplines.mass_matrix(q_Z))
+        K0 = kron(M_Z, K_R) + kron(K_Z, M_R)
+        D = Matrix{Float64}(pc.D)
+        ref = D .* reshape(K0 \ vec(D .* Matrix{Float64}(r_varpi)), size(z_phi))
         @test norm(z_phi) > zero(T)
         @test norm(z_phi .- ref) <= 64 * eps(T) * max(norm(ref), one(T))
     end
