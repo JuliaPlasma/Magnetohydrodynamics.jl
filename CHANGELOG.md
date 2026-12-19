@@ -132,6 +132,11 @@ so that a compat-only bump can be told apart from an interface change.
   changes of SimpleSplines 0.7, 0.8 and 0.9 or of PoissonSolvers 0.11 and 0.12 reaches a name
   this package uses. SimpleSplines 0.9 leaves fewer methods of `Base.zeros`, so JET no longer
   infers the vector type of some work buffers, and these buffers now assert `::Vector{T}`.
+  On Julia 1.14, JET also inferred the basis `V0` of the de Rham complex in
+  `IdealMHDPreconditioner` and `InertialMHDPreconditioner` as possibly one-dimensional, and the
+  free-basis sizes in `MetriplecticMHDVelocity` as possibly ranges, and reported three calls with
+  no matching method. These values now assert `TensorProductBasis{T, 2}` and `Int`, which every
+  `DeRhamComplex` and every `Free()` B-spline basis already satisfies.
   SimpleSplines 0.9 and PoissonSolvers 0.12 do not change results: four `GaussLegendreRK(2)`
   steps of `ReducedMHD` and three `DiscreteGradient` steps of `ToroidalMHDPotential` give the
   same states, bit for bit, as with SimpleSplines 0.8.2 and PoissonSolvers 0.11.1.
@@ -156,6 +161,19 @@ so that a compat-only bump can be told apart from an interface change.
   (`core`, `quality`, `rmhd`, `slow`, `integrators`, `metriplectic`, and `metriplectic2`, with
   `once = ["quality", "metriplectic", "metriplectic2"]`) and moved the slow model, I/O, quality,
   and integrator test files out of `core` in `test/runtests.jl` (closing `K8` and `K10`).
+- **`IdealMHD` and `InertialMHD` type every field concretely.** The de Rham complex, the field
+  space, the three `KroneckerMass` operators and the Poisson solver are type parameters:
+  `IdealMHD{T, DR, FS, M1X, M1Y, M2, PS}` and `InertialMHD{T, DR, FS, M1X, M1Y, M2, PS}`. So
+  `IdealMHD(V0)`, `InertialMHD(V0; de)`, `field_space(m)`, `IdealMHDPreconditioner(m)` and
+  `InertialMHDPreconditioner(m)` infer their return types (closing `K15` and `K21`).
+  `InertialMHD` and `InertialMHDPreconditioner` lose the type parameter `SB`: the electron-inertia
+  factor `S_B_chol` is a `Union{Nothing, SparseArrays.CHOLMOD.Factor{Float64, Int}}` field, so
+  `d_e = 0` and `d_e > 0` give the same model type, and `InertialMHD(V0; de)` infers for both.
+  `IdealMHDPreconditioner` takes the model type as its second parameter, as
+  `InertialMHDPreconditioner` does. Each mesh and boundary-condition combination is now its own
+  model type, so the integrators and the solvers compile once per combination. Code that names the
+  old parameters, such as `InertialMHD{T, Nothing}`, must change; `IdealMHD{T}` and
+  `InertialMHD{T}` still match every model of element type `T`.
 
 ### Fixed
 
