@@ -4217,7 +4217,8 @@ function _mt_common_invariants(
     # 1/2 * dot(phi, S_m * phi); `_mt_apply_S_m!` also fills the `w.m_q` read below
     _mt_apply_S_m!(w.tmp_d, model, m, phi, w; add = false)
     if all(isfinite, phi) && all(isfinite, w.tmp_d)
-        act_ke, ke_dot_s, _, _, k_ke = _clebsch_pair_dot_and_norms(phi, w.tmp_d)
+        act_ke, ke_dot_s, _, _, k_ke = _clebsch_pair_dot_and_norms(
+            phi, w.tmp_d, promote_type(T, Float64))
         kinetic_energy = act_ke ? convert(T, ldexp(ke_dot_s, k_ke - 1)) : zero(T)
     else
         kinetic_energy = convert(T, inv(convert(T, 2)) * LinearAlgebra.dot(phi, w.tmp_d))
@@ -4581,25 +4582,26 @@ function _verify_jvp(
     return all_ok, convert(T, max_rel)
 end
 
+# `R` is the accumulation type of the scaled sums.
 @inline function _clebsch_pair_dot_and_norms(
-        A::AbstractArray, B::AbstractArray
-)
+        A::AbstractArray, B::AbstractArray, ::Type{R} = Float64
+) where {R}
     T = float(promote_type(eltype(A), eltype(B)))
     max_A = convert(T, maximum(abs, A))
     max_B = convert(T, maximum(abs, B))
     if iszero(max_A) || iszero(max_B)
-        return false, zero(Float64), zero(Float64), zero(Float64), 0
+        return false, zero(R), zero(R), zero(R), 0
     end
     kA = max(exponent(max_A), -exponent(floatmax(T)))
     kB = max(exponent(max_B), -exponent(floatmax(T)))
     sA = ldexp(one(T), -kA)
     sB = ldexp(one(T), -kB)
-    dot_s = zero(Float64)
-    sum_a2 = zero(Float64)
-    sum_b2 = zero(Float64)
+    dot_s = zero(R)
+    sum_a2 = zero(R)
+    sum_b2 = zero(R)
     @inbounds for idx in eachindex(A, B)
-        a = Float64(convert(T, A[idx]) * sA)
-        b = Float64(convert(T, B[idx]) * sB)
+        a = R(convert(T, A[idx]) * sA)
+        b = R(convert(T, B[idx]) * sB)
         dot_s += a * b
         sum_a2 += a * a
         sum_b2 += b * b

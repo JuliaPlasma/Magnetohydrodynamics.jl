@@ -2439,6 +2439,25 @@ end
     end
 end
 
+@testset "Shared invariants keep the kinetic energy at a precision above Float64" begin
+    setprecision(BigFloat, 128) do
+        T = BigFloat
+        mR = UniformMesh(4, T(9.5) .. T(10.5))
+        mZ = UniformMesh(4, T(-0.5) .. T(0.5))
+        model = MetriplecticMHDPotential(mR, mZ, 2)
+        lay = model.layout
+        w = model.work
+        u = blob_metriplectic_mhd(model; phi0 = T(1) / 100)
+        ke = invariants(model, u).kinetic_energy
+        phi = field_view(u, lay, :phi)
+        Magnetohydrodynamics._mt_apply_S_m!(
+            w.tmp_d, model, field_view(u, lay, :m), phi, w; add = false)
+        ke_ref = dot(phi, w.tmp_d) / 2
+        @test ke isa BigFloat
+        @test abs(ke - ke_ref) <= 64 * eps(T) * abs(ke_ref)
+    end
+end
+
 # ---------------------------------------------------------------------------
 # 6. Guards, decided edges, and hostile inputs
 # ---------------------------------------------------------------------------
