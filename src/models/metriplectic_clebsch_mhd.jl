@@ -4214,6 +4214,7 @@ function _mt_common_invariants(
     stilde = field_view(u, lay, :stilde)
     phi = field_view(u, lay, :phi)
 
+    # 1/2 * dot(phi, S_m * phi); `_mt_apply_S_m!` also fills the `w.m_q` read below
     _mt_apply_S_m!(w.tmp_d, model, m, phi, w; add = false)
     if all(isfinite, phi) && all(isfinite, w.tmp_d)
         act_ke, ke_dot_s, _, _, k_ke = _clebsch_pair_dot_and_norms(phi, w.tmp_d)
