@@ -577,7 +577,7 @@ end
                 v = randn(rng, T, n)
                 out = Vector{T}(undef, n)
 
-                # Cold constructors and accessors infer concretely
+                # Constructors, accessors and hot paths infer concretely
                 @test @inferred(field_space(m)) === m.space
                 @test @inferred(IdealMHDPreconditioner(m)) isa IdealMHDPreconditioner{T}
                 @test @inferred(mass_apply!(out, m, u)) === out

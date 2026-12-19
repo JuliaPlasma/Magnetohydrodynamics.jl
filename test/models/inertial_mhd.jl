@@ -813,7 +813,7 @@ end
                     v = randn(rng, T, n)
                     out = Vector{T}(undef, n)
 
-                    # Cold constructors and accessors infer concretely for both d_e branches
+                    # Constructors, accessors and hot paths infer concretely for both d_e branches
                     @test @inferred(field_space(m)) === m.space
                     @test @inferred(InertialMHDPreconditioner(m)) isa
                           InertialMHDPreconditioner{T}
