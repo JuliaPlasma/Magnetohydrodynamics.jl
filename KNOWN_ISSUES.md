@@ -518,7 +518,7 @@
 - **evidence:** On a `p = 1` tight-aspect uniform grid (`5×4` on `[0.3, 1.7] × [-0.5, 0.5]`,
   `blob_metriplectic_mhd(m; blobs = ((0.85, 0.05, 0.18, 0.7, 3.0),), phi0 = 0.04)`,
   `min_m = 0.0130`), shifting `stilde .+= 0.2` creates a large boundary temperature spike whose
-  consistent `L^2(Ω, μ)` projection `T_bar_hat` (from `src/models/metriplectic_mhd.jl`
+  consistent `L^2(Ω, μ)` projection `T_bar_hat` (from `src/models/metriplectic_clebsch_mhd.jl`
   `@noinline function _mt_compute_functional_derivs_and_jvp!(`)
   undershoots negative (`extrema(T_bar_q) = (-376.96, 2770.34)`) even though both endpoint
   states have strictly positive quadrature temperature (`min_temperature = 0.952` and `1.640`).
