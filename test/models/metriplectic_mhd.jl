@@ -2156,10 +2156,15 @@ end
                 @test inv_mb.min_density > zero(T)
                 @test inv_mb.min_temperature > zero(T)
                 # jvp_error here is the Richardson finite-difference floor of
-                # _verify_metriplectic_jvp (the mechanism of K44 in KNOWN_ISSUES.md),
-                # about 130 eps on the graded Float64 mesh; the analytic jvp! itself
-                # agrees with ForwardDiff to well under one eps on this state.
+                # _verify_metriplectic_jvp (K44 in KNOWN_ISSUES.md), about 130 eps on
+                # the graded Float64 mesh; the analytic jvp! itself agrees with
+                # ForwardDiff to well under one eps on this state. Only the jvp check
+                # takes the wider bound: the other checks keep the default 128 eps.
                 @test verify_structure(model, u_mb; rtol = 256 * eps(T)).passed === true
+                vs_mb = verify_structure(model, u_mb)
+                @test vs_mb.bracket_error <= 128 * eps(T)
+                @test vs_mb.elliptic_error <= 128 * eps(T)
+                @test all(<=(128 * eps(T)), values(vs_mb.invariant_errors))
             end
 
             # Extreme width scaling does not produce 0/0 NaN

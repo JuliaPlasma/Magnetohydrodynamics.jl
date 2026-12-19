@@ -419,7 +419,7 @@
 - **kind:** found late
 - **found:** 2026-12-06 (`multi_blob_toroidal_mhd` domain-positivity clause)
 
-### K44 · `_verify_metriplectic_jvp` exceeds `128 * eps(Float64)` on minimal `1×1` `p = 2` meshes due to finite-difference cancellation floor
+### K44 · `_verify_metriplectic_jvp` exceeds `128 * eps(Float64)` on valid `p = 2` states, from minimal `1×1` meshes to `8×8` multi-blob states, due to finite-difference cancellation floor
 
 - **location:** `src/models/metriplectic_mhd.jl` `function _verify_metriplectic_jvp(`
 - **evidence:** On a minimal `1×1` `p = 2` mesh (`UniformMesh(1, 9.5 .. 10.5) × UniformMesh(1, -0.5 .. 0.5)`,
@@ -427,9 +427,14 @@
   `8.12e-16`, but large cancellation between the pressure-gradient bracket terms gives a
   minimum 2-step Richardson finite-difference error of `8.27e-14` (`2.51e-13` at the default
   step `h`), exceeding `128 * eps(Float64) ≈ 2.84e-14` and returning `passed === false` in
-  `Float64` (`Float32` passes with `jvp_error = 2.00f-6`).
+  `Float64` (`Float32` passes with `jvp_error = 2.00f-6`). On `8×8` `p = 2` meshes on
+  `[9.5, 10.5] × [-0.5, 0.5]` (`Float64`), `multi_blob_metriplectic_mhd(model; n_blobs = 4, seed)`
+  over `seed in 1:40` gives `jvp_error` above `128 * eps(Float64)` for 7 seeds on `GradedMesh`
+  (largest `147.9` eps) and for 1 seed on `UniformMesh` (largest `135.3` eps); the default
+  `seed = 42` on `GradedMesh` gives `130.1` eps and `passed === false`.
 - **kind:** found late
-- **found:** 2026-12-07 (`MetriplecticMHDPotential` `verify_structure` clause)
+- **found:** 2026-12-07 (`MetriplecticMHDPotential` `verify_structure` clause); `8×8` multi-blob
+  evidence 2026-12-19 (#49 review)
 
 ### K45 · `logmean` nested second-order `ForwardDiff` returns `NaN` in `_logmean_borchardt` at `floatmin(T)` and wide subnormal-to-`floatmax` ratios give `da = Inf`
 
@@ -500,7 +505,9 @@
   `blob_metriplectic_mhd(m; blobs = ((0.85, 0.05, 0.18, 0.7, 3.0),), phi0 = 0.04)`,
   `min_m = 0.0130`), shifting `stilde .+= 0.2` creates a large boundary temperature spike whose
   consistent `L^2(Ω, μ)` projection `T_bar_hat` (from `src/models/metriplectic_clebsch_mhd.jl`
-  `@noinline function _mt_compute_functional_derivs_and_jvp!(`)
+  `@noinline function _mt_compute_dg_functional_derivs!(` for `dg_residual!` and
+  `src/models/metriplectic_clebsch_mhd.jl`
+  `@noinline function _mt_compute_dg_functional_derivs_and_jvp!(` for `dg_jvp!`)
   undershoots negative (`extrema(T_bar_q) = (-376.96, 2770.34)`) even though both endpoint
   states have strictly positive quadrature temperature (`min_temperature = 0.952` and `1.640`).
   Because dissipative brackets never silently clamp `T <= 0`, `dg_residual!` and `dg_jvp!`
