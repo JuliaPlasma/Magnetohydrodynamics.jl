@@ -11,6 +11,18 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **The Dirichlet Poisson solve of the elliptic PCG and the congruent preconditioners is
+  PoissonSolvers' `SplineOperator2DEigen`.** The PCG workspaces of the toroidal models, of the
+  metriplectic models and of `MetriplecticMHDVelocity`, and the preconditioners
+  `ToroidalMHDPreconditioner` and `MetriplecticMHDPreconditioner`, each hold a
+  `PoissonSolvers.SplineOperator2DEigen{T}` and solve with `PoissonSolvers.solve!`, in place of
+  the package's own copy of that operator. The operator decomposes the 1D stiffness and mass
+  matrices in the working precision `T`, where the copy decomposed them in `Float64` and rounded
+  to `T`. Results in `Float64` are unchanged bit for bit. In `Float32` they move by round-off, by
+  at most `0.21 * eps(Float32) * max(‖result‖, 1)` in norm on the six models at 8 × 7 cells,
+  degree 2, and PCG iteration counts can change. The copy's `Float16` support goes with it; no
+  model runs in `Float16`. The exported names and their documented signatures are unchanged.
+
 - **One elliptic PCG and one congruent preconditioner core for the toroidal and metriplectic
   models.** `ToroidalMHDPotential`, `ToroidalMHDClebsch`, `MetriplecticMHDPotential`,
   `MetriplecticMHDClebsch` and `MetriplecticMHDAugmentedClebsch` solve the elliptic constraint of
