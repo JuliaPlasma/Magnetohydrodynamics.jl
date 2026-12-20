@@ -1178,3 +1178,67 @@
   kernels per model family, throws the same error.
 - **kind:** defect
 - **found:** 2026-12-18 (shared metriplectic load kernels, critic review)
+
+### K98 · The `:phi` references of the two toroidal preconditioner testsets solve with the operator under test
+
+- **location:** `test/models/toroidal_mhd.jl` `@testset "ToroidalMHDPreconditioner SPD symmetry, guards, 0-byte apply, and 16x16 FGMRES reduction"`
+- **evidence:** This testset and `@testset "ToroidalMHDPreconditioner for ToroidalMHDClebsch:
+  SPD symmetry, scaling, 0-byte apply, guards, and 16x16 FGMRES"` compare the `:phi` block of
+  `apply_preconditioner!` with a reference built by `PoissonSolvers.PoissonSolverSpline(b_dir)`.
+  On a Dirichlet basis, PoissonSolvers 0.12.0 builds that solver as the same
+  `SplineOperator2DEigen` that `ToroidalMHDPreconditioner` holds: on the `6×5` Dirichlet basis of
+  `ToroidalMHDPotential`, `norm(x_PoissonSolverSpline - x_SplineOperator2DEigen) == 0.0` in
+  `Float64` and in `Float32`. The tests still see the block elimination around the solve (a copy
+  in place of the solve fails them), but not the accuracy of the solve. A dense Galerkin
+  reference, `kron(M_Z, K_R) + kron(K_Z, M_R)` solved in `Float64`, as in `@testset
+  "MetriplecticMHDPreconditioner Poisson block matches a dense Galerkin solve"`, would check it.
+- **kind:** missing test
+- **found:** 2026-12-20 (Dirichlet Poisson solve from PoissonSolvers, critic review; the plan
+  kept these references for the copy mutant of the toroidal apply)
+
+### K99 · The bound of the metriplectic Poisson-block test is absolute for a reference of norm below 1
+
+- **location:** `test/models/metriplectic_mhd.jl` `max(norm(ref), one(T))`
+- **evidence:** The test asserts `norm(z_phi .- ref) <= 64 * eps(T) * max(norm(ref), one(T))`
+  with `norm(ref) ≈ 0.0567`, so the bound is `64 * eps(T)` absolute, about 18 times the relative
+  bound `64 * eps(T) * norm(ref)`. The measured error relative to `norm(ref)` is about 9
+  `eps(Float64)` and 4 `eps(Float32)`, so the relative bound would also hold.
+- **kind:** missing test
+- **found:** 2026-12-20 (Dirichlet Poisson solve from PoissonSolvers, critic review; the plan
+  prescribes the bound)
+
+### K100 · One `Float32` Dirichlet Poisson solve loses accuracy on finer meshes
+
+- **location:** `src/solvers/elliptic_pcg.jl` `poisson_solver::PoissonSolvers.SplineOperator2DEigen{T}`
+- **evidence:** `PoissonSolvers.SplineOperator2DEigen` decomposes the 1D matrices in `Float32`.
+  Against a dense `Float64` solve of the same Galerkin system, on a Dirichlet basis
+  `[9.5, 10.5] × [-0.5, 0.5]` scaled by `1e-8` to `1e8`, degree 1 to 3, the relative error of one
+  solve is up to 5 `eps(Float32)` on `2×2` cells, 19 on `6×5` and 96 on `16×16`; a decomposition
+  in `Float64` rounded to `Float32` stays within 2. The solve preconditions the elliptic PCG and
+  the congruent preconditioners, so the error moves iteration counts, and converged results only
+  within the iteration tolerance.
+- **kind:** found late
+- **found:** 2026-12-20 (Dirichlet Poisson solve from PoissonSolvers, critic review; the plan
+  decides the solve in the working precision)
+
+### K101 · No test sees the declared type of `_VelPCGWorkspace.poisson_solver`
+
+- **location:** `src/models/metriplectic_velocity_mhd.jl` `struct _VelPCGWorkspace{T}`
+- **evidence:** With the field `poisson_solver` declared untyped, `mutate.jl` on
+  `models/toroidal_mhd.jl`, `models/metriplectic_mhd.jl`, `models/metriplectic_velocity_mhd.jl`
+  and `models/metriplectic_clebsch_mhd.jl` gives SURVIVED; `project_constraints!` of
+  `MetriplecticMHDVelocity` still allocates 0 bytes in `Float64` and `Float32`, and results are
+  unchanged.
+- **kind:** missing test
+- **found:** 2026-12-20 (Dirichlet Poisson solve from PoissonSolvers, critic review)
+
+### K102 · No test sees the Poisson solve of the Clebsch elliptic block of `MetriplecticMHDPreconditioner`
+
+- **location:** `src/solvers/metriplectic_preconditioner.jl` `@inline function _mt_apply_clebsch_elliptic_block!(`
+- **evidence:** With `PoissonSolvers.solve!(phi_sol, ps, tmp_d)` replaced by
+  `copyto!(phi_sol, tmp_d)` in this function, `mutate.jl` on `models/toroidal_mhd.jl`,
+  `models/metriplectic_mhd.jl`, `models/metriplectic_velocity_mhd.jl` and
+  `models/metriplectic_clebsch_mhd.jl` gives SURVIVED. The same mutant in the toroidal Clebsch
+  apply is caught.
+- **kind:** missing test
+- **found:** 2026-12-20 (Dirichlet Poisson solve from PoissonSolvers, critic review)
