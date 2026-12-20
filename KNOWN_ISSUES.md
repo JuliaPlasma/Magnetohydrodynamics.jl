@@ -1190,8 +1190,9 @@
   `ToroidalMHDPotential`, `norm(x_PoissonSolverSpline - x_SplineOperator2DEigen) == 0.0` in
   `Float64` and in `Float32`. The tests still see the block elimination around the solve (a copy
   in place of the solve fails them), but not the accuracy of the solve. A dense Galerkin
-  reference, `kron(M_Z, K_R) + kron(K_Z, M_R)` solved in `Float64`, as in `@testset
-  "MetriplecticMHDPreconditioner Poisson block matches a dense Galerkin solve"`, would check it.
+  reference, `kron(M_Z, K_R) + kron(K_Z, M_R)` solved in `Float64`, as in
+  `test/models/metriplectic_mhd.jl` `@testset "MetriplecticMHDPreconditioner Poisson block
+  matches a dense Galerkin solve"`, would check it.
 - **kind:** missing test
 - **found:** 2026-12-20 (Dirichlet Poisson solve from PoissonSolvers, critic review; the plan
   kept these references for the copy mutant of the toroidal apply)
