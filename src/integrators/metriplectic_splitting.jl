@@ -1981,6 +1981,7 @@ mutable struct _StrangSubstepParams{T, M <: MetriplecticMHDPotential{T}, MODE}
     dt::T
     e_k::Vector{T}
     col_buf::Vector{T}
+    jac_coloring::_SparseColumnColoring
 end
 
 # Combined parameter container stored in IntegratorCache.params
@@ -2062,16 +2063,32 @@ function _strang_sub_sparse_jac!(
     colptr = J.colptr
     rowval = J.rowval
     nzval = J.nzval
+    coloring = _resolve_coloring(p.jac_coloring, J, n, n)
+    color_cols = coloring.color_cols
+    row_covered = coloring.row_covered
+    fill!(row_covered, 0)
     fill!(e_k, zero(T))
-    for k in 1:n
-        @inbounds e_k[k] = one(T)
-        _strang_sub_jvp!(col_buf, x, e_k, p)
-        @inbounds e_k[k] = zero(T)
-        range = colptr[k]:(colptr[k + 1] - 1)
-        @inbounds for idx in range
-            nzval[idx] = col_buf[rowval[idx]]
+    for (c, cols) in enumerate(color_cols)
+        @inbounds for k in cols
+            e_k[k] = one(T)
         end
-        _check_sparse_column(col_buf, nzval, range, k)
+        _strang_sub_jvp!(col_buf, x, e_k, p)
+        @inbounds for k in cols
+            e_k[k] = zero(T)
+        end
+        @inbounds for k in cols
+            for idx in colptr[k]:(colptr[k + 1] - 1)
+                r = rowval[idx]
+                nzval[idx] = col_buf[r]
+                row_covered[r] = c
+            end
+        end
+        tol = _sparse_miss_tol(n, maximum(abs, col_buf))
+        @inbounds for r in 1:n
+            if row_covered[r] != c && abs(col_buf[r]) > tol
+                _throw_sparse_pattern_miss(first(cols))
+            end
+        end
     end
     return J
 end
@@ -2154,6 +2171,8 @@ function _init_strang_sub_solver(
         end
         jvp_fn! = MODE === :reversible ? _mt_rev_dg_jvp! : _mt_diss_dg_jvp!
         J_proto = _build_strang_sparse_prototype(model, jvp_fn!)
+        params.jac_coloring = _color_sparse_columns(
+            J_proto.colptr, J_proto.rowval, size(J_proto, 1), size(J_proto, 2))
         prob = GeometricSolvers.NonlinearProblem(
             _strang_sub_residual!, _strang_sub_sparse_jac!; jacobian_prototype = J_proto)
         nl_method = GeometricSolvers.Newton(; linsolve = linsolve)
@@ -2218,14 +2237,16 @@ function _build_solver(
         zeros(T, n),
         dt_T,
         is_mf ? Vector{T}() : zeros(T, n),
-        is_mf ? Vector{T}() : Vector{T}(undef, n)
+        is_mf ? Vector{T}() : Vector{T}(undef, n),
+        _empty_coloring()
     )
     diss_params = _StrangSubstepParams{T, typeof(model), :dissipative}(
         model,
         zeros(T, n),
         dt_T * inv(convert(T, 2)),
         is_mf ? Vector{T}() : zeros(T, n),
-        is_mf ? Vector{T}() : Vector{T}(undef, n)
+        is_mf ? Vector{T}() : Vector{T}(undef, n),
+        _empty_coloring()
     )
 
     x_init = zeros(T, n)::Vector{T}

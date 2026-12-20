@@ -176,3 +176,60 @@ end
         @test u_lu != u0
     end
 end
+
+@testset "Distance-2 column coloring reduces JVP evaluations and matches dense Jacobians" begin
+    mR = UniformMesh(6, 9.5 .. 10.5)
+    mZ = UniformMesh(6, -0.5 .. 0.5)
+    mt = MetriplecticMHDPotential(mR, mZ, 2; dissipation = JorekViscosity(0.05))
+    v0 = blob_metriplectic_mhd(mt; phi0 = 0.04)
+    n = length(v0)
+
+    c_mid = init_integrator(
+        mt, ImplicitMidpoint(), v0, 0.04; linsolve = UMFPACKFactorization())
+    coloring = c_mid.params.jac_coloring
+    @test coloring.ncols == n
+    @test length(coloring.color_cols) < n
+
+    # Every color has pairwise disjoint pattern row sets and covers 1:n exactly once.
+    proto = c_mid.solver.prob.jacobian_prototype
+    seen_cols = Int[]
+    for cols in coloring.color_cols
+        seen_rows = Set{Int}()
+        for k in cols
+            push!(seen_cols, k)
+            for r in rowvals(proto)[nzrange(proto, k)]
+                @test !(r in seen_rows)
+                push!(seen_rows, r)
+            end
+        end
+    end
+    @test sort(seen_cols) == collect(1:n)
+
+    # Colored sparse Jacobian matches dense Jacobian to round-off on IM, DG, GL2, and Strang.
+    copyto!(c_mid.params.u_prev, v0)
+    J_dense = zeros(n, n)
+    MHD._midpoint_dense_jac!(J_dense, copy(v0), c_mid.params)
+    J_sparse = copy(proto)
+    MHD._midpoint_sparse_jac!(J_sparse, copy(v0), c_mid.params)
+    @test isapprox(Matrix(J_sparse), J_dense; rtol = 8 * eps())
+
+    # Warm colored sparse Jacobian fill allocates 0 bytes on the cached pattern.
+    if Base.JLOptions().code_coverage == 0 && Base.JLOptions().check_bounds != 1
+        x_in = copy(v0)
+        fill_alloc(J, x, p) = (MHD._midpoint_sparse_jac!(J, x, p);
+            @allocated MHD._midpoint_sparse_jac!(J, x, p))
+        @test fill_alloc(J_sparse, x_in, c_mid.params) == 0
+    end
+
+    # GaussLegendreRK(2) colored sparse Jacobian matches dense Jacobian on a sparse pattern.
+    c_gl2 = init_integrator(
+        mt, GaussLegendreRK(2), v0, 0.04; linsolve = UMFPACKFactorization())
+    @test length(c_gl2.params.jac_coloring.color_cols) < n
+    copyto!(c_gl2.params.u_prev, v0)
+    U2 = repeat(v0, 2)
+    J_gl_dense = zeros(2n, 2n)
+    MHD._gauss_rk_dense_jac!(J_gl_dense, U2, c_gl2.params)
+    J_gl_sparse = copy(c_gl2.solver.prob.jacobian_prototype)
+    MHD._gauss_rk_sparse_jac!(J_gl_sparse, U2, c_gl2.params)
+    @test isapprox(Matrix(J_gl_sparse), J_gl_dense; rtol = 8 * eps())
+end

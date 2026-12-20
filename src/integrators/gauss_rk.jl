@@ -104,6 +104,7 @@ mutable struct _GaussRKParams{S, T, M <: AbstractFieldModel}
     e_k::Vector{T}
     col_m::Vector{T}
     col_jr::Vector{T}
+    jac_coloring::_SparseColumnColoring
 end
 
 @inline function _check_params_no_alias(
@@ -210,6 +211,7 @@ function _gauss_rk_sparse_jac!(
         p::_GaussRKParams{S, T}
 ) where {S, T}
     n = length(p.u_prev)
+    N = S * n
     e_k = p.e_k
     col_m = p.col_m
     col_jr = p.col_jr
@@ -219,41 +221,108 @@ function _gauss_rk_sparse_jac!(
     rowval = J.rowval
     nzval = J.nzval
 
+    # Fast path: all S stages share the cached single-stage column coloring, so each color evaluates
+    # `mass_apply!` once and `jvp!` once per stage.
+    all_shared = true
+    for q in 1:S
+        if !_coloring_matches(p.jac_coloring, J, N, n, (q - 1) * n)
+            all_shared = false
+            break
+        end
+    end
+
     fill!(e_k, zero(T))
-    for k in 1:n
-        @inbounds e_k[k] = one(T)
-        mass_apply!(col_m, p.model, e_k)
+    if all_shared
+        coloring = p.jac_coloring
+        color_cols = coloring.color_cols
+        row_covered = coloring.row_covered
+        fill!(row_covered, 0)
+        for (c, cols) in enumerate(color_cols)
+            @inbounds for k in cols
+                e_k[k] = one(T)
+            end
+            mass_apply!(col_m, p.model, e_k)
+            for q in 1:S
+                off_q = (q - 1) * n
+                Uq = view(U, (off_q + 1):(off_q + n))
+                jvp!(col_jr, p.model, Uq, e_k)
+                stamp = (c - 1) * S + q
+                @inbounds for k in cols
+                    gcol = off_q + k
+                    for idx in colptr[gcol]:(colptr[gcol + 1] - 1)
+                        grow = rowval[idx]
+                        p_stage = (grow - 1) ÷ n + 1
+                        r = grow - (p_stage - 1) * n
+                        nzval[idx] = _gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)
+                        row_covered[grow] = stamp
+                    end
+                end
+                cmax = zero(T)
+                @inbounds for p_stage in 1:S, r in 1:n
+
+                    cmax = max(cmax, abs(_gauss_rk_entry(
+                        A, dt, col_m, col_jr, p_stage, q, r)))
+                end
+                tol = _sparse_miss_tol(N, cmax)
+                @inbounds for p_stage in 1:S
+                    row_off = (p_stage - 1) * n
+                    for r in 1:n
+                        if row_covered[row_off + r] != stamp &&
+                           abs(_gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)) > tol
+                            _throw_sparse_pattern_miss(off_q + first(cols))
+                        end
+                    end
+                end
+            end
+            @inbounds for k in cols
+                e_k[k] = zero(T)
+            end
+        end
+    else
         for q in 1:S
             off_q = (q - 1) * n
             Uq = view(U, (off_q + 1):(off_q + n))
-            jvp!(col_jr, p.model, Uq, e_k)
-            gcol = off_q + k
-            range = colptr[gcol]:(colptr[gcol + 1] - 1)
-            @inbounds for idx in range
-                grow = rowval[idx]
-                p_stage = (grow - 1) ÷ n + 1
-                r = grow - (p_stage - 1) * n
-                nzval[idx] = _gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)
-            end
-            # The whole column gcol, every stage block, against the pattern entries
-            cmax = zero(T)
-            @inbounds for p_stage in 1:S
-                for r in 1:n
-                    v = abs(_gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r))
-                    cmax = max(cmax, v)
+            coloring = _resolve_coloring(p.jac_coloring, J, N, n, off_q)
+            color_cols = coloring.color_cols
+            row_covered = coloring.row_covered
+            fill!(row_covered, 0)
+            for (c, cols) in enumerate(color_cols)
+                @inbounds for k in cols
+                    e_k[k] = one(T)
+                end
+                mass_apply!(col_m, p.model, e_k)
+                jvp!(col_jr, p.model, Uq, e_k)
+                @inbounds for k in cols
+                    e_k[k] = zero(T)
+                end
+                @inbounds for k in cols
+                    gcol = off_q + k
+                    for idx in colptr[gcol]:(colptr[gcol + 1] - 1)
+                        grow = rowval[idx]
+                        p_stage = (grow - 1) ÷ n + 1
+                        r = grow - (p_stage - 1) * n
+                        nzval[idx] = _gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)
+                        row_covered[grow] = c
+                    end
+                end
+                cmax = zero(T)
+                @inbounds for p_stage in 1:S, r in 1:n
+
+                    cmax = max(cmax, abs(_gauss_rk_entry(
+                        A, dt, col_m, col_jr, p_stage, q, r)))
+                end
+                tol = _sparse_miss_tol(N, cmax)
+                @inbounds for p_stage in 1:S
+                    row_off = (p_stage - 1) * n
+                    for r in 1:n
+                        if row_covered[row_off + r] != c &&
+                           abs(_gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)) > tol
+                            _throw_sparse_pattern_miss(off_q + first(cols))
+                        end
+                    end
                 end
             end
-            tol = _sparse_miss_tol(S * n, cmax)
-            n_above = 0
-            @inbounds for p_stage in 1:S
-                for r in 1:n
-                    v = abs(_gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r))
-                    n_above += v > tol
-                end
-            end
-            _count_above(nzval, range, tol) == n_above || _throw_sparse_pattern_miss(gcol)
         end
-        @inbounds e_k[k] = zero(T)
     end
     return J
 end
@@ -333,7 +402,8 @@ function _build_solver(
         stage_res,
         e_k,
         col_m,
-        col_jr
+        col_jr,
+        _empty_coloring()
     )
     x_init = zeros(T, N)
     solver = _init_step_solver(

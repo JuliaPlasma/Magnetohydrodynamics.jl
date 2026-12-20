@@ -11,6 +11,16 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **Distance-2 column coloring for sparse UMFPACK Jacobian assembly.**
+  - `_jac_from_jvp!` (`ImplicitMidpoint` and `DiscreteGradient`), `_gauss_rk_sparse_jac!`
+    (`GaussLegendreRK`), and `_strang_sub_sparse_jac!` (`MetriplecticStrangSplitting`) now color
+    the sparsity pattern of `jacobian_prototype` once at solver initialization using greedy
+    distance-2 column coloring (`_SparseColumnColoring`) and evaluate one JVP per color instead of
+    one per state degree of freedom.
+  - Uncovered rows of each colored JVP are checked against `_sparse_miss_tol` so off-pattern
+    nonzeros continue to raise `ArgumentError`, and dense patterns fall back to one column per
+    color with zero allocation on cached warm evaluations.
+
 - **`MetriplecticMHDPotential` and the two Clebsch models share their load kernels, helpers and
   invariants.** The four thermodynamic load kernels, the `S_m` wrapper, the work-type scratch,
   the pin-wall predicates, `project_constraints!`, the sparse Jacobian prototypes, the blob
