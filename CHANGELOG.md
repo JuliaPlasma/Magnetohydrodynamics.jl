@@ -20,9 +20,35 @@ so that a compat-only bump can be told apart from an interface change.
   matrices in the working precision `T`, where the copy decomposed them in `Float64` and rounded
   to `T`. Results in `Float64` are unchanged bit for bit. In `Float32` they move by round-off, by
   at most `0.21 * eps(Float32) * max(‖result‖, 1)` in norm on the six models at 8 × 7 cells,
-  degree 2, and PCG iteration counts can change. A `Float16` basis gets its eigenbasis computed
-  in `Float32` and rounded, where the copy computed it in `Float64`; no test runs a model in
-  `Float16`. The exported names and their documented signatures are unchanged.
+  degree 2, and PCG iteration counts can change. One `Float32` solve is less accurate than with
+  the copy, more so on finer meshes: against a dense `Float64` solve of the same Galerkin system,
+  its relative error is up to 19 `eps(Float32)` on 6 × 5 cells and up to 96 on 16 × 16 cells,
+  for degree 1 to 3 and domains scaled by `1e-8` to `1e8`, where the copy stays within 2. The
+  solve preconditions an iteration, so a less accurate solve moves the iteration count, and the
+  converged result only within the tolerance of that iteration. A `Float16` basis gets its
+  eigenbasis computed in `Float32` and rounded, where the copy computed it in `Float64`; no test
+  runs a model in `Float16`. The exported names and their documented signatures are unchanged.
+
+- **`MetriplecticMHDPotential` and the two Clebsch models share their load kernels, helpers and
+  invariants.** The four thermodynamic load kernels, the `S_m` wrapper, the work-type scratch,
+  the pin-wall predicates, `project_constraints!`, the sparse Jacobian prototypes, the blob
+  projection, the bracket check and the common part of `invariants` have one definition each
+  for `MetriplecticMHDPotential`, `MetriplecticMHDClebsch` and `MetriplecticMHDAugmentedClebsch`,
+  in `src/models/metriplectic_clebsch_mhd.jl`; about 690 repeated lines of source are gone. The
+  shared code is the Clebsch code, so `MetriplecticMHDPotential` changes in two places, both by
+  round-off: `residual!`, `jvp!` and `invariants` compute the temperature and the internal
+  energy in the log form of the Clebsch models, `exp(log V + log m + (γ - 1) (s + log m))` for
+  the internal energy, instead of the power form `V m^γ exp((γ - 1) s)`; and `invariants`
+  computes the kinetic energy with the overflow-safe scaled dot product of the Clebsch models.
+  `verify_structure` moves with them: on the graded `8×8` state of
+  `multi_blob_metriplectic_mhd`, its finite-difference `jvp_error` rises from 126 to 130
+  `eps(Float64)`, past the default `rtol = 128 * eps(T)` (the floor of K44), so the test of that
+  state passes `rtol = 256 * eps(T)`. The Clebsch models compute what they computed before for
+  `Float32` and `Float64`. For an element type wider than `Float64`, such as `BigFloat`, the
+  scaled dot of the shared `invariants` accumulates at model precision, so the kinetic energy of
+  all three models, and the energy with it, is no longer rounded to `Float64`. Without
+  dissipation their hot paths still skip the mass solves of the projected derivatives, which a
+  new test checks. The exported names and their documented signatures are unchanged.
 
 - **One elliptic PCG and one congruent preconditioner core for the toroidal and metriplectic
   models.** `ToroidalMHDPotential`, `ToroidalMHDClebsch`, `MetriplecticMHDPotential`,
