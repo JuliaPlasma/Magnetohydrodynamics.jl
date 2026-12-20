@@ -147,8 +147,9 @@ so that a compat-only bump can be told apart from an interface change.
   `scripts/run_all_examples.jl` model group name from `dissipative_mhd` to `toroidal_mhd`.
 
 - **Dependency compatibility.** `[compat]` in `Project.toml` and `scripts/Project.toml` is
-  `PoissonSolvers = "0.12"`, `SimpleSplines = "0.9"` and `GeometricBase = "0.15.7"`; the
-  Dirichlet Poisson entry above raises `PoissonSolvers` in `Project.toml` to `"0.12.1"`.
+  `SimpleSplines = "0.9"` and `GeometricBase = "0.15.7"`, and `PoissonSolvers` is `"0.12.1"` in
+  `Project.toml`, for the `eigtype` keyword of the Dirichlet Poisson entry above, and `"0.12"` in
+  `scripts/Project.toml`.
   SimpleSplines 0.8.1 bounds the quadrature tuple of `TensorProductQuadrature`, which removes the
   five Julia 1.14 JET reports in this package's SimpleSplines calls. SimpleSplines 0.9 takes
   `nbasis` from GeometricBase and requires GeometricBase 0.15.7, which is therefore the floor here
