@@ -1243,3 +1243,19 @@
   apply is caught.
 - **kind:** missing test
 - **found:** 2026-12-20 (Dirichlet Poisson solve from PoissonSolvers, critic review)
+
+### K103 · A `BigFloat` model on a domain outside the range of `Float64` gets no usable Dirichlet Poisson solver
+
+- **location:** `src/solvers/elliptic_pcg.jl` `function _build_elliptic_pcg_workspace(`
+- **evidence:** For an element type that LAPACK does not support, such as `BigFloat`, the three
+  `PoissonSolvers.SplineOperator2DEigen` constructions decompose the 1D mass and stiffness
+  matrices in `Float64`. Their entries and the generalised eigenvalues scale as `h` and `1/L^2`,
+  so on a domain far outside the range of `Float64` the decomposition fails. For
+  `MetriplecticMHDPotential` on `4×4` cells of `[9.5, 10.5] × [-0.5, 0.5]` scaled by `s`, degree
+  2, `BigFloat` at precision 128: `s = 1e-150` builds and one solve agrees with a dense `BigFloat`
+  Galerkin solve to 4 `eps(Float64)`; `s = 1e-160` raises `PosDefException`; `s = 1e160` builds,
+  with a relative error of one solve of about `1.6e10 * eps(Float64)`; `s = 1e200` builds with
+  non-finite factors.
+- **kind:** found late
+- **found:** 2026-12-20 (Dirichlet Poisson solve from PoissonSolvers, fix round 1; the user
+  decides `Float64` factors for each `T` that is not `LinearAlgebra.BlasReal`)

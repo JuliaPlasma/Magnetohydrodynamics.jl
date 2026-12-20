@@ -64,7 +64,10 @@ function _build_elliptic_pcg_workspace(
     E_Z_T = SparseArrays.SparseMatrixCSC{T, Int}(transpose(E_Z))
     inv_R2_nodes = T[inv(r * r) for r in R_nodes_d]
 
-    ps = PoissonSolvers.SplineOperator2DEigen(b_dir)
+    # LAPACK's real eigensolvers take only Float32 and Float64 (LinearAlgebra.BlasReal, which is
+    # not public); any other T, such as BigFloat, decomposes in Float64.
+    ps = PoissonSolvers.SplineOperator2DEigen(
+        b_dir; eigtype = T <: Union{Float32, Float64} ? T : Float64)
     return _EllipticPCGWorkspace{T}(
         ps,
         E_R,
@@ -514,7 +517,10 @@ function _congruent_pc_parts(
 
     b_free = SimpleSplines.basis(model.space.dynamical.m)
     b_dir = SimpleSplines.basis(model.space.algebraic.phi)
-    ps = PoissonSolvers.SplineOperator2DEigen(b_dir)
+    # LAPACK's real eigensolvers take only Float32 and Float64 (LinearAlgebra.BlasReal, which is
+    # not public); any other T, such as BigFloat, decomposes in Float64.
+    ps = PoissonSolvers.SplineOperator2DEigen(
+        b_dir; eigtype = T <: Union{Float32, Float64} ? T : Float64)
 
     nR_f, nZ_f = size(b_free)
     nR_d, nZ_d = size(b_dir)

@@ -228,7 +228,10 @@ function _build_vel_pcg_workspace(
     E_Z = _build_1d_collocation(bZ_f, Z_nodes_d)
     E_Z_T = SparseArrays.SparseMatrixCSC{T, Int}(transpose(E_Z))
 
-    ps = PoissonSolvers.SplineOperator2DEigen(b_dir)
+    # LAPACK's real eigensolvers take only Float32 and Float64 (LinearAlgebra.BlasReal, which is
+    # not public); any other T, such as BigFloat, decomposes in Float64.
+    ps = PoissonSolvers.SplineOperator2DEigen(
+        b_dir; eigtype = T <: Union{Float32, Float64} ? T : Float64)
     return _VelPCGWorkspace{T}(
         ps,
         E_R,
