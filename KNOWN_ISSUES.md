@@ -1215,7 +1215,7 @@
   Against a dense `Float64` solve of the same Galerkin system, on a Dirichlet basis
   `[9.5, 10.5] × [-0.5, 0.5]` scaled by `1e-8` to `1e8`, degree 1 to 3, the relative error of one
   solve is up to 5 `eps(Float32)` on `2×2` cells, 19 on `6×5` and 96 on `16×16`; a decomposition
-  in `Float64` rounded to `Float32` stays within 2. The solve preconditions the elliptic PCG and
+  in `Float64` rounded to `Float32` stays within 2.5. The solve preconditions the elliptic PCG and
   the congruent preconditioners, so the error moves iteration counts, and converged results only
   within the iteration tolerance.
 - **kind:** found late
@@ -1246,11 +1246,12 @@
 
 ### K103 · A `BigFloat` model on a domain outside the range of `Float64` gets no usable Dirichlet Poisson solver
 
-- **location:** `src/solvers/elliptic_pcg.jl` `function _build_elliptic_pcg_workspace(`
-- **evidence:** For an element type that LAPACK does not support, such as `BigFloat`, the three
-  `PoissonSolvers.SplineOperator2DEigen` constructions decompose the 1D mass and stiffness
-  matrices in `Float64`. Their entries and the generalised eigenvalues scale as `h` and `1/L^2`,
-  so on a domain far outside the range of `Float64` the decomposition fails. For
+- **location:** `src/solvers/elliptic_pcg.jl` `function _dirichlet_poisson_operator(`
+- **evidence:** For an element type that LAPACK does not support, such as `BigFloat`,
+  `_dirichlet_poisson_operator` builds the `PoissonSolvers.SplineOperator2DEigen` of all three
+  Poisson solvers and decomposes the 1D mass and stiffness matrices in `Float64`. Their entries
+  and the generalised eigenvalues scale as `h` and `1/L^2`, so on a domain far outside the range
+  of `Float64` the decomposition fails. For
   `MetriplecticMHDPotential` on `4×4` cells of `[9.5, 10.5] × [-0.5, 0.5]` scaled by `s`, degree
   2, `BigFloat` at precision 128: `s = 1e-150` builds and one solve agrees with a dense `BigFloat`
   Galerkin solve to 4 `eps(Float64)`; `s = 1e-160` raises `PosDefException`; `s = 1e160` builds,

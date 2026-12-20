@@ -26,7 +26,7 @@ so that a compat-only bump can be told apart from an interface change.
   degree 2, and PCG iteration counts can change. One `Float32` solve is less accurate than with
   the copy, more so on finer meshes: against a dense `Float64` solve of the same Galerkin system,
   its relative error is up to 19 `eps(Float32)` on 6 × 5 cells and up to 96 on 16 × 16 cells,
-  for degree 1 to 3 and domains scaled by `1e-8` to `1e8`, where the copy stays within 2. The
+  for degree 1 to 3 and domains scaled by `1e-8` to `1e8`, where the copy stays within 2.5. The
   solve preconditions an iteration, so a less accurate solve moves the iteration count, and the
   converged result only within the tolerance of that iteration. The exported names and their
   documented signatures are unchanged.

@@ -48,6 +48,16 @@ function _build_1d_collocation(
     return SparseArrays.sparse(I_idx, J_idx, V_val, n_pts, n_bas)
 end
 
+# The Dirichlet Poisson operator on b_dir. LAPACK's real eigensolvers take only Float32 and
+# Float64 (LinearAlgebra.BlasReal, which is not public); any other T, such as BigFloat,
+# decomposes in Float64.
+function _dirichlet_poisson_operator(
+        b_dir::SimpleSplines.TensorProductBasis{T, 2}
+) where {T}
+    return PoissonSolvers.SplineOperator2DEigen(
+        b_dir; eigtype = T <: Union{Float32, Float64} ? T : Float64)
+end
+
 function _build_elliptic_pcg_workspace(
         b_free::SimpleSplines.TensorProductBasis{T, 2},
         b_dir::SimpleSplines.TensorProductBasis{T, 2}
@@ -64,10 +74,7 @@ function _build_elliptic_pcg_workspace(
     E_Z_T = SparseArrays.SparseMatrixCSC{T, Int}(transpose(E_Z))
     inv_R2_nodes = T[inv(r * r) for r in R_nodes_d]
 
-    # LAPACK's real eigensolvers take only Float32 and Float64 (LinearAlgebra.BlasReal, which is
-    # not public); any other T, such as BigFloat, decomposes in Float64.
-    ps = PoissonSolvers.SplineOperator2DEigen(
-        b_dir; eigtype = T <: Union{Float32, Float64} ? T : Float64)
+    ps = _dirichlet_poisson_operator(b_dir)
     return _EllipticPCGWorkspace{T}(
         ps,
         E_R,
@@ -162,7 +169,7 @@ end
         out::Matrix{T},
         D::Matrix{T},
         tmp_ps::Matrix{T},
-        ps,
+        ps::PoissonSolvers.SplineOperator2DEigen{T},
         rhs::Matrix{T}
 ) where {T}
     @inbounds for idx in eachindex(tmp_ps, D, rhs)
@@ -517,10 +524,7 @@ function _congruent_pc_parts(
 
     b_free = SimpleSplines.basis(model.space.dynamical.m)
     b_dir = SimpleSplines.basis(model.space.algebraic.phi)
-    # LAPACK's real eigensolvers take only Float32 and Float64 (LinearAlgebra.BlasReal, which is
-    # not public); any other T, such as BigFloat, decomposes in Float64.
-    ps = PoissonSolvers.SplineOperator2DEigen(
-        b_dir; eigtype = T <: Union{Float32, Float64} ? T : Float64)
+    ps = _dirichlet_poisson_operator(b_dir)
 
     nR_f, nZ_f = size(b_free)
     nR_d, nZ_d = size(b_dir)
