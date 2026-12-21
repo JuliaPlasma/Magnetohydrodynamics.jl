@@ -18,8 +18,8 @@ so that a compat-only bump can be told apart from an interface change.
     with `LinearAlgebra.norm` (widened to `Float32` for `Float16`), `all(isfinite, ...)`,
     `maximum(abs, ...)`, and direct IEEE division while preserving 0-byte warm allocations and
     `Float64`/`Float32`/`Float16`/subnormal behaviour.
-  - Removed strictly unreachable guards in the positivity solvers, viscous Rayleigh–Ritz
-    projection, `MetriplecticStrangSplitting` `step!` (closing K85), and `thermodynamics.jl`, and
+  - Removed strictly unreachable guards in the positivity solvers, `_viscous_substep_core!`,
+    `MetriplecticStrangSplitting` `step!` (closing K85), and `thermodynamics.jl`, and
     factored the repeated failure `NamedTuple` literals of `logmean_heat_step!`,
     `dual_mass_heat_step!`, and `_viscous_substep_core!` into `@inline` helpers with the same field
     names and order.

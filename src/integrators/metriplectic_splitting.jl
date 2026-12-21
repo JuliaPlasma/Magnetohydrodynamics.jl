@@ -229,7 +229,15 @@ function _viscous_rayleigh_ritz_project!(
     _viscous_apply_lhs!(w1, model, q1, dt)
     a11 = convert(T, LinearAlgebra.dot(q1, w1))
     b1 = convert(T, LinearAlgebra.dot(q1, b_rhs))
+    if !(isfinite(a11) && a11 > zero(T) && isfinite(b1))
+        fill!(phi_out, zero(T))
+        return 0
+    end
     c1_1d = b1 / a11
+    if !isfinite(c1_1d)
+        fill!(phi_out, zero(T))
+        return 0
+    end
 
     # Modified Gram-Schmidt with one re-orthogonalization pass against q1
     n_tilde = convert(T, LinearAlgebra.norm(phi_tilde))

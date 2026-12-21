@@ -1244,3 +1244,36 @@
 - **kind:** found late
 - **found:** 2026-12-20 (Dirichlet Poisson solve from PoissonSolvers, fix round 1; the user
   decides `Float64` factors for each `T` that is not `LinearAlgebra.BlasReal`)
+
+### K104 · No test covers the two reachable `a11`/`c1_1d` zero-fill guards of `_viscous_rayleigh_ritz_project!`
+
+- **location:** `src/integrators/metriplectic_splitting.jl`
+  `if !(isfinite(a11) && a11 > zero(T) && isfinite(b1))`
+- **evidence:** Removing `if !(isfinite(a11) && a11 > zero(T) && isfinite(b1))` or
+  `if !isfinite(c1_1d)` in `_viscous_rayleigh_ritz_project!` passes the existing splitting suite,
+  although both branches are reachable. On a 4×4 `p = 1` `MetriplecticMHDPotential` with
+  `eta = nextfloat(0.0)`, `m = nextfloat(0.0)`, `stilde = 2.45e-321`, `phi = 1.0`, and
+  `dt = nextfloat(0.0)`, `a11 == 0.0` and `b1 == 0.0`, so deleting the first guard yields
+  `c1_1d = 0.0 / 0.0 = NaN` and changes `viscous_substep!(...; rayleigh_ritz = true)` from
+  `(converged = true, status = SUCCESS, rayleigh_ritz_dim = 0)` to
+  `(converged = false, status = NONFINITE, rayleigh_ritz_dim = 1)`. Calling
+  `_viscous_rayleigh_ritz_project!` directly with `a11 ≈ 7.59e-299` and `b1 = 3.0e300` yields
+  `c1_1d = Inf`, which the second guard catches and converts to `rayleigh_ritz_dim = 0` with zero
+  `phi_out`.
+- **kind:** missing test
+- **found:** 2026-12-21 (splitting and positivity guard cleanup, pre-critic verification; tests
+  are kept byte-identical in that cleanup)
+
+### K105 · `_viscous_eval_heat_res!` forms `0 * Inf = NaN` in `lin_ssq` when a cell's `wi` underflows to zero with `rlog > half`
+
+- **location:** `src/integrators/metriplectic_splitting.jl` `glin_out[idx] = convert(T, Inf)`
+- **evidence:** When `qi > zero(T)` and `rlog > half`, `_viscous_eval_heat_res!` writes
+  `glin_out[idx] = convert(T, Inf)` and sets `lin_inf = true` only when `wi > zero(T)`. When
+  `q_load` spans extreme scales (such as `1.0e308` and `nextfloat(0.0)`),
+  `wi = ldexp(qi, -k_q) / q_norm_s` underflows to `zero(T)` at the small-load cell while another
+  cell sets `max_lin > zero(T)` with `lin_inf == false`. The `lin_ssq` loop at
+  `v = (wi * glin_out[idx]) / max_lin` then evaluates `0.0 * Inf = NaN`, poisoning `rn_lin_rel`.
+  Arithmetic reproduction confirmed `wi == 0.0` with `lin_inf == false`; an end-to-end
+  `viscous_substep!` witness has not been run.
+- **kind:** not verified
+- **found:** 2026-12-21 (splitting and positivity guard cleanup, pre-critic verification)
