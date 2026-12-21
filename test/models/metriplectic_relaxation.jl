@@ -242,9 +242,15 @@ function (::_TestBoolHDualPot{T})(X, z) where {T}
            zero(T)
 end
 
-struct _TestBoolDualGrad{T <: AbstractFloat} end
-function (::_TestBoolDualGrad{T})(X, z) where {T}
-    return X[1] isa ForwardDiff.Dual ? (true, zero(T)) : (zero(T), zero(T))
+struct _TestBoolDualGrad{T <: AbstractFloat}
+    second::Bool
+end
+_TestBoolDualGrad{T}() where {T <: AbstractFloat} = _TestBoolDualGrad{T}(false)
+function (g::_TestBoolDualGrad{T})(X, z) where {T}
+    if X[1] isa ForwardDiff.Dual
+        return g.second ? (zero(T), true) : (true, zero(T))
+    end
+    return (zero(T), zero(T))
 end
 
 struct _TestConcreteGrad{T <: AbstractFloat} end
@@ -1051,9 +1057,18 @@ function _test_sdc_validation(::Type{T}) where {T <: AbstractFloat}
             eta = _TestSDCFn(:eta, convert(T, 1e-4), -convert(T, 1e4)),
             zeta_b = zero_sdc, alpha = zero_sdc, symmetrize = true))
     u = _nontrivial_mt_state(model_ideal)
-    _check_residual_throws(
-        r"^ArgumentError: StateDependentClosure: eta\(z\) returned negative",
-        m_neg_rt, u)
+    re_neg_eta = r"^ArgumentError: StateDependentClosure: eta\(z\) returned negative"
+    _check_residual_throws(re_neg_eta, m_neg_rt, u)
+    jv_neg = similar(u)
+    v_neg = _det_perturbation(model_ideal, 408)
+    _check_throws(re_neg_eta, () -> jvp!(jv_neg, m_neg_rt, u, v_neg))
+    m_neg_rt_unsym = _make_model(
+        mR, mZ, 2;
+        dissipation = StateDependentClosure(
+            eta = _TestSDCFn(:eta, convert(T, 1e-4), -convert(T, 1e4)),
+            zeta_b = zero_sdc, alpha = zero_sdc, symmetrize = false))
+    _check_residual_throws(re_neg_eta, m_neg_rt_unsym, u)
+    _check_throws(re_neg_eta, () -> jvp!(jv_neg, m_neg_rt_unsym, u, v_neg))
 
     # Concrete-float-only callbacks rejected at setup; constant scalar callbacks remain valid
     re_dual_eta = r"^ArgumentError: StateDependentClosure: eta\(z\) must accept generic Number \(dual\).*ForwardDiff\.Dual"
@@ -1078,6 +1093,18 @@ function _test_sdc_validation(::Type{T}) where {T <: AbstractFloat}
             mR, mZ, 2;
             dissipation = StateDependentClosure(
                 eta = _TestSDCFn(:bool_dual, convert(T, 1e-4), zero(T)))))
+    _check_throws(
+        r"^ArgumentError: StateDependentClosure: zeta_b\(z\) must return a Real \(not Bool\) or dual scalar on dual inputs",
+        () -> _make_model(
+            mR, mZ, 2;
+            dissipation = StateDependentClosure(
+                zeta_b = _TestSDCFn(:bool_dual, convert(T, 1e-4), zero(T)))))
+    _check_throws(
+        r"^ArgumentError: StateDependentClosure: alpha\(z\) must return a Real \(not Bool\) or dual scalar on dual inputs",
+        () -> _make_model(
+            mR, mZ, 2;
+            dissipation = StateDependentClosure(
+                alpha = _TestSDCFn(:bool_dual, convert(T, 1e-4), zero(T)))))
 
     m_const_sdc = _make_model(
         mR, mZ, 2;
@@ -1169,7 +1196,8 @@ end
     @_check inv1.entropy > inv0.entropy
 
     _check_forwarddiff_jvp(model_sym, u, u_step, v, dt)
-    return nothing
+    _check_forwarddiff_jvp(model_unsym, u, u_step, v, dt)
+    return u_step
 end
 
 function _test_sdc_laws(::Type{T}) where {T <: AbstractFloat}
@@ -1193,7 +1221,7 @@ function _test_sdc_laws(::Type{T}) where {T <: AbstractFloat}
     closure_unsym = StateDependentClosure(
         eta = eta_fn, zeta_b = zero_sdc, alpha = zero_sdc; symmetrize = false)
     model_unsym = _make_model(mR, mZ, 2; dissipation = closure_unsym)
-    _test_sdc_concrete(model_sym, model_unsym, model_ideal, u, v)
+    u_step = _test_sdc_concrete(model_sym, model_unsym, model_ideal, u, v)
 
     # zeta_b-only branch (eta === nothing, alpha === nothing) at p = 2 and p = 1
     zb_only_fn = _TestSDCFn(:zb, convert(T, 5e-3), convert(T, 10.0))
@@ -1216,7 +1244,7 @@ function _test_sdc_laws(::Type{T}) where {T <: AbstractFloat}
             eta = _TestSDCFn(:real_typed, convert(T, 1e-4), convert(T, 2.0)),
             zeta_b = _TestSDCFn(:real_typed, convert(T, 1e-4), convert(T, 1.5)),
             alpha = _TestSDCFn(:real_typed, convert(T, 2e-6), convert(T, 0.5))))
-    _check_forwarddiff_jvp(m_real_sdc, u, u, v, dt_ext)
+    _check_forwarddiff_jvp(m_real_sdc, u, u_step, v, dt_ext)
 
     m_math_sdc = _make_model(
         mR, mZ, 2;
@@ -1224,7 +1252,7 @@ function _test_sdc_laws(::Type{T}) where {T <: AbstractFloat}
             eta = _TestSDCFn(:atan_asin, convert(T, 1e-4), zero(T)),
             zeta_b = _TestSDCFn(:atan_asin, convert(T, 1e-4), zero(T)),
             alpha = _TestSDCFn(:atan_asin, convert(T, 2e-6), zero(T))))
-    _check_forwarddiff_jvp(m_math_sdc, u, u, v, dt_ext)
+    _check_forwarddiff_jvp(m_math_sdc, u, u_step, v, dt_ext)
 
     m_nested_sdc = _make_model(
         mR, mZ, 2;
@@ -1232,7 +1260,7 @@ function _test_sdc_laws(::Type{T}) where {T <: AbstractFloat}
             eta = _TestSDCFn(:nested_fd, convert(T, 1e-4), zero(T)),
             zeta_b = _TestSDCFn(:nested_fd, convert(T, 1e-4), zero(T)),
             alpha = _TestSDCFn(:nested_fd, convert(T, 2e-6), zero(T))))
-    _check_forwarddiff_jvp(m_nested_sdc, u, u, v, dt_ext)
+    _check_forwarddiff_jvp(m_nested_sdc, u, u_step, v, dt_ext)
     return nothing
 end
 
@@ -1991,7 +2019,33 @@ function _test_cdp_custom_and_sol_guards(::Type{T}, mR, mZ) where {T <: Abstract
             mR, mZ, 2;
             dissipation = ConvexDissipationPotential(
                 _TestCustomPot(:quartic, convert(T, 0.01), convert(T, 0.02));
-                gradient = _TestBoolDualGrad{T}())))
+                gradient = _TestBoolDualGrad{T}(false))))
+    _check_throws(
+        r"^ArgumentError: ConvexDissipationPotential: gradient\(X, z\) must return a 2-tuple of Real \(not Bool\) or dual scalars on dual inputs",
+        () -> _make_model(
+            mR, mZ, 2;
+            dissipation = ConvexDissipationPotential(
+                _TestCustomPot(:quartic, convert(T, 0.01), convert(T, 0.02));
+                gradient = _TestBoolDualGrad{T}(true))))
+    # Direct _eval_potential_flux with outer ForwardDiff.Dual X and plain T z converts z fields to R
+    d_mix = ConvexDissipationPotential(
+        (X, z) -> (z.R + z.Z + z.m + z.stilde + z.varpi + z.phi + z.n + z.T) *
+                  (convert(T, 0.5) * X[1] * X[1] + convert(T, 0.3) * X[2] * X[2]))
+    z_mix = MHD._cdp_state_tuple(
+        convert(T, 10.0), convert(T, 0.25), convert(T, 1.5), convert(T, 0.5),
+        convert(T, 0.1), convert(T, 0.2), convert(T, 0.4), convert(T, 2.0))
+    c_mix = convert(T, 10.0 + 0.25 + 1.5 + 0.5 + 0.1 + 0.2 + 0.4 + 2.0)
+    d_jR_m = ForwardDiff.derivative(
+        s -> MHD._eval_potential_flux(
+            d_mix, (convert(T, 1.5) + s, convert(T, -0.5) + convert(T, 2.0) * s), z_mix)[1],
+        zero(T))
+    d_jZ_m = ForwardDiff.derivative(
+        s -> MHD._eval_potential_flux(
+            d_mix, (convert(T, 1.5) + s, convert(T, -0.5) + convert(T, 2.0) * s), z_mix)[2],
+        zero(T))
+    @_check isapprox(d_jR_m, c_mix; rtol = convert(T, 8) * eps(T))
+    @_check isapprox(d_jZ_m, convert(T, 0.6) * c_mix * convert(T, 2.0);
+        rtol = convert(T, 8) * eps(T))
     # Concrete potential paired with generic analytic gradient is valid (dual inputs only reach gradient)
     m_cg = _make_model(
         mR, mZ, 2;

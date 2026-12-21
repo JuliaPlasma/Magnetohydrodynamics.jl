@@ -1200,3 +1200,46 @@
 - **kind:** found late
 - **found:** 2026-12-20 (Dirichlet Poisson solve from PoissonSolvers, fix round 1; the user
   decides `Float64` factors for each `T` that is not `LinearAlgebra.BlasReal`)
+
+### K110 · Allocation helpers in `test/models/metriplectic_relaxation.jl` take a single warm `@allocated` reading instead of `min_allocated(5, ...)`
+
+- **location:** `test/models/metriplectic_relaxation.jl` `@noinline function _alloc1(`
+- **evidence:** `_alloc1` through `_alloc6` execute one warm-up call followed by a single
+  `@allocated` call rather than taking the minimum of several warm readings through
+  `min_allocated`.
+- **kind:** missing test
+- **found:** 2026-12-21 (ForwardDiff.Dual relaxation AD, critic review)
+
+### K111 · `Float32` JET relaxation hot-path tests skip custom `ConvexDissipationPotential(_jet_pot)`
+
+- **location:** `test/quality/jet.jl` `@testset "JET report_opt on MetriplecticMHDPotential relaxation dissipation hot paths"`
+- **evidence:** Both the isolated `ops` branch and the Dirichlet `cdp_ops = if T === Float64`
+  branch include `ConvexDissipationPotential(_jet_pot)` only when `T === Float64`, omitting it in
+  the `Float32` `else` branches.
+- **kind:** missing test
+- **found:** 2026-12-21 (ForwardDiff.Dual relaxation AD, critic review)
+
+### K112 · Setup-probe non-`Bool` return error strings still read `"Real (not Bool) or dual scalar"` and `"or hyperdual scalar"` although `ForwardDiff.Dual <: Real`
+
+- **location:** `src/models/metriplectic_relaxation.jl` `must return a Real (not Bool) or dual scalar on dual inputs, got $(typeof(val_d))`
+- **evidence:** The four setup-probe return checks in `_probe_sdc_fn` and
+  `_build_metriplectic_workspace` keep the pre-existing `"Real (not Bool) or dual scalar"` and
+  `"Real (not Bool) or hyperdual scalar"` wording anchored by
+  `test/models/metriplectic_relaxation.jl`, even though `ForwardDiff.Dual <: Real` makes
+  `"or dual scalar"` redundant.
+- **kind:** docs
+- **found:** 2026-12-21 (ForwardDiff.Dual relaxation AD, critic review)
+
+### K113 · `StateDependentClosure` and `ConvexDissipationPotential` setup probes accept callbacks returning `ForwardDiff.Dual{Nothing, Bool, 1}` or a foreign-tag `ForwardDiff.Dual`, failing only at runtime
+
+- **location:** `src/models/metriplectic_relaxation.jl` `if !(val_d isa Real) || val_d isa Bool`
+- **evidence:** Because `ForwardDiff.Dual <: Real` and
+  `!(ForwardDiff.Dual{Nothing, Bool, 1} isa Bool)`, setup probes in `_probe_sdc_fn` and
+  `_build_metriplectic_workspace` accept callbacks returning
+  `ForwardDiff.Dual{Nothing, Bool, 1}(true, ForwardDiff.Partials((false,)))` or
+  `ForwardDiff.Dual{ForwardDiff.Tag{_OtherTagProbe, Float64}, Float64, 1}(1.0, ForwardDiff.Partials((0.0,)))`.
+  Calling `jvp!` on a `4×4` `p = 2` `MetriplecticMHDPotential` with either callback throws
+  `ForwardDiff.DualMismatchError` (`Cannot determine ordering of Dual tags Nothing and ForwardDiff.Tag{Magnetohydrodynamics._RelaxDual1, Float64}`
+  and `Cannot determine ordering of Dual tags ForwardDiff.Tag{Magnetohydrodynamics._RelaxDual1, Float64} and ForwardDiff.Tag{_OtherTagProbe, Float64}`).
+- **kind:** found late
+- **found:** 2026-12-21 (ForwardDiff.Dual relaxation AD, critic review)

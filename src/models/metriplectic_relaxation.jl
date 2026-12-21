@@ -146,7 +146,7 @@ end
 
 @inline function _relax_dual2(v::R, d1::R, d2::R) where {R <: Real}
     D1 = _relax_dual1_type(R)
-    T2 = typeof(ForwardDiff.Tag(_RelaxDual2(), D1))
+    T2 = _relax_dual2_tag(R)
     return ForwardDiff.Dual{T2, D1, 1}(
         _relax_dual1(v, d1),
         ForwardDiff.Partials((_relax_dual1(d2, zero(R)),)))
@@ -2189,10 +2189,10 @@ end
 ) where {P, R <: Real}
     z0 = zero(R)
     z_d = _cdp_state_tuple(
-        _relax_dual1(z.R, z0), _relax_dual1(z.Z, z0),
-        _relax_dual1(z.m, z0), _relax_dual1(z.stilde, z0),
-        _relax_dual1(z.varpi, z0), _relax_dual1(z.phi, z0),
-        _relax_dual1(z.n, z0), _relax_dual1(z.T, z0)
+        _relax_dual1(convert(R, z.R), z0), _relax_dual1(convert(R, z.Z), z0),
+        _relax_dual1(convert(R, z.m), z0), _relax_dual1(convert(R, z.stilde), z0),
+        _relax_dual1(convert(R, z.varpi), z0), _relax_dual1(convert(R, z.phi), z0),
+        _relax_dual1(convert(R, z.n), z0), _relax_dual1(convert(R, z.T), z0)
     )
     _, d1 = _relax_dual1_val_deriv(
         R, d.potential((_relax_dual1(X[1], one(R)), _relax_dual1(X[2], z0)), z_d))
