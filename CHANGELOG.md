@@ -13,8 +13,8 @@ so that a compat-only bump can be told apart from an interface change.
 
 - **Migrated the test runner to `ParallelTestRunner` and trimmed redundant test work.**
   - `test/runtests.jl` and `test/Project.toml` now run tests via `ParallelTestRunner` instead of
-    `SafeTestsets`, keeping the existing `core`, `models`, `integrators`, `solvers`, `io`,
-    `quality`, `verification`, and `doctests` groups.
+    `SafeTestsets`, keeping the existing `core`, `quality`, `rmhd`, `slow`, `integrators`,
+    `metriplectic`, `metriplectic2`, and `doctests` groups.
   - Split `test/models/metriplectic_clebsch_mhd.jl` into `metriplectic_clebsch_mhd.jl`,
     `metriplectic_clebsch_convergence.jl`, and `metriplectic_clebsch_jvp_guards.jl` (with shared
     helpers in `test/helpers/metriplectic_clebsch.jl`), and split
@@ -27,8 +27,9 @@ so that a compat-only bump can be told apart from an interface change.
   - Trimmed redundant step counts, mesh sizes, and duplicate fixture setups in `test/io.jl`,
     `test/integrators/sparse_jacobian_pattern.jl`, `test/integrators/rmhd_conservation.jl`,
     `test/solvers/chacon_preconditioner.jl`, `test/models/ideal_mhd.jl`,
-    `test/models/inertial_mhd.jl`, and `test/models/rmhd.jl` while keeping all mathematical
-    assertions, `Float32`/`Float64` coverage, and negative controls.
+    `test/models/inertial_mhd.jl`, `test/models/rmhd.jl`, and
+    `test/models/metriplectic_clebsch_convergence.jl` while keeping all mathematical assertions,
+    `Float32`/`Float64` coverage, and negative controls.
 
 - **`MetriplecticMHDPotential` and the two Clebsch models share their load kernels, helpers and
   invariants.** The four thermodynamic load kernels, the `S_m` wrapper, the work-type scratch,

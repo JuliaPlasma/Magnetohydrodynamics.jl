@@ -122,8 +122,7 @@ end
 end
 
 @testset "JET report_opt on integrator warm step!, integrate!, and reset!" begin
-    # Orthogonal coverage across methods, predictors, formulations and precisions instead of
-    # their full 48-type Cartesian product.
+    # Orthogonal coverage across methods, predictors, formulations, and precisions.
     function _check_integrator_jet(m, method, pred, T)
         u0 = zeros(T, state_length(m))
         cache = init_integrator(m, method, u0, T(0.05); predictor = pred)
@@ -323,7 +322,7 @@ end
 end
 
 @testset "JET report_opt on ToroidalMHDClebsch, momentum_map, and ToroidalMHDPreconditioner hot paths" begin
-    for (T, graded) in ((Float64, false), (Float32, false))
+    for T in (Float64, Float32)
         mR = UniformMesh(6, convert(T, 9.5) .. convert(T, 10.5))
         mZ = UniformMesh(5, convert(T, -0.5) .. convert(T, 0.5))
         m = ToroidalMHDClebsch(mR, mZ, 2)
