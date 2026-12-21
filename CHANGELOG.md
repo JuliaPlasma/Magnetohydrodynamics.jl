@@ -11,6 +11,19 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **Trimmed redundant work in toroidal and metriplectic model tests and split `metriplectic_relaxation.jl`.**
+  - Trimmed redundant step counts, mesh sizes, and dense-LU solves in `test/models/toroidal_mhd.jl`,
+    `test/models/metriplectic_mhd.jl`, `test/models/metriplectic_velocity_mhd.jl`, and
+    `test/models/metriplectic_dissipation.jl` (replacing nested 2D `ForwardDiff` loops on separable
+    test functions with precomputed 1D derivatives, computing `opnorm(J)` via analytic `jvp!`/
+    `dg_jvp!` columns instead of chunked dense `ForwardDiff.jacobian`, and using
+    `MetriplecticMHDPreconditioner` FGMRES or colored `UMFPACKFactorization` where appropriate)
+    while keeping all mathematical assertions, `Float64`/`Float32` checks, and negative controls.
+  - Split `test/models/metriplectic_relaxation.jl` into `test/models/metriplectic_relaxation.jl`
+    and `test/models/metriplectic_convex_dissipation.jl` (with shared helpers in
+    `test/helpers/metriplectic_relaxation.jl`) so the `metriplectic` group schedules across four
+    parallel workers.
+
 - **Distance-2 column coloring for sparse UMFPACK Jacobian assembly.**
   - `_jac_from_jvp!` (`ImplicitMidpoint` and `DiscreteGradient`), `_gauss_rk_sparse_jac!`
     (`GaussLegendreRK`), and `_strang_sub_sparse_jac!` (`MetriplecticStrangSplitting`) color the

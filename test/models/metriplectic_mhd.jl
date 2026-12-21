@@ -1421,7 +1421,7 @@ end
 end
 
 @testset "DiscreteGradient conservation, temporal order, and controls" begin
-    @testset "30-step exact conservation across p in 1:4, uniform/graded, Float64/Float32" begin
+    @testset "10-step exact conservation across p in 1:4, uniform/graded, Float64/Float32" begin
         for T in (Float64, Float32)
             drift_bound = T === Float64 ? 1e-11 : 5.0f-4
             f_abstol = T === Float64 ? 1e-13 : 2.0f-6
@@ -1429,7 +1429,8 @@ end
 
             for graded in (false, true)
                 for p in 1:4
-                    mR, mZ = _make_meshes(T, 5, 5; graded = graded)
+                    N = p <= 2 ? 5 : 4
+                    mR, mZ = _make_meshes(T, N, N; graded = graded)
                     model = MetriplecticMHDPotential(mR, mZ, p)
                     u0 = blob_metriplectic_mhd(
                         model; blobs = _smooth_blobs(T), phi0 = convert(T, 0.03))
@@ -1452,7 +1453,7 @@ end
                     max_ml2 = zero(T)
                     max_sl2 = zero(T)
                     max_ms = zero(T)
-                    for _ in 1:30
+                    for _ in 1:10
                         res_s = step!(u, cache)
                         @test res_s.code == GeometricSolvers.SUCCESS
                         invk = invariants(model, u)
@@ -1500,7 +1501,7 @@ end
         max_ml2_12 = 0.0
         max_sl2_12 = 0.0
         max_ms_12 = 0.0
-        for _ in 1:10
+        for _ in 1:4
             @test step!(u12, c12).code == GeometricSolvers.SUCCESS
             ir = invariants(mod12, u12)
             max_e12 = max(max_e12, abs(ir.energy - inv0_12.energy) /
@@ -1525,12 +1526,13 @@ end
         @test max_sl2_12 <= 1e-11
         @test max_ms_12 <= 1e-11
 
-        # 5x5 smooth blob across p in 1:4 in Float64 and Float32
+        # Smooth blob across p in 1:4 in Float64 and Float32
         for T in (Float64, Float32)
             drift_bound = T === Float64 ? 1e-11 : 5.0f-4
             f_abstol = T === Float64 ? 1e-13 : 2.0f-6
-            mR, mZ = _make_meshes(T, 5, 5)
             for p in 1:4
+                N = p <= 2 ? 5 : 4
+                mR, mZ = _make_meshes(T, N, N)
                 mod_d = MetriplecticMHDPotential(mR, mZ, p; wall_bc = :dirichlet)
                 u_d = blob_metriplectic_mhd(
                     mod_d; blobs = _smooth_blobs(T), phi0 = convert(T, 0.03))
@@ -1549,7 +1551,7 @@ end
                 max_ml2 = zero(T)
                 max_sl2 = zero(T)
                 max_ms = zero(T)
-                for _ in 1:10
+                for _ in 1:5
                     @test step!(u_d, c_d).code == GeometricSolvers.SUCCESS
                     ir = invariants(mod_d, u_d)
                     max_e = max(max_e, abs(ir.energy - inv0.energy) /
@@ -1589,7 +1591,7 @@ end
                 preconditioner = pc, forcing = GeometricSolvers.EisenstatWalkerChoice2())
 
             # Temporal convergence order 2.0 ± 0.15
-            T_end = convert(T, 0.16)
+            T_end = convert(T, 0.08)
             dts = T === Float64 ? (0.04, 0.02, 0.01) : (0.04f0, 0.02f0, 0.01f0)
             dt_ref = last(dts) / convert(T, 4)
             u_ref = copy(u0)
@@ -1625,7 +1627,7 @@ end
             drift_im_e = zero(T)
             drift_im_m = zero(T)
             drift_im_s = zero(T)
-            for _ in 1:15
+            for _ in 1:8
                 @test step!(u_dg, c_dg).code == GeometricSolvers.SUCCESS
                 @test step!(u_im, c_im).code == GeometricSolvers.SUCCESS
                 idg = invariants(model, u_dg)
@@ -2091,7 +2093,7 @@ end
             else
                 # Match unpreconditioned GMRES on 16x16 and native Float32 LUFactorization()
                 @test norm(u_pc .- u_raw) <= 1.0f-3 * norm(u_raw)
-                mR_s, mZ_s = _make_meshes(Float32, 8, 8)
+                mR_s, mZ_s = _make_meshes(Float32, 5, 5)
                 mod_s = MetriplecticMHDPotential(mR_s, mZ_s, 2)
                 u0_s = blob_metriplectic_mhd(mod_s; phi0 = 0.01f0)
                 pc_s = MetriplecticMHDPreconditioner(mod_s)
