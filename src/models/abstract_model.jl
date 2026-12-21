@@ -168,6 +168,17 @@ end
         "$fn: state element type $gotT must match model element type $modelT"))
 end
 
+@noinline function _throw_model_nonfinite(fn::String, field_desc::String)
+    throw(ArgumentError("$fn: $field_desc contains non-finite entries"))
+end
+
+@inline function _check_field_finite(arr, fn::String, field_desc::String)
+    @inbounds for idx in eachindex(arr)
+        isfinite(arr[idx]) || _throw_model_nonfinite(fn, field_desc)
+    end
+    return nothing
+end
+
 @noinline function _throw_dg_dt(fn::String, dt)
     throw(ArgumentError(
         "$fn: dt must be a finite positive Real (not Bool), got $(repr(dt))"))
@@ -444,7 +455,7 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
     d_half = cubic ? Vector{T}(undef, n) : Vector{T}(undef, 0)
 
     u_max = isempty(u) ? zero(T) : maximum(abs, u)
-    u_norm = iszero(u_max) ? zero(T) : convert(T, u_max * LinearAlgebra.norm(u ./ u_max))
+    u_norm = convert(T, LinearAlgebra.norm(u))
     max_rel = zero(T)
     all_ok = true
     for k in 1:2
@@ -459,9 +470,8 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
             min_nz = zero(T)
             for name in keys(lay)
                 uv = field_view(uf, lay, name)
-                um = isempty(uv) ? zero(T) : maximum(abs, uv)
-                if !iszero(um)
-                    fn = convert(T, um * LinearAlgebra.norm(uv ./ um))
+                fn = convert(T, LinearAlgebra.norm(uv))
+                if !iszero(fn)
                     min_nz = iszero(min_nz) ? fn : min(min_nz, fn)
                 end
             end
@@ -469,20 +479,17 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
             for name in keys(lay)
                 uv = field_view(uf, lay, name)
                 vv = field_view(vf, lay, name)
-                um = isempty(uv) ? zero(T) : maximum(abs, uv)
-                fn = iszero(um) ? zero_scale : convert(T, um * LinearAlgebra.norm(uv ./ um))
-                vvm = isempty(vv) ? zero(T) : maximum(abs, vv)
-                vn_blk = iszero(vvm) ? one(T) :
-                         convert(T, vvm * LinearAlgebra.norm(vv ./ vvm))
+                fn_raw = convert(T, LinearAlgebra.norm(uv))
+                fn = iszero(fn_raw) ? zero_scale : fn_raw
+                vn_raw = convert(T, LinearAlgebra.norm(vv))
+                vn_blk = iszero(vn_raw) ? one(T) : vn_raw
                 vv .*= (fn / vn_blk)
             end
             if n > nf
                 ug = abs(u[n])
                 v[n] = (iszero(ug) ? zero_scale : ug) * (v[n] >= zero(T) ? one(T) : -one(T))
             end
-            v_max = maximum(abs, v)
-            v_norm = iszero(v_max) ? one(T) :
-                     convert(T, v_max * LinearAlgebra.norm(v ./ v_max))
+            v_norm = convert(T, LinearAlgebra.norm(v))
             if !iszero(v_norm) && isfinite(v_norm)
                 v ./= v_norm
                 h = v_norm

@@ -19,19 +19,10 @@
     phi = field_view(u, lay, :phi)
 
     # Validate inputs BEFORE mutating u.
-    @inbounds for idx in eachindex(varpi)
-        isfinite(varpi[idx]) || throw(ArgumentError(
-            "project_constraints!: varpi contains non-finite entries"))
-    end
-    @inbounds for idx in eachindex(stilde)
-        isfinite(stilde[idx]) || throw(ArgumentError(
-            "project_constraints!: stilde contains non-finite entries"))
-    end
+    _check_field_finite(varpi, "project_constraints!", "varpi")
+    _check_field_finite(stilde, "project_constraints!", "stilde")
     if pin_m
-        @inbounds for idx in eachindex(m)
-            isfinite(m[idx]) || throw(ArgumentError(
-                "project_constraints!: density m contains non-finite entries"))
-        end
+        _check_field_finite(m, "project_constraints!", "density m")
         copyto!(w.tmp_f, m)
         _mt_pin_boundary!(w.tmp_f, g.m_lift)
         _prepare_elliptic!(g.fs_m, g.RW_u, g.n_bg, g.R0, w, pw, w.tmp_f)
@@ -71,12 +62,9 @@ end
     phi = field_view(u, lay, :phi)
 
     # Validate inputs BEFORE mutating u.
-    for (fname, fview) in ((:stilde, stilde), (:alpha, alpha), (:lambda, lambda))
-        @inbounds for idx in eachindex(fview)
-            isfinite(fview[idx]) || throw(ArgumentError(
-                "project_constraints!: $fname contains non-finite entries"))
-        end
-    end
+    _check_field_finite(stilde, "project_constraints!", "stilde")
+    _check_field_finite(alpha, "project_constraints!", "alpha")
+    _check_field_finite(lambda, "project_constraints!", "lambda")
     _prepare_elliptic!(g.fs_m, g.RW_u, n_bg, R0, w, pw, m)
 
     _bracket_ops!(w.br_acc, g.br_ops, m, alpha)
@@ -119,18 +107,15 @@ end
     phi = field_view(u, lay, :phi)
 
     # Validate inputs BEFORE mutating u.
-    for (fname, fview) in ((:stilde, stilde), (:a, a), (:b, b),
-        (:alpha, alpha), (:lambda, lambda), (:pi_a, pi_a), (:pi_b, pi_b))
-        @inbounds for idx in eachindex(fview)
-            isfinite(fview[idx]) || throw(ArgumentError(
-                "project_constraints!: $fname contains non-finite entries"))
-        end
-    end
+    _check_field_finite(stilde, "project_constraints!", "stilde")
+    _check_field_finite(a, "project_constraints!", "a")
+    _check_field_finite(b, "project_constraints!", "b")
+    _check_field_finite(alpha, "project_constraints!", "alpha")
+    _check_field_finite(lambda, "project_constraints!", "lambda")
+    _check_field_finite(pi_a, "project_constraints!", "pi_a")
+    _check_field_finite(pi_b, "project_constraints!", "pi_b")
     if pin_m
-        @inbounds for idx in eachindex(m)
-            isfinite(m[idx]) || throw(ArgumentError(
-                "project_constraints!: density m contains non-finite entries"))
-        end
+        _check_field_finite(m, "project_constraints!", "density m")
         copyto!(w.tmp_f, m)
         _mt_pin_boundary!(w.tmp_f, g.m_lift)
         _prepare_elliptic!(g.fs_m, g.RW_u, n_bg, R0, w, pw, w.tmp_f)

@@ -950,26 +950,15 @@ function _vel_eval_congruent_scaling!(
     return D_out
 end
 
+# One PCG pass on A_n phi = b. Caller guarantees b is all-finite with b_max = maximum(abs, b) > 0.
 function _vel_pcg_pass!(
         x_out::Matrix{T},
         b::Matrix{T},
+        b_max::T,
         fs_d::_ScalarOps{T},
         pw::_VelPCGWorkspace{T},
         fn::String
 ) where {T}
-    b_max = zero(T)
-    @inbounds for idx in eachindex(b)
-        ab = abs(b[idx])
-        isfinite(ab) || throw(ArgumentError("$fn: Leray right-hand side is non-finite"))
-        if ab > b_max
-            b_max = ab
-        end
-    end
-    if iszero(b_max)
-        fill!(x_out, zero(T))
-        return true
-    end
-
     b_scale = ldexp(one(T), exponent(b_max))
     r = pw.r
     z = pw.z
@@ -1072,20 +1061,26 @@ end
     end
 
     rhs_norm = convert(T, LinearAlgebra.norm(b))
-    _vel_pcg_pass!(phi, b, fs_d, pw, fn)
+    _vel_pcg_pass!(phi, b, b_max, fs_d, pw, fn)
 
     # One residual-correction (iterative refinement) pass eliminates recursive PCG drift
     # on high-degree (p = 4) and high-contrast density fields.
     _vel_apply_An_precomputed!(pw.Ap, fs_d, phi, pw)
+    r_max = zero(T)
     @inbounds for idx in eachindex(b, pw.Ap)
-        b[idx] -= pw.Ap[idx]
+        bv = b[idx] - pw.Ap[idx]
+        b[idx] = bv
+        ab = abs(bv)
+        if ab > r_max
+            r_max = ab
+        end
     end
     r_true_norm = convert(T, LinearAlgebra.norm(b))
     if !isfinite(r_true_norm)
         throw(ArgumentError("$fn: Leray PCG residual became non-finite"))
     end
     if r_true_norm > zero(T)
-        _vel_pcg_pass!(pw.phi_sol, b, fs_d, pw, fn)
+        _vel_pcg_pass!(pw.phi_sol, b, r_max, fs_d, pw, fn)
         @inbounds for idx in eachindex(phi, pw.phi_sol)
             phi[idx] += pw.phi_sol[idx]
         end
@@ -3354,14 +3349,8 @@ end
     lam_c = field_view(uf, lay, :lambda)
 
     # Validate remaining fields before any mutation
-    @inbounds for idx in eachindex(S_c)
-        isfinite(S_c[idx]) || throw(ArgumentError(
-            "project_constraints!: S contains non-finite entries"))
-    end
-    @inbounds for idx in eachindex(lam_c)
-        isfinite(lam_c[idx]) || throw(ArgumentError(
-            "project_constraints!: lambda contains non-finite entries"))
-    end
+    _check_field_finite(S_c, "project_constraints!", "S")
+    _check_field_finite(lam_c, "project_constraints!", "lambda")
 
     pin_n = _vel_pin_wall_n(model)
     if pin_n

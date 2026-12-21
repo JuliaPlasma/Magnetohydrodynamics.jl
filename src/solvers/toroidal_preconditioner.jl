@@ -15,25 +15,12 @@ function _toroidal_project_constraints!(u::AbstractVector{T}, model::ToroidalMHD
     phi = field_view(u, lay, :phi)
 
     # Validate zeta finiteness, m strict positivity, and pinned inputs BEFORE mutating u.
-    @inbounds for idx in eachindex(zeta)
-        isfinite(zeta[idx]) || throw(ArgumentError(
-            "project_constraints!: zeta contains non-finite entries"))
-    end
+    _check_field_finite(zeta, "project_constraints!", "zeta")
     pin_m = _pin_m(model)
     pin_s = _pin_sigma(model)
     if pin_m || pin_s
-        if pin_m
-            @inbounds for idx in eachindex(m)
-                isfinite(m[idx]) || throw(ArgumentError(
-                    "project_constraints!: density m contains non-finite entries"))
-            end
-        end
-        if pin_s
-            @inbounds for idx in eachindex(sigma)
-                isfinite(sigma[idx]) || throw(ArgumentError(
-                    "project_constraints!: sigma contains non-finite entries"))
-            end
-        end
+        pin_m && _check_field_finite(m, "project_constraints!", "density m")
+        pin_s && _check_field_finite(sigma, "project_constraints!", "sigma")
         if pin_m
             copyto!(w.tmp_f, m)
             _pin_boundary!(w.tmp_f, model.space.dynamical.m.lift)
@@ -69,18 +56,9 @@ function _toroidal_project_constraints!(u::AbstractVector{T}, model::ToroidalMHD
     phi = field_view(u, lay, :phi)
 
     # Validate sigma, alpha, beta finiteness and m strict positivity BEFORE mutating u.
-    @inbounds for idx in eachindex(sigma)
-        isfinite(sigma[idx]) || throw(ArgumentError(
-            "project_constraints!: sigma contains non-finite entries"))
-    end
-    @inbounds for idx in eachindex(alpha)
-        isfinite(alpha[idx]) || throw(ArgumentError(
-            "project_constraints!: alpha contains non-finite entries"))
-    end
-    @inbounds for idx in eachindex(beta)
-        isfinite(beta[idx]) || throw(ArgumentError(
-            "project_constraints!: beta contains non-finite entries"))
-    end
+    _check_field_finite(sigma, "project_constraints!", "sigma")
+    _check_field_finite(alpha, "project_constraints!", "alpha")
+    _check_field_finite(beta, "project_constraints!", "beta")
     _prepare_elliptic!(g.fs_free, g.RW_u, g.n_bg, g.R0, w, pw, m)
 
     # RHS: b = R_dir' * (T_bar(m, alpha) + T_bar(sigma, beta))
