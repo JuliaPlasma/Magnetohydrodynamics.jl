@@ -248,7 +248,8 @@ end
             grow = row_off + r
             y_r = _gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)
             tol = _sparse_miss_tol(N, real(abs_jw[grow]))
-            if abs(y_r - jw[grow]) > tol
+            if !isfinite(tol) || !isfinite(y_r) || !isfinite(jw[grow]) ||
+               abs(y_r - jw[grow]) > tol
                 return true
             end
         end
@@ -366,6 +367,7 @@ function _gauss_rk_sparse_jac!(
             _sparse_freivalds_products!(jw, abs_jw, J, w, off_q)
             if _gauss_rk_freivalds_mismatch(jw, abs_jw, A, dt, col_m, col_jr, q, n)
                 _probe_gauss_rk_pattern_miss!(J, Uq, p, off_q, q)
+                q < S && mass_apply!(col_m, p.model, w)
             end
         end
     else

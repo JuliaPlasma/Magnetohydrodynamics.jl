@@ -384,3 +384,53 @@ end
             MHD._strang_sub_sparse_jac!, J_diss_sparse, x_in, c_st.params.diss_params) == 0
     end
 end
+
+mutable struct _CleanFallbackModel <: MHD.AbstractFieldModel
+    jvp_calls::Int
+end
+MHD.state_length(::_CleanFallbackModel) = 2
+MHD.mass_apply!(y, ::_CleanFallbackModel, v) = (copyto!(y, v); y)
+MHD.residual!(r, ::_CleanFallbackModel, u) = (fill!(r, zero(eltype(r))); r)
+function MHD.jvp!(Jv, m::_CleanFallbackModel, u, v)
+    m.jvp_calls += 1
+    fill!(Jv, zero(eltype(Jv)))
+    # Trigger a clean Freivalds mismatch on stage 1 (u[1] == 1) for a non-basis weight vector,
+    # while every single-column basis probe matches the diagonal pattern cleanly.
+    if u[1] == 1.0 && abs(v[1]) != 1.0 && abs(v[2]) != 1.0 && v[1] != 0.0 && v[2] != 0.0
+        Jv[1] = 1e-4
+    end
+    return Jv
+end
+
+@testset "Freivalds non-finite guard and Gauss-RK clean fallback" begin
+    # Non-finite tolerance or operands must trigger mismatch instead of silently passing.
+    @test !MHD._freivalds_has_mismatch([1.0, 2.0], [1.0, 2.0], [1.0, 2.0], 2)
+    @test MHD._freivalds_has_mismatch([1.0, 2.0], [1.0, 2.0], [Inf, 2.0], 2)
+    @test MHD._freivalds_has_mismatch([NaN, 2.0], [1.0, 2.0], [1.0, 2.0], 2)
+    @test MHD._freivalds_has_mismatch([1.0, 2.0], [Inf, 2.0], [1.0, 2.0], 2)
+
+    # Clean fallback on Gauss-RK stage 1 must restore col_m = M * w so stage 2 does not
+    # spuriously fall back.
+    A2_t, b2_t, c2_t, d2_t = MHD._gauss_legendre_tableau(Val(2), Float64)
+    @test !MHD._gauss_rk_freivalds_mismatch(
+        [1.0, 2.0, 0.0, 0.0], [1.0, 2.0, 0.0, 0.0], A2_t, 0.1, [1.0, 2.0], [0.0, 0.0], 1, 2)
+    @test MHD._gauss_rk_freivalds_mismatch(
+        [1.0, 2.0, 0.0, 0.0], [Inf, 2.0, 0.0, 0.0], A2_t, 0.1, [1.0, 2.0], [0.0, 0.0], 1, 2)
+    @test MHD._gauss_rk_freivalds_mismatch(
+        [1.0, 2.0, 0.0, 0.0], [1.0, 2.0, 0.0, 0.0], A2_t, 0.1, [NaN, 2.0], [0.0, 0.0], 1, 2)
+    @test MHD._gauss_rk_freivalds_mismatch(
+        [Inf, 2.0, 0.0, 0.0], [1.0, 2.0, 0.0, 0.0], A2_t, 0.1, [1.0, 2.0], [0.0, 0.0], 1, 2)
+
+    m = _CleanFallbackModel(0)
+    J = sparse(1:4, 1:4, ones(4), 4, 4)
+    coloring = MHD._color_sparse_columns(Float64, J.colptr, J.rowval, 4, 2)
+    @test length(coloring.color_cols) == 1
+    p = MHD._GaussRKParams{2, Float64, _CleanFallbackModel}(
+        m, zeros(2), 0.1, A2_t, b2_t, c2_t, d2_t, zeros(2), (zeros(2), zeros(2)),
+        zeros(2), zeros(2), zeros(2), coloring)
+    MHD._gauss_rk_sparse_jac!(J, [1.0, 0.0, 2.0, 0.0], p)
+    # 1 color * 2 stages + 2 Freivalds JVPs + 2 stage-1 fallback probes = 6 (not 8).
+    @test m.jvp_calls == 6
+    @test p.col_m == coloring.freivalds_w
+    @test Matrix(J) == [1.0 0.0 0.0 0.0; 0.0 1.0 0.0 0.0; 0.0 0.0 1.0 0.0; 0.0 0.0 0.0 1.0]
+end

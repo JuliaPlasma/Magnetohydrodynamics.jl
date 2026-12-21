@@ -396,7 +396,7 @@ end
 ) where {T}
     @inbounds for r in eachindex(y, jw, abs_jw)
         tol = _sparse_miss_tol(n_terms, real(abs_jw[r]))
-        if abs(y[r] - jw[r]) > tol
+        if !isfinite(tol) || !isfinite(y[r]) || !isfinite(jw[r]) || abs(y[r] - jw[r]) > tol
             return true
         end
     end
