@@ -1981,7 +1981,7 @@ mutable struct _StrangSubstepParams{T, M <: MetriplecticMHDPotential{T}, MODE}
     dt::T
     e_k::Vector{T}
     col_buf::Vector{T}
-    jac_coloring::_SparseColumnColoring
+    jac_coloring::_SparseColumnColoring{T}
 end
 
 # Combined parameter container stored in IntegratorCache.params
@@ -2006,11 +2006,13 @@ end
     _arrays_alias(u, p.rev_params.e_k) && _throw_int_alias(fn, "params.rev_params.e_k")
     _arrays_alias(u, p.rev_params.col_buf) &&
         _throw_int_alias(fn, "params.rev_params.col_buf")
+    _check_coloring_no_alias(fn, u, p.rev_params.jac_coloring)
     _arrays_alias(u, p.diss_params.u_prev) &&
         _throw_int_alias(fn, "params.diss_params.u_prev")
     _arrays_alias(u, p.diss_params.e_k) && _throw_int_alias(fn, "params.diss_params.e_k")
     _arrays_alias(u, p.diss_params.col_buf) &&
         _throw_int_alias(fn, "params.diss_params.col_buf")
+    _check_coloring_no_alias(fn, u, p.diss_params.jac_coloring)
     _arrays_alias(u, p.stage_buf) && _throw_int_alias(fn, "params.stage_buf")
     _arrays_alias(u, p.mid_buf) && _throw_int_alias(fn, "params.mid_buf")
     _arrays_alias(u, p.diss_trial) && _throw_int_alias(fn, "params.diss_trial")
@@ -2057,35 +2059,7 @@ function _strang_sub_sparse_jac!(
         x::AbstractVector{T},
         p::_StrangSubstepParams{T}
 ) where {T}
-    n = length(p.u_prev)
-    e_k = p.e_k
-    col_buf = p.col_buf
-    colptr = J.colptr
-    rowval = J.rowval
-    nzval = J.nzval
-    coloring = _resolve_coloring(p.jac_coloring, J, n, n)
-    color_cols = coloring.color_cols
-    row_covered = coloring.row_covered
-    fill!(row_covered, 0)
-    fill!(e_k, zero(T))
-    for (c, cols) in enumerate(color_cols)
-        @inbounds for k in cols
-            e_k[k] = one(T)
-        end
-        _strang_sub_jvp!(col_buf, x, e_k, p)
-        @inbounds for k in cols
-            e_k[k] = zero(T)
-        end
-        @inbounds for k in cols
-            for idx in colptr[k]:(colptr[k + 1] - 1)
-                r = rowval[idx]
-                nzval[idx] = col_buf[r]
-                row_covered[r] = c
-            end
-        end
-        _check_uncovered_rows(col_buf, row_covered, c, first(cols))
-    end
-    return J
+    return _fill_colored_sparse_jac!(J, x, p, _strang_sub_jvp!)
 end
 
 function _strang_sub_dense_jac!(
@@ -2167,7 +2141,7 @@ function _init_strang_sub_solver(
         jvp_fn! = MODE === :reversible ? _mt_rev_dg_jvp! : _mt_diss_dg_jvp!
         J_proto = _build_strang_sparse_prototype(model, jvp_fn!)
         params.jac_coloring = _color_sparse_columns(
-            J_proto.colptr, J_proto.rowval, size(J_proto, 1), size(J_proto, 2))
+            T, J_proto.colptr, J_proto.rowval, size(J_proto, 1), size(J_proto, 2))
         prob = GeometricSolvers.NonlinearProblem(
             _strang_sub_residual!, _strang_sub_sparse_jac!; jacobian_prototype = J_proto)
         nl_method = GeometricSolvers.Newton(; linsolve = linsolve)
@@ -2233,7 +2207,7 @@ function _build_solver(
         dt_T,
         is_mf ? Vector{T}() : zeros(T, n),
         is_mf ? Vector{T}() : Vector{T}(undef, n),
-        _empty_coloring()
+        _empty_coloring(T)
     )
     diss_params = _StrangSubstepParams{T, typeof(model), :dissipative}(
         model,
@@ -2241,7 +2215,7 @@ function _build_solver(
         dt_T * inv(convert(T, 2)),
         is_mf ? Vector{T}() : zeros(T, n),
         is_mf ? Vector{T}() : Vector{T}(undef, n),
-        _empty_coloring()
+        _empty_coloring(T)
     )
 
     x_init = zeros(T, n)::Vector{T}

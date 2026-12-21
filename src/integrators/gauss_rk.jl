@@ -104,7 +104,7 @@ mutable struct _GaussRKParams{S, T, M <: AbstractFieldModel}
     e_k::Vector{T}
     col_m::Vector{T}
     col_jr::Vector{T}
-    jac_coloring::_SparseColumnColoring
+    jac_coloring::_SparseColumnColoring{T}
 end
 
 @inline function _check_params_no_alias(
@@ -118,6 +118,7 @@ end
     _arrays_alias(u, p.e_k) && _throw_int_alias(fn, "params.e_k")
     _arrays_alias(u, p.col_m) && _throw_int_alias(fn, "params.col_m")
     _arrays_alias(u, p.col_jr) && _throw_int_alias(fn, "params.col_jr")
+    _check_coloring_no_alias(fn, u, p.jac_coloring)
     return nothing
 end
 
@@ -209,7 +210,6 @@ end
         nzval::Vector{T},
         colptr::Vector{Int},
         rowval::Vector{Int},
-        row_covered::Vector{Int},
         A::NTuple{S, NTuple{S, T}},
         dt::T,
         col_m::Vector{T},
@@ -217,10 +217,8 @@ end
         cols::Vector{Int},
         off_q::Int,
         q::Int,
-        n::Int,
-        stamp::Int
+        n::Int
 ) where {S, T}
-    N = S * n
     @inbounds for k in cols
         gcol = off_q + k
         for idx in colptr[gcol]:(colptr[gcol + 1] - 1)
@@ -228,25 +226,87 @@ end
             p_stage = (grow - 1) ÷ n + 1
             r = grow - (p_stage - 1) * n
             nzval[idx] = _gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)
-            row_covered[grow] = stamp
-        end
-    end
-    cmax = zero(T)
-    @inbounds for p_stage in 1:S, r in 1:n
-
-        cmax = max(cmax, abs(_gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)))
-    end
-    tol = _sparse_miss_tol(N, cmax)
-    @inbounds for p_stage in 1:S
-        row_off = (p_stage - 1) * n
-        for r in 1:n
-            if row_covered[row_off + r] != stamp &&
-               abs(_gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)) > tol
-                _throw_sparse_pattern_miss(off_q + first(cols))
-            end
         end
     end
     return nothing
+end
+
+@inline function _gauss_rk_freivalds_mismatch(
+        jw::Vector{T},
+        abs_jw::Vector{T},
+        A::NTuple{S, NTuple{S, T}},
+        dt::T,
+        col_m::Vector{T},
+        col_jr::Vector{T},
+        q::Int,
+        n::Int
+) where {S, T}
+    N = S * n
+    @inbounds for p_stage in 1:S
+        row_off = (p_stage - 1) * n
+        for r in 1:n
+            grow = row_off + r
+            y_r = _gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)
+            tol = _sparse_miss_tol(N, real(abs_jw[grow]))
+            if abs(y_r - jw[grow]) > tol
+                return true
+            end
+        end
+    end
+    return false
+end
+
+@noinline function _probe_gauss_rk_pattern_miss!(
+        J::SparseArrays.SparseMatrixCSC{T, Int},
+        Uq::AbstractVector{T},
+        p::_GaussRKParams{S, T},
+        off_q::Int,
+        q::Int
+) where {S, T}
+    n = length(p.u_prev)
+    N = S * n
+    e_k = p.e_k
+    col_m = p.col_m
+    col_jr = p.col_jr
+    A = p.A
+    dt = p.dt
+    colptr = J.colptr
+    rowval = J.rowval
+    nzval = J.nzval
+    fill!(e_k, zero(T))
+    for k in 1:n
+        @inbounds e_k[k] = one(T)
+        mass_apply!(col_m, p.model, e_k)
+        jvp!(col_jr, p.model, Uq, e_k)
+        @inbounds e_k[k] = zero(T)
+        gcol = off_q + k
+        range = colptr[gcol]:(colptr[gcol + 1] - 1)
+        cmax = zero(real(T))
+        @inbounds for p_stage in 1:S
+            for r in 1:n
+                v = abs(_gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r))
+                cmax = max(cmax, v)
+            end
+        end
+        tol = _sparse_miss_tol(N, cmax)
+        n_all = 0
+        @inbounds for p_stage in 1:S
+            for r in 1:n
+                n_all += abs(_gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)) > tol
+            end
+        end
+        n_pat = 0
+        @inbounds for idx in range
+            grow = rowval[idx]
+            p_stage = (grow - 1) ÷ n + 1
+            r = grow - (p_stage - 1) * n
+            val = _gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)
+            nzval[idx] = val
+            n_pat += abs(val) > tol
+        end
+        n_pat == n_all || _throw_sparse_pattern_miss(gcol)
+    end
+    return J
 end
 
 function _gauss_rk_sparse_jac!(
@@ -266,7 +326,7 @@ function _gauss_rk_sparse_jac!(
     nzval = J.nzval
 
     # Fast path: all S stages share the cached single-stage column coloring, so each color evaluates
-    # `mass_apply!` once and `jvp!` once per stage.
+    # `mass_apply!` once and `jvp!` once per stage, followed by one Freivalds check per stage.
     all_shared = true
     for q in 1:S
         if !_coloring_matches(p.jac_coloring, J, N, n, (q - 1) * n)
@@ -279,9 +339,7 @@ function _gauss_rk_sparse_jac!(
     if all_shared
         coloring = p.jac_coloring
         color_cols = coloring.color_cols
-        row_covered = coloring.row_covered
-        fill!(row_covered, 0)
-        for (c, cols) in enumerate(color_cols)
+        for cols in color_cols
             @inbounds for k in cols
                 e_k[k] = one(T)
             end
@@ -290,13 +348,24 @@ function _gauss_rk_sparse_jac!(
                 off_q = (q - 1) * n
                 Uq = view(U, (off_q + 1):(off_q + n))
                 jvp!(col_jr, p.model, Uq, e_k)
-                stamp = (c - 1) * S + q
                 _fill_gauss_rk_color_stage!(
-                    nzval, colptr, rowval, row_covered, A, dt, col_m, col_jr,
-                    cols, off_q, q, n, stamp)
+                    nzval, colptr, rowval, A, dt, col_m, col_jr, cols, off_q, q, n)
             end
             @inbounds for k in cols
                 e_k[k] = zero(T)
+            end
+        end
+        w = coloring.freivalds_w
+        jw = coloring.freivalds_jw
+        abs_jw = coloring.freivalds_abs_jw
+        mass_apply!(col_m, p.model, w)
+        for q in 1:S
+            off_q = (q - 1) * n
+            Uq = view(U, (off_q + 1):(off_q + n))
+            jvp!(col_jr, p.model, Uq, w)
+            _sparse_freivalds_products!(jw, abs_jw, J, w, off_q)
+            if _gauss_rk_freivalds_mismatch(jw, abs_jw, A, dt, col_m, col_jr, q, n)
+                _probe_gauss_rk_pattern_miss!(J, Uq, p, off_q, q)
             end
         end
     else
@@ -305,9 +374,7 @@ function _gauss_rk_sparse_jac!(
             Uq = view(U, (off_q + 1):(off_q + n))
             coloring = _resolve_coloring(p.jac_coloring, J, N, n, off_q)
             color_cols = coloring.color_cols
-            row_covered = coloring.row_covered
-            fill!(row_covered, 0)
-            for (c, cols) in enumerate(color_cols)
+            for cols in color_cols
                 @inbounds for k in cols
                     e_k[k] = one(T)
                 end
@@ -317,8 +384,16 @@ function _gauss_rk_sparse_jac!(
                     e_k[k] = zero(T)
                 end
                 _fill_gauss_rk_color_stage!(
-                    nzval, colptr, rowval, row_covered, A, dt, col_m, col_jr,
-                    cols, off_q, q, n, c)
+                    nzval, colptr, rowval, A, dt, col_m, col_jr, cols, off_q, q, n)
+            end
+            w = coloring.freivalds_w
+            jw = coloring.freivalds_jw
+            abs_jw = coloring.freivalds_abs_jw
+            mass_apply!(col_m, p.model, w)
+            jvp!(col_jr, p.model, Uq, w)
+            _sparse_freivalds_products!(jw, abs_jw, J, w, off_q)
+            if _gauss_rk_freivalds_mismatch(jw, abs_jw, A, dt, col_m, col_jr, q, n)
+                _probe_gauss_rk_pattern_miss!(J, Uq, p, off_q, q)
             end
         end
     end
@@ -401,7 +476,7 @@ function _build_solver(
         e_k,
         col_m,
         col_jr,
-        _empty_coloring()
+        _empty_coloring(T)
     )
     x_init = zeros(T, N)
     solver = _init_step_solver(

@@ -27,7 +27,7 @@ mutable struct _DiscreteGradientParams{T, M <: AbstractFieldModel}
     res_buf::Vector{T}
     e_k::Vector{T}
     col_buf::Vector{T}
-    jac_coloring::_SparseColumnColoring
+    jac_coloring::_SparseColumnColoring{T}
 end
 
 # The alias check of both one-stage methods; an empty buffer aliases no state vector.
@@ -40,6 +40,7 @@ end
     _arrays_alias(u, p.res_buf) && _throw_int_alias(fn, "params.res_buf")
     _arrays_alias(u, p.e_k) && _throw_int_alias(fn, "params.e_k")
     _arrays_alias(u, p.col_buf) && _throw_int_alias(fn, "params.col_buf")
+    _check_coloring_no_alias(fn, u, p.jac_coloring)
     return nothing
 end
 
@@ -185,7 +186,7 @@ function _build_solver(
         res_buf,
         e_k,
         col_buf,
-        _empty_coloring()
+        _empty_coloring(T)
     )
     x_init = zeros(T, n)
     solver = _init_step_solver(

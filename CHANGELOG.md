@@ -13,13 +13,19 @@ so that a compat-only bump can be told apart from an interface change.
 
 - **Distance-2 column coloring for sparse UMFPACK Jacobian assembly.**
   - `_jac_from_jvp!` (`ImplicitMidpoint` and `DiscreteGradient`), `_gauss_rk_sparse_jac!`
-    (`GaussLegendreRK`), and `_strang_sub_sparse_jac!` (`MetriplecticStrangSplitting`) now color
-    the sparsity pattern of `jacobian_prototype` once at solver initialization using greedy
-    distance-2 column coloring (`_SparseColumnColoring`) and evaluate one JVP per color instead of
-    one per state degree of freedom.
-  - Uncovered rows of each colored JVP are checked against `_sparse_miss_tol` so off-pattern
-    nonzeros continue to raise `ArgumentError`, and dense patterns fall back to one column per
-    color with zero allocation on cached warm evaluations.
+    (`GaussLegendreRK`), and `_strang_sub_sparse_jac!` (`MetriplecticStrangSplitting`) color the
+    sparsity pattern of `jacobian_prototype` once at solver initialization using greedy distance-2
+    column coloring (`_SparseColumnColoring{T}`) and evaluate one JVP per color instead of one per
+    state degree of freedom.
+  - Off-pattern nonzero detection uses a Freivalds check (one extra JVP along a fixed stratified
+    weight vector `w` with per-row tolerance `n * eps(real(T)) * (|J| * |w|)_r`, or `S * n` for
+    `S`-stage `GaussLegendreRK`) instead of uncovered-row checking, detecting both uncovered and
+    same-color covered off-pattern entries and preventing large entries in one column from masking
+    entries in others.
+  - On any per-row mismatch, a slow error path probes columns individually and throws
+    `ArgumentError` naming the exact offending column.
+  - Cached warm evaluations allocate zero bytes across all four integrators, and dense patterns
+    fall back to one column per color.
 
 - **Migrated the test runner to `ParallelTestRunner` and trimmed redundant test work.**
   - `test/runtests.jl` and `test/Project.toml` now run tests via `ParallelTestRunner` instead of
