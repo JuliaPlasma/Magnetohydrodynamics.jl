@@ -11,6 +11,26 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **The Dirichlet Poisson solve of the elliptic PCG and the congruent preconditioners is
+  PoissonSolvers' `SplineOperator2DEigen`.** The PCG workspaces of the toroidal models, of the
+  metriplectic models and of `MetriplecticMHDVelocity`, and the preconditioners
+  `ToroidalMHDPreconditioner` and `MetriplecticMHDPreconditioner`, each hold a
+  `PoissonSolvers.SplineOperator2DEigen{T}` and solve with `PoissonSolvers.solve!`, in place of
+  the package's own copy of that operator. For `T` of `Float32` and `Float64`, the operator
+  decomposes the 1D stiffness and mass matrices in the working precision `T`, where the copy
+  decomposed them in `Float64` and rounded to `T`. For any other `T`, such as `Float16` or
+  `BigFloat`, which LAPACK does not support, it decomposes them in `Float64` and rounds to `T`, as
+  the copy did, through the `eigtype` keyword of PoissonSolvers 0.12.1, the new compat floor.
+  Results in `Float64` are unchanged bit for bit. In `Float32` they move by round-off, by
+  at most `0.21 * eps(Float32) * max(‖result‖, 1)` in norm on the six models at 8 × 7 cells,
+  degree 2, and PCG iteration counts can change. One `Float32` solve is less accurate than with
+  the copy, more so on finer meshes: against a dense `Float64` solve of the same Galerkin system,
+  its relative error is up to 19 `eps(Float32)` on 6 × 5 cells and up to 96 on 16 × 16 cells,
+  for degree 1 to 3 and domains scaled by `1e-8` to `1e8`, where the copy stays within 2.5. The
+  solve preconditions an iteration, so a less accurate solve moves the iteration count, and the
+  converged result only within the tolerance of that iteration. The exported names and their
+  documented signatures are unchanged.
+
 - **`MetriplecticMHDPotential` and the two Clebsch models share their load kernels, helpers and
   invariants.** The four thermodynamic load kernels, the `S_m` wrapper, the work-type scratch,
   the pin-wall predicates, `project_constraints!`, the sparse Jacobian prototypes, the blob
@@ -104,7 +124,7 @@ so that a compat-only bump can be told apart from an interface change.
   messages are unchanged; the constructor guards still name their own model.
 
 - **Model compile-time optimisation and CI group split.** Factored mesh- and dissipation-independent
-  hot-path operators (`_ScalarOps`, `_BracketOps`, `_DirichletPoisson2D`, and per-model geometry
+  hot-path operators (`_ScalarOps`, `_BracketOps`, and per-model geometry
   bundles) out of `ReducedMHD`, `ToroidalMHDPotential`, `ToroidalMHDClebsch`,
   `MetriplecticMHDPotential`, `MetriplecticMHDVelocity`, `MetriplecticMHDClebsch`,
   `MetriplecticMHDAugmentedClebsch`, and their preconditioners while keeping all struct fields
@@ -127,11 +147,13 @@ so that a compat-only bump can be told apart from an interface change.
   `scripts/run_all_examples.jl` model group name from `dissipative_mhd` to `toroidal_mhd`.
 
 - **Dependency compatibility.** `[compat]` in `Project.toml` and `scripts/Project.toml` is
-  `PoissonSolvers = "0.12"`, `SimpleSplines = "0.9"` and `GeometricBase = "0.15.7"`. SimpleSplines
-  0.8.1 bounds the quadrature tuple of `TensorProductQuadrature`, which removes the five Julia 1.14
-  JET reports in this package's SimpleSplines calls. SimpleSplines 0.9 takes `nbasis` from
-  GeometricBase and requires GeometricBase 0.15.7, which is therefore the floor here too, and
-  PoissonSolvers 0.12 is the release that installs with SimpleSplines 0.9. None of the breaking
+  `SimpleSplines = "0.9"` and `GeometricBase = "0.15.7"`, and `PoissonSolvers` is `"0.12.1"` in
+  `Project.toml`, for the `eigtype` keyword of the Dirichlet Poisson entry above, and `"0.12"` in
+  `scripts/Project.toml`.
+  SimpleSplines 0.8.1 bounds the quadrature tuple of `TensorProductQuadrature`, which removes the
+  five Julia 1.14 JET reports in this package's SimpleSplines calls. SimpleSplines 0.9 takes
+  `nbasis` from GeometricBase and requires GeometricBase 0.15.7, which is therefore the floor here
+  too, and PoissonSolvers 0.12 is the release that installs with SimpleSplines 0.9. None of the breaking
   changes of SimpleSplines 0.7, 0.8 and 0.9 or of PoissonSolvers 0.11 and 0.12 reaches a name
   this package uses. SimpleSplines 0.9 leaves fewer methods of `Base.zeros`, so JET no longer
   infers the vector type of some work buffers, and these buffers now assert `::Vector{T}`.
