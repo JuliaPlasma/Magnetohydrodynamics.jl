@@ -201,83 +201,6 @@ struct ToroidalMHDPotential{
     diss_work::DW
 end
 
-function _validate_toroidal_degree(name::String, p)
-    if p isa Integer
-        if p isa Bool || p < 1 || p > typemax(Int)
-            throw(ArgumentError(
-                "$name: p must be a positive Integer or 2-tuple of positive Integers (not Bool), got $(repr(p))"))
-        end
-        pi = Int(p)
-        return (pi, pi)
-    elseif p isa Tuple && length(p) == 2
-        pR, pZ = p
-        if !(pR isa Integer) || pR isa Bool || pR < 1 || pR > typemax(Int) ||
-           !(pZ isa Integer) || pZ isa Bool || pZ < 1 || pZ > typemax(Int)
-            throw(ArgumentError(
-                "$name: p must be a positive Integer or 2-tuple of positive Integers (not Bool), got $(repr(p))"))
-        end
-        return (Int(pR), Int(pZ))
-    else
-        throw(ArgumentError(
-            "$name: p must be a positive Integer or 2-tuple of positive Integers (not Bool), got $(repr(p))"))
-    end
-end
-
-function _validate_toroidal_nq(name::String, nq, pR::Int, pZ::Int)
-    if nq === nothing
-        return (
-            max(pR, SimpleSplines.quadrature_order(pR)),
-            max(pZ, SimpleSplines.quadrature_order(pZ))
-        )
-    elseif nq isa Integer
-        if nq isa Bool || nq < 1 || nq > typemax(Int)
-            throw(ArgumentError(
-                "$name: nq must be nothing, a positive Integer, or a 2-tuple of positive Integers (not Bool), got $(repr(nq))"))
-        end
-        ni = Int(nq)
-        return (ni, ni)
-    elseif nq isa Tuple && length(nq) == 2
-        nR, nZ = nq
-        if !(nR isa Integer) || nR isa Bool || nR < 1 || nR > typemax(Int) ||
-           !(nZ isa Integer) || nZ isa Bool || nZ < 1 || nZ > typemax(Int)
-            throw(ArgumentError(
-                "$name: nq must be nothing, a positive Integer, or a 2-tuple of positive Integers (not Bool), got $(repr(nq))"))
-        end
-        return (Int(nR), Int(nZ))
-    else
-        throw(ArgumentError(
-            "$name: nq must be nothing, a positive Integer, or a 2-tuple of positive Integers (not Bool), got $(repr(nq))"))
-    end
-end
-
-function _validate_toroidal_pos_real(
-        model_name::String, arg_name::String, @nospecialize(val), ::Type{T}
-) where {T}
-    if !(val isa Real) || val isa Bool || !isfinite(val) || val <= 0
-        throw(ArgumentError(
-            "$model_name: $arg_name must be a finite positive Real representable in $T (not Bool), got $(repr(val))"))
-    end
-    v = convert(T, val)
-    if !isfinite(v) || v <= zero(T)
-        throw(ArgumentError(
-            "$model_name: $arg_name must be a finite positive Real representable in $T (not Bool), got $(repr(val))"))
-    end
-    return v
-end
-
-function _validate_toroidal_gamma(model_name::String, @nospecialize(val), ::Type{T}) where {T}
-    if !(val isa Real) || val isa Bool || !isfinite(val) || val <= 1
-        throw(ArgumentError(
-            "$model_name: gamma must be a finite Real > 1 representable in $T (not Bool), got $(repr(val))"))
-    end
-    g = convert(T, val)
-    if !isfinite(g) || g <= one(T) || !isfinite(inv(g - one(T)))
-        throw(ArgumentError(
-            "$model_name: gamma must be a finite Real > 1 representable in $T (not Bool), got $(repr(val))"))
-    end
-    return g
-end
-
 function _build_toroidal_common(
         model_name::String,
         mR::SimpleSplines.Mesh{T},
@@ -300,11 +223,11 @@ function _build_toroidal_common(
             "$model_name: mZ must have finite breakpoints"))
     end
 
-    pR, pZ = _validate_toroidal_degree(model_name, p)
-    gamma_T = _validate_toroidal_gamma(model_name, gamma, T)
-    n_bg_T = _validate_toroidal_pos_real(model_name, "n_bg", n_bg, T)
-    T_bg_T = _validate_toroidal_pos_real(model_name, "T_bg", T_bg, T)
-    nq_tuple = _validate_toroidal_nq(model_name, nq, pR, pZ)
+    pR, pZ = _validate_model_degree(model_name, p)
+    gamma_T = _validate_model_gamma(model_name, gamma, T)
+    n_bg_T = _validate_model_pos_real(model_name, "n_bg", n_bg, T)
+    T_bg_T = _validate_model_pos_real(model_name, "T_bg", T_bg, T)
+    nq_tuple = _validate_model_nq(model_name, nq, pR, pZ)
 
     if bracket !== :cyclic && bracket !== :raw
         throw(ArgumentError(
@@ -668,35 +591,8 @@ _is_cubic_residual(::ToroidalMHDClebsch) = false
 # Vector and precision guards
 # ---------------------------------------------------------------------------
 
-@noinline function _throw_toroidal_offset(fn::String, arg::String)
-    throw(ArgumentError("$fn: $arg must use 1-based indexing"))
-end
-
-@noinline function _throw_toroidal_length(fn::String, arg::String, got::Int, expected::Int)
-    throw(DimensionMismatch("$fn: $arg has length $got, expected $expected"))
-end
-
-@noinline function _throw_toroidal_alias(fn::String, arg::String)
-    throw(ArgumentError("$fn: output aliases input $arg"))
-end
-
 @noinline function _throw_toroidal_input_eltype(fn::String, arg::String, gotT::Type)
     throw(ArgumentError("$fn: $arg element type $gotT must be a non-Bool Real"))
-end
-
-@noinline function _throw_toroidal_narrow(fn::String, outT::Type, reqT::Type)
-    throw(ArgumentError(
-        "$fn: output element type $outT cannot hold element type $reqT without narrowing"))
-end
-
-@noinline function _throw_toroidal_precision(fn::String, arg::String, gotT::Type, modelT::Type)
-    throw(ArgumentError(
-        "$fn: $arg element type $gotT cannot be represented at model precision $modelT without narrowing"))
-end
-
-@noinline function _throw_toroidal_state_eltype(fn::String, gotT::Type, modelT::Type)
-    throw(ArgumentError(
-        "$fn: state element type $gotT must match model element type $modelT"))
 end
 
 @inline function _int_fits_float(::Type{I}, ::Type{F}) where {
@@ -728,8 +624,8 @@ end
 end
 
 @inline function _check_toroidal_vec(fn::String, arg::String, v::AbstractVector, n::Int)
-    Base.has_offset_axes(v) && _throw_toroidal_offset(fn, arg)
-    length(v) == n || _throw_toroidal_length(fn, arg, length(v), n)
+    Base.has_offset_axes(v) && _throw_model_offset(fn, arg)
+    length(v) == n || _throw_model_length(fn, arg, length(v), n)
     V = eltype(v)
     (!(V <: Real) || V === Bool) && _throw_toroidal_input_eltype(fn, arg, V)
     return nothing
@@ -739,13 +635,13 @@ end
         fn::String, out_name::String, out::AbstractVector, n::Int, ::Type{R},
         ::Type{V1}, ::Type{V2} = V1, ::Type{V3} = V1
 ) where {R, V1, V2, V3}
-    Base.has_offset_axes(out) && _throw_toroidal_offset(fn, out_name)
-    length(out) == n || _throw_toroidal_length(fn, out_name, length(out), n)
+    Base.has_offset_axes(out) && _throw_model_offset(fn, out_name)
+    length(out) == n || _throw_model_length(fn, out_name, length(out), n)
     O = eltype(out)
-    _can_store_without_narrowing(O, R) || _throw_toroidal_narrow(fn, O, R)
-    _can_store_without_narrowing(O, V1) || _throw_toroidal_narrow(fn, O, V1)
-    _can_store_without_narrowing(O, V2) || _throw_toroidal_narrow(fn, O, V2)
-    _can_store_without_narrowing(O, V3) || _throw_toroidal_narrow(fn, O, V3)
+    _can_store_without_narrowing(O, R) || _throw_model_narrow(fn, O, R)
+    _can_store_without_narrowing(O, V1) || _throw_model_narrow(fn, O, V1)
+    _can_store_without_narrowing(O, V2) || _throw_model_narrow(fn, O, V2)
+    _can_store_without_narrowing(O, V3) || _throw_model_narrow(fn, O, V3)
     return nothing
 end
 
@@ -946,7 +842,7 @@ end
     _check_toroidal_vec("mass_apply!", "u", u, n)
     R = _toroidal_calc_eltype(T, eltype(u))
     _check_toroidal_out("mass_apply!", "out", out, n, R, eltype(u))
-    _arrays_alias(out, u) && _throw_toroidal_alias("mass_apply!", "u")
+    _arrays_alias(out, u) && _throw_model_alias("mass_apply!", "u")
 
     g = model.geom
     w = _get_toroidal_scratch(g, model.work, R)
@@ -1024,7 +920,7 @@ end
     _check_toroidal_vec("residual!", "u", u, n)
     R = _toroidal_calc_eltype(T, eltype(u))
     _check_toroidal_out("residual!", "r", r, n, R, eltype(u))
-    _arrays_alias(r, u) && _throw_toroidal_alias("residual!", "u")
+    _arrays_alias(r, u) && _throw_model_alias("residual!", "u")
 
     g = model.geom
     lay = model.layout
@@ -1128,8 +1024,8 @@ end
     _check_toroidal_vec("jvp!", "v", v, n)
     R = promote_type(_toroidal_calc_eltype(T, eltype(u)), _toroidal_calc_eltype(T, eltype(v)))
     _check_toroidal_out("jvp!", "Jv", Jv, n, R, eltype(u), eltype(v))
-    _arrays_alias(Jv, u) && _throw_toroidal_alias("jvp!", "u")
-    _arrays_alias(Jv, v) && _throw_toroidal_alias("jvp!", "v")
+    _arrays_alias(Jv, u) && _throw_model_alias("jvp!", "u")
+    _arrays_alias(Jv, v) && _throw_model_alias("jvp!", "v")
 
     g = model.geom
     lay = model.layout
@@ -1252,8 +1148,8 @@ end
         _toroidal_calc_eltype(T, eltype(u_next)),
         _toroidal_calc_eltype(T, typeof(dt)))
     _check_toroidal_out("dg_residual!", "F", F, n, R, eltype(u_prev), eltype(u_next))
-    _arrays_alias(F, u_prev) && _throw_toroidal_alias("dg_residual!", "u_prev")
-    _arrays_alias(F, u_next) && _throw_toroidal_alias("dg_residual!", "u_next")
+    _arrays_alias(F, u_prev) && _throw_model_alias("dg_residual!", "u_prev")
+    _arrays_alias(F, u_next) && _throw_model_alias("dg_residual!", "u_next")
 
     g = model.geom
     lay = model.layout
@@ -1391,9 +1287,9 @@ end
         _toroidal_calc_eltype(T, typeof(dt)))
     _check_toroidal_out(
         "dg_jvp!", "Jv", Jv, n, R, eltype(u_prev), eltype(u_next), eltype(v))
-    _arrays_alias(Jv, u_prev) && _throw_toroidal_alias("dg_jvp!", "u_prev")
-    _arrays_alias(Jv, u_next) && _throw_toroidal_alias("dg_jvp!", "u_next")
-    _arrays_alias(Jv, v) && _throw_toroidal_alias("dg_jvp!", "v")
+    _arrays_alias(Jv, u_prev) && _throw_model_alias("dg_jvp!", "u_prev")
+    _arrays_alias(Jv, u_next) && _throw_model_alias("dg_jvp!", "u_next")
+    _arrays_alias(Jv, v) && _throw_model_alias("dg_jvp!", "v")
 
     g = model.geom
     lay = model.layout
@@ -1451,7 +1347,7 @@ end
     _check_toroidal_vec("mass_apply!", "u", u, n)
     R = _toroidal_calc_eltype(T, eltype(u))
     _check_toroidal_out("mass_apply!", "out", out, n, R, eltype(u))
-    _arrays_alias(out, u) && _throw_toroidal_alias("mass_apply!", "u")
+    _arrays_alias(out, u) && _throw_model_alias("mass_apply!", "u")
 
     g = model.geom
     w = _get_toroidal_scratch(g, model.work, R)
@@ -1527,7 +1423,7 @@ end
     _check_toroidal_vec("residual!", "u", u, n)
     R = _toroidal_calc_eltype(T, eltype(u))
     _check_toroidal_out("residual!", "r", r, n, R, eltype(u))
-    _arrays_alias(r, u) && _throw_toroidal_alias("residual!", "u")
+    _arrays_alias(r, u) && _throw_model_alias("residual!", "u")
 
     g = model.geom
     w = _get_toroidal_scratch(g, model.work, R)
@@ -1616,8 +1512,8 @@ end
     _check_toroidal_vec("jvp!", "v", v, n)
     R = promote_type(_toroidal_calc_eltype(T, eltype(u)), _toroidal_calc_eltype(T, eltype(v)))
     _check_toroidal_out("jvp!", "Jv", Jv, n, R, eltype(u), eltype(v))
-    _arrays_alias(Jv, u) && _throw_toroidal_alias("jvp!", "u")
-    _arrays_alias(Jv, v) && _throw_toroidal_alias("jvp!", "v")
+    _arrays_alias(Jv, u) && _throw_model_alias("jvp!", "u")
+    _arrays_alias(Jv, v) && _throw_model_alias("jvp!", "v")
 
     g = model.geom
     w = _get_toroidal_scratch(g, model.work, R)
@@ -1734,8 +1630,8 @@ end
         _toroidal_calc_eltype(T, eltype(u_next)),
         _toroidal_calc_eltype(T, typeof(dt)))
     _check_toroidal_out("dg_residual!", "F", F, n, R, eltype(u_prev), eltype(u_next))
-    _arrays_alias(F, u_prev) && _throw_toroidal_alias("dg_residual!", "u_prev")
-    _arrays_alias(F, u_next) && _throw_toroidal_alias("dg_residual!", "u_next")
+    _arrays_alias(F, u_prev) && _throw_model_alias("dg_residual!", "u_prev")
+    _arrays_alias(F, u_next) && _throw_model_alias("dg_residual!", "u_next")
 
     g = model.geom
     w = _get_toroidal_scratch(g, model.work, R)
@@ -1865,9 +1761,9 @@ end
         _toroidal_calc_eltype(T, typeof(dt)))
     _check_toroidal_out(
         "dg_jvp!", "Jv", Jv, n, R, eltype(u_prev), eltype(u_next), eltype(v))
-    _arrays_alias(Jv, u_prev) && _throw_toroidal_alias("dg_jvp!", "u_prev")
-    _arrays_alias(Jv, u_next) && _throw_toroidal_alias("dg_jvp!", "u_next")
-    _arrays_alias(Jv, v) && _throw_toroidal_alias("dg_jvp!", "v")
+    _arrays_alias(Jv, u_prev) && _throw_model_alias("dg_jvp!", "u_prev")
+    _arrays_alias(Jv, u_next) && _throw_model_alias("dg_jvp!", "u_next")
+    _arrays_alias(Jv, v) && _throw_model_alias("dg_jvp!", "v")
 
     g = model.geom
     w = _get_toroidal_scratch(g, model.work, R)
@@ -1896,11 +1792,11 @@ narrowing.
 """
 function momentum_map(model::ToroidalMHDClebsch{T}, u::AbstractVector) where {T}
     n = state_length(model)
-    Base.has_offset_axes(u) && _throw_toroidal_offset("momentum_map", "u")
-    length(u) == n || _throw_toroidal_length("momentum_map", "u", length(u), n)
+    Base.has_offset_axes(u) && _throw_model_offset("momentum_map", "u")
+    length(u) == n || _throw_model_length("momentum_map", "u", length(u), n)
     V = eltype(u)
     if !_can_store_without_narrowing(T, V)
-        _throw_toroidal_precision("momentum_map", "u", V, T)
+        _throw_model_precision("momentum_map", "u", V, T)
     end
 
     lay = model.layout
@@ -1933,9 +1829,9 @@ end
         u::AbstractVector, model::_AbstractToroidalMHDModel{T}
 ) where {T}
     n = state_length(model)
-    Base.has_offset_axes(u) && _throw_toroidal_offset("project_constraints!", "u")
-    length(u) == n || _throw_toroidal_length("project_constraints!", "u", length(u), n)
-    eltype(u) === T || _throw_toroidal_state_eltype("project_constraints!", eltype(u), T)
+    Base.has_offset_axes(u) && _throw_model_offset("project_constraints!", "u")
+    length(u) == n || _throw_model_length("project_constraints!", "u", length(u), n)
+    eltype(u) === T || _throw_model_state_eltype("project_constraints!", eltype(u), T)
     return _toroidal_project_constraints!(u, model)
 end
 
@@ -1945,11 +1841,11 @@ end
 
 function invariants(model::_AbstractToroidalMHDModel{T}, u::AbstractVector) where {T}
     n = state_length(model)
-    Base.has_offset_axes(u) && _throw_toroidal_offset("invariants", "u")
-    length(u) == n || _throw_toroidal_length("invariants", "u", length(u), n)
+    Base.has_offset_axes(u) && _throw_model_offset("invariants", "u")
+    length(u) == n || _throw_model_length("invariants", "u", length(u), n)
     V = eltype(u)
     if !_can_store_without_narrowing(T, V)
-        _throw_toroidal_precision("invariants", "u", V, T)
+        _throw_model_precision("invariants", "u", V, T)
     end
 
     lay = model.layout

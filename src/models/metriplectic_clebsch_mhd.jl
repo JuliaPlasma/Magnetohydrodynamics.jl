@@ -603,11 +603,11 @@ function _build_mt_clebsch_common(
         throw(ArgumentError("$model_name: mZ must have finite breakpoints"))
     end
 
-    pR, pZ = _validate_mt_degree(model_name, p)
-    gamma_T = _validate_mt_gamma(model_name, gamma, T)
-    n_bg_T = _validate_mt_pos_real(model_name, "n_bg", n_bg, T)
-    T_bg_T = _validate_mt_pos_real(model_name, "T_bg", T_bg, T)
-    nq_tuple = _validate_mt_nq(model_name, nq, pR, pZ)
+    pR, pZ = _validate_model_degree(model_name, p)
+    gamma_T = _validate_model_gamma(model_name, gamma, T)
+    n_bg_T = _validate_model_pos_real(model_name, "n_bg", n_bg, T)
+    T_bg_T = _validate_model_pos_real(model_name, "T_bg", T_bg, T)
+    nq_tuple = _validate_model_nq(model_name, nq, pR, pZ)
 
     if bracket !== :cyclic && bracket !== :raw
         throw(ArgumentError(
@@ -816,7 +816,7 @@ function MetriplecticMHDAugmentedClebsch(
             "MetriplecticMHDAugmentedClebsch: wall_bc must be :isolated or :dirichlet, " *
             "got $(repr(wall_bc))"))
     end
-    pR_chk, pZ_chk = _validate_mt_degree("MetriplecticMHDAugmentedClebsch", p)
+    pR_chk, pZ_chk = _validate_model_degree("MetriplecticMHDAugmentedClebsch", p)
     diss = _validate_clebsch_dissipation(dissipation, T, pR_chk, pZ_chk)
 
     c = _build_mt_clebsch_common(
@@ -2608,7 +2608,7 @@ end
     n = state_length(model)
     _check_mt_vec("mass_apply!", "u", u, n)
     _check_mt_out("mass_apply!", "out", out, n, T, eltype(u))
-    _arrays_alias(out, u) && _throw_mt_alias("mass_apply!", "u")
+    _arrays_alias(out, u) && _throw_model_alias("mass_apply!", "u")
 
     R = _mt_work_eltype(T, eltype(out))
     w = _get_mt_scratch(model, R)
@@ -2681,7 +2681,7 @@ end
     n = state_length(model)
     _check_mt_vec("residual!", "u", u, n)
     _check_mt_out("residual!", "r", r, n, T, eltype(u))
-    _arrays_alias(r, u) && _throw_mt_alias("residual!", "u")
+    _arrays_alias(r, u) && _throw_model_alias("residual!", "u")
 
     R = _mt_work_eltype(T, eltype(r))
     w = _get_mt_scratch(model, R)
@@ -2765,8 +2765,8 @@ end
     _check_mt_vec("jvp!", "u", u, n)
     _check_mt_vec("jvp!", "v", v, n)
     _check_mt_out("jvp!", "Jv", Jv, n, T, eltype(u), eltype(v))
-    _arrays_alias(Jv, u) && _throw_mt_alias("jvp!", "u")
-    _arrays_alias(Jv, v) && _throw_mt_alias("jvp!", "v")
+    _arrays_alias(Jv, u) && _throw_model_alias("jvp!", "u")
+    _arrays_alias(Jv, v) && _throw_model_alias("jvp!", "v")
 
     R = _mt_work_eltype(T, eltype(Jv))
     w = _get_mt_scratch(model, R)
@@ -2879,8 +2879,8 @@ end
     _check_mt_vec("dg_residual!", "u_next", u_next, n)
     _check_dg_dt("dg_residual!", dt)
     _check_mt_out("dg_residual!", "F", F, n, T, eltype(u_prev), eltype(u_next), typeof(dt))
-    _arrays_alias(F, u_prev) && _throw_mt_alias("dg_residual!", "u_prev")
-    _arrays_alias(F, u_next) && _throw_mt_alias("dg_residual!", "u_next")
+    _arrays_alias(F, u_prev) && _throw_model_alias("dg_residual!", "u_prev")
+    _arrays_alias(F, u_next) && _throw_model_alias("dg_residual!", "u_next")
 
     R = _mt_work_eltype(T, eltype(F))
     w = _get_mt_scratch(model, R)
@@ -2998,9 +2998,9 @@ end
     _check_dg_dt("dg_jvp!", dt)
     _check_mt_out(
         "dg_jvp!", "Jv", Jv, n, T, eltype(u_prev), eltype(u_next), eltype(v), typeof(dt))
-    _arrays_alias(Jv, u_prev) && _throw_mt_alias("dg_jvp!", "u_prev")
-    _arrays_alias(Jv, u_next) && _throw_mt_alias("dg_jvp!", "u_next")
-    _arrays_alias(Jv, v) && _throw_mt_alias("dg_jvp!", "v")
+    _arrays_alias(Jv, u_prev) && _throw_model_alias("dg_jvp!", "u_prev")
+    _arrays_alias(Jv, u_next) && _throw_model_alias("dg_jvp!", "u_next")
+    _arrays_alias(Jv, v) && _throw_model_alias("dg_jvp!", "v")
 
     R = _mt_work_eltype(T, eltype(Jv))
     w = _get_mt_scratch(model, R)
@@ -3017,7 +3017,7 @@ function time_reversal!(
     n = state_length(model)
     _check_mt_vec("time_reversal!", "u", u, n)
     _check_mt_out("time_reversal!", "out", out, n, T, eltype(u))
-    _arrays_alias(out, u) && _throw_mt_alias("time_reversal!", "u")
+    _arrays_alias(out, u) && _throw_model_alias("time_reversal!", "u")
 
     lay = model.layout
     O = eltype(out)
@@ -3040,10 +3040,11 @@ end
 
 function momentum_map(model::MetriplecticMHDClebsch{T}, u::AbstractVector) where {T}
     n = state_length(model)
-    Base.has_offset_axes(u) && _throw_mt_offset("momentum_map", "u")
-    length(u) == n || _throw_mt_length("momentum_map", "u", length(u), n)
+    Base.has_offset_axes(u) && _throw_model_offset("momentum_map", "u")
+    length(u) == n || _throw_model_length("momentum_map", "u", length(u), n)
     V = eltype(u)
-    _mt_can_store_without_narrowing(T, V) || _throw_mt_precision("momentum_map", "u", V, T)
+    _mt_can_store_without_narrowing(T, V) ||
+        _throw_model_precision("momentum_map", "u", V, T)
 
     lay = model.layout
     w = model.work
@@ -3106,7 +3107,7 @@ end
     n = state_length(model)
     _check_mt_vec("mass_apply!", "u", u, n)
     _check_mt_out("mass_apply!", "out", out, n, T, eltype(u))
-    _arrays_alias(out, u) && _throw_mt_alias("mass_apply!", "u")
+    _arrays_alias(out, u) && _throw_model_alias("mass_apply!", "u")
 
     R = _mt_work_eltype(T, eltype(out))
     w = _get_mt_scratch(model, R)
@@ -3220,7 +3221,7 @@ end
     n = state_length(model)
     _check_mt_vec("residual!", "u", u, n)
     _check_mt_out("residual!", "r", r, n, T, eltype(u))
-    _arrays_alias(r, u) && _throw_mt_alias("residual!", "u")
+    _arrays_alias(r, u) && _throw_model_alias("residual!", "u")
 
     R = _mt_work_eltype(T, eltype(r))
     cw = _get_mt_cscratch(model, R)
@@ -3380,8 +3381,8 @@ end
     _check_mt_vec("jvp!", "u", u, n)
     _check_mt_vec("jvp!", "v", v, n)
     _check_mt_out("jvp!", "Jv", Jv, n, T, eltype(u), eltype(v))
-    _arrays_alias(Jv, u) && _throw_mt_alias("jvp!", "u")
-    _arrays_alias(Jv, v) && _throw_mt_alias("jvp!", "v")
+    _arrays_alias(Jv, u) && _throw_model_alias("jvp!", "u")
+    _arrays_alias(Jv, v) && _throw_model_alias("jvp!", "v")
 
     R = _mt_work_eltype(T, eltype(Jv))
     cw = _get_mt_cscratch(model, R)
@@ -3589,8 +3590,8 @@ end
     _check_mt_vec("dg_residual!", "u_next", u_next, n)
     _check_dg_dt("dg_residual!", dt)
     _check_mt_out("dg_residual!", "F", F, n, T, eltype(u_prev), eltype(u_next), typeof(dt))
-    _arrays_alias(F, u_prev) && _throw_mt_alias("dg_residual!", "u_prev")
-    _arrays_alias(F, u_next) && _throw_mt_alias("dg_residual!", "u_next")
+    _arrays_alias(F, u_prev) && _throw_model_alias("dg_residual!", "u_prev")
+    _arrays_alias(F, u_next) && _throw_model_alias("dg_residual!", "u_next")
 
     R = _mt_work_eltype(T, eltype(F))
     cw = _get_mt_cscratch(model, R)
@@ -3807,9 +3808,9 @@ end
     _check_dg_dt("dg_jvp!", dt)
     _check_mt_out(
         "dg_jvp!", "Jv", Jv, n, T, eltype(u_prev), eltype(u_next), eltype(v), typeof(dt))
-    _arrays_alias(Jv, u_prev) && _throw_mt_alias("dg_jvp!", "u_prev")
-    _arrays_alias(Jv, u_next) && _throw_mt_alias("dg_jvp!", "u_next")
-    _arrays_alias(Jv, v) && _throw_mt_alias("dg_jvp!", "v")
+    _arrays_alias(Jv, u_prev) && _throw_model_alias("dg_jvp!", "u_prev")
+    _arrays_alias(Jv, u_next) && _throw_model_alias("dg_jvp!", "u_next")
+    _arrays_alias(Jv, v) && _throw_model_alias("dg_jvp!", "v")
 
     R = _mt_work_eltype(T, eltype(Jv))
     cw = _get_mt_cscratch(model, R)
@@ -3858,7 +3859,7 @@ function time_reversal!(
     n = state_length(model)
     _check_mt_vec("time_reversal!", "u", u, n)
     _check_mt_out("time_reversal!", "out", out, n, T, eltype(u))
-    _arrays_alias(out, u) && _throw_mt_alias("time_reversal!", "u")
+    _arrays_alias(out, u) && _throw_model_alias("time_reversal!", "u")
 
     lay = model.layout
     O = eltype(out)
@@ -3881,10 +3882,11 @@ end
 
 function momentum_map(model::MetriplecticMHDAugmentedClebsch{T}, u::AbstractVector) where {T}
     n = state_length(model)
-    Base.has_offset_axes(u) && _throw_mt_offset("momentum_map", "u")
-    length(u) == n || _throw_mt_length("momentum_map", "u", length(u), n)
+    Base.has_offset_axes(u) && _throw_model_offset("momentum_map", "u")
+    length(u) == n || _throw_model_length("momentum_map", "u", length(u), n)
     V = eltype(u)
-    _mt_can_store_without_narrowing(T, V) || _throw_mt_precision("momentum_map", "u", V, T)
+    _mt_can_store_without_narrowing(T, V) ||
+        _throw_model_precision("momentum_map", "u", V, T)
 
     lay = model.layout
     w = model.work
@@ -3918,9 +3920,9 @@ end
         u::AbstractVector, model::_MetriplecticMHDModel{T}
 ) where {T}
     n = state_length(model)
-    Base.has_offset_axes(u) && _throw_mt_offset("project_constraints!", "u")
-    length(u) == n || _throw_mt_length("project_constraints!", "u", length(u), n)
-    eltype(u) === T || _throw_mt_state_eltype("project_constraints!", eltype(u), T)
+    Base.has_offset_axes(u) && _throw_model_offset("project_constraints!", "u")
+    length(u) == n || _throw_model_length("project_constraints!", "u", length(u), n)
+    eltype(u) === T || _throw_model_state_eltype("project_constraints!", eltype(u), T)
     return _metriplectic_project_constraints!(u, model)
 end
 
@@ -4046,9 +4048,9 @@ function reinitialize_labels!(
             "reinitialize_labels!: axis must be :Z or :R, got $(repr(axis))"))
     end
     n = state_length(model)
-    Base.has_offset_axes(u) && _throw_mt_offset("reinitialize_labels!", "u")
-    length(u) == n || _throw_mt_length("reinitialize_labels!", "u", length(u), n)
-    eltype(u) === T || _throw_mt_state_eltype("reinitialize_labels!", eltype(u), T)
+    Base.has_offset_axes(u) && _throw_model_offset("reinitialize_labels!", "u")
+    length(u) == n || _throw_model_length("reinitialize_labels!", "u", length(u), n)
+    eltype(u) === T || _throw_model_state_eltype("reinitialize_labels!", eltype(u), T)
     _has_injective_dest(u) || throw(ArgumentError(
         "reinitialize_labels!: destination u has aliased (repeated) indices"))
 
@@ -4202,10 +4204,10 @@ function _mt_common_invariants(
         model::_MetriplecticMHDModel{T}, u::AbstractVector
 ) where {T}
     n = state_length(model)
-    Base.has_offset_axes(u) && _throw_mt_offset("invariants", "u")
-    length(u) == n || _throw_mt_length("invariants", "u", length(u), n)
+    Base.has_offset_axes(u) && _throw_model_offset("invariants", "u")
+    length(u) == n || _throw_model_length("invariants", "u", length(u), n)
     V = eltype(u)
-    _mt_can_store_without_narrowing(T, V) || _throw_mt_precision("invariants", "u", V, T)
+    _mt_can_store_without_narrowing(T, V) || _throw_model_precision("invariants", "u", V, T)
 
     lay = model.layout
     w = model.work
