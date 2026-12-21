@@ -24,6 +24,11 @@ so that a compat-only bump can be told apart from an interface change.
     `test/helpers/metriplectic_relaxation.jl`) so the `metriplectic` group schedules across four
     parallel workers.
 
+- **Standardised `ExplicitImports` quality checks.** `test/quality/explicit_imports.jl` now runs
+  `test_explicit_imports` on both `Magnetohydrodynamics` and its `MagnetohydrodynamicsCairoMakieExt`
+  extension with named, owner-annotated ignore tuples for non-public qualified accesses instead of
+  individual `check_*` calls.
+
 - **Distance-2 column coloring for sparse UMFPACK Jacobian assembly.**
   - `_jac_from_jvp!` (`ImplicitMidpoint` and `DiscreteGradient`), `_gauss_rk_sparse_jac!`
     (`GaussLegendreRK`), and `_strang_sub_sparse_jac!` (`MetriplecticStrangSplitting`) color the
