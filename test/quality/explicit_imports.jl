@@ -12,12 +12,19 @@ using Test
     # `HDF5.H5DataStore` is the abstract store type required by `GeometricBase.h5save`/`h5load`,
     # which `HDF5` 0.17 neither exports nor marks `public`. `SparseArrays.CHOLMOD` holds the
     # public `Factor` type of the `InertialMHD` electron-inertia factorization, but `SparseArrays`
-    # does not mark the submodule `public`. The five `_`-prefixed helpers are internal plotting
-    # helpers of `Magnetohydrodynamics` accessed by its own `MagnetohydrodynamicsCairoMakieExt`
-    # extension whenever `CairoMakie` is loaded in the same worker process.
+    # does not mark the submodule `public`. `ForwardDiff` 1.x marks no symbols `public`, so the
+    # qualified AD primitives accessed in `src/models/metriplectic_relaxation.jl` are ignored.
+    # The five `_`-prefixed helpers are internal plotting helpers of `Magnetohydrodynamics`
+    # accessed by its own `MagnetohydrodynamicsCairoMakieExt` extension whenever `CairoMakie`
+    # is loaded in the same worker process.
     @test check_all_qualified_accesses_are_public(
         Magnetohydrodynamics;
         ignore = (
+            :Dual,
+            :Partials,
+            :Tag,
+            :partials,
+            :value,
             :H5DataStore,
             :CHOLMOD,
             :_PLOT_FIELD_NAMES,
