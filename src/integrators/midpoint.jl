@@ -24,6 +24,170 @@ Return the number of implicit nonlinear stages of `method`.
 """
 stages(::ImplicitMidpoint) = 1
 
+# Distance-2 column coloring of a sparse Jacobian pattern: two columns share a color only when
+# their pattern row sets are disjoint. Evaluating one JVP along the indicator vector of each color
+# recovers every pattern entry in that color without interference, and a Freivalds check against
+# one extra JVP along a fixed stratified weight vector detects off-pattern nonzeros.
+struct _SparseColumnColoring{T}
+    nrows::Int
+    ncols::Int
+    colptr::Vector{Int}
+    rowval::Vector{Int}
+    color_cols::Vector{Vector{Int}}
+    freivalds_w::Vector{T}
+    freivalds_jw::Vector{T}
+    freivalds_abs_jw::Vector{T}
+end
+
+function _empty_coloring(::Type{T}) where {T}
+    return _SparseColumnColoring{T}(
+        0, 0, Int[], Int[], Vector{Int}[], T[], T[], T[])
+end
+
+# Deterministic stratified weights in [-1.5, -0.5] ∪ [0.5, 1.5]: every entry satisfies
+# 0.5 <= |w[k]| <= 1.5, and any two columns in the same color of size m satisfy
+# |w[k1] - w[k2]| >= 1 / m so covered-row off-pattern entries cannot cancel cleanly.
+function _fill_freivalds_weights!(
+        w::Vector{T}, color_cols::Vector{Vector{Int}}
+) where {T}
+    s = UInt64(0x6672656976616c64)
+    @inbounds for cols in color_cols
+        m = length(cols)
+        inv_m = 2.0 / m
+        for j in 1:m
+            s += 0x9e3779b97f4a7c15
+            z = s
+            z = (z ⊻ (z >> 30)) * 0xbf58476d1ce4e5b9
+            z = (z ⊻ (z >> 27)) * 0x94d049bb133111eb
+            z = z ⊻ (z >> 31)
+            u = Float64(z >> 11) * 0x1.0p-53
+            pos = ((j - 1) + (0.25 + 0.5 * u)) * inv_m
+            w[cols[j]] = convert(T, pos < 1.0 ? pos - 1.5 : pos - 0.5)
+        end
+    end
+    return w
+end
+
+# Greedy distance-2 column coloring of columns `(col_offset + 1):(col_offset + ncols)` of a sparse
+# matrix with `nrows` rows. Stores normalized 1-based `colptr` and `rowval` for cache matching.
+function _color_sparse_columns(
+        ::Type{T}, colptr::Vector{Int}, rowval::Vector{Int}, nrows::Int, ncols::Int,
+        col_offset::Int = 0
+) where {T}
+    p0 = colptr[col_offset + 1]
+    p1 = colptr[col_offset + ncols + 1]
+    nnz_sub = p1 - p0
+    sub_colptr = Vector{Int}(undef, ncols + 1)
+    @inbounds for k in 1:(ncols + 1)
+        sub_colptr[k] = colptr[col_offset + k] - p0 + 1
+    end
+    sub_rowval = Vector{Int}(undef, nnz_sub)
+    @inbounds for idx in 1:nnz_sub
+        sub_rowval[idx] = rowval[p0 + idx - 1]
+    end
+
+    # Build CSR row-to-column adjacency in O(nnz_sub).
+    row_counts = zeros(Int, nrows)
+    @inbounds for idx in 1:nnz_sub
+        row_counts[sub_rowval[idx]] += 1
+    end
+    row_ptrs = Vector{Int}(undef, nrows + 1)
+    row_ptrs[1] = 1
+    @inbounds for r in 1:nrows
+        row_ptrs[r + 1] = row_ptrs[r] + row_counts[r]
+    end
+    row_cols = Vector{Int}(undef, nnz_sub)
+    fill!(row_counts, 0)
+    @inbounds for k in 1:ncols
+        for idx in sub_colptr[k]:(sub_colptr[k + 1] - 1)
+            r = sub_rowval[idx]
+            pos = row_ptrs[r] + row_counts[r]
+            row_cols[pos] = k
+            row_counts[r] += 1
+        end
+    end
+
+    # Greedy distance-2 coloring: column k cannot share a color with any already-colored column
+    # that has a nonzero in any row of column k.
+    color = zeros(Int, ncols)
+    used = zeros(Int, ncols)
+    n_colors = 0
+    @inbounds for k in 1:ncols
+        for idx in sub_colptr[k]:(sub_colptr[k + 1] - 1)
+            r = sub_rowval[idx]
+            for p in row_ptrs[r]:(row_ptrs[r + 1] - 1)
+                cj = color[row_cols[p]]
+                if cj != 0
+                    used[cj] = k
+                end
+            end
+        end
+        c = 1
+        while c <= n_colors && used[c] == k
+            c += 1
+        end
+        if c > n_colors
+            n_colors = c
+        end
+        color[k] = c
+    end
+
+    color_cols = [Int[] for _ in 1:n_colors]
+    @inbounds for k in 1:ncols
+        push!(color_cols[color[k]], k)
+    end
+    freivalds_w = Vector{T}(undef, ncols)
+    _fill_freivalds_weights!(freivalds_w, color_cols)
+    return _SparseColumnColoring{T}(
+        nrows, ncols, sub_colptr, sub_rowval, color_cols,
+        freivalds_w, Vector{T}(undef, nrows), Vector{T}(undef, nrows))
+end
+
+# Returns true when `coloring` matches columns `(col_offset + 1):(col_offset + ncols)` of `J`.
+function _coloring_matches(
+        coloring::_SparseColumnColoring, J::SparseArrays.SparseMatrixCSC,
+        nrows::Int, ncols::Int, col_offset::Int = 0
+)
+    coloring.nrows == nrows && coloring.ncols == ncols || return false
+    c_colptr = coloring.colptr
+    length(c_colptr) == ncols + 1 || return false
+    colptr = J.colptr
+    rowval = J.rowval
+    p0 = colptr[col_offset + 1]
+    nnz_sub = colptr[col_offset + ncols + 1] - p0
+    c_rowval = coloring.rowval
+    length(c_rowval) == nnz_sub || return false
+    @inbounds for k in 1:(ncols + 1)
+        colptr[col_offset + k] - p0 + 1 == c_colptr[k] || return false
+    end
+    @inbounds for idx in 1:nnz_sub
+        rowval[p0 + idx - 1] == c_rowval[idx] || return false
+    end
+    return true
+end
+
+function _resolve_coloring(
+        cached::_SparseColumnColoring{T}, J::SparseArrays.SparseMatrixCSC{T, Int},
+        nrows::Int, ncols::Int, col_offset::Int = 0
+) where {T}
+    if _coloring_matches(cached, J, nrows, ncols, col_offset)
+        return cached
+    end
+    return _color_sparse_columns(T, J.colptr, J.rowval, nrows, ncols, col_offset)
+end
+
+@inline function _check_coloring_no_alias(
+        fn::String, u::AbstractVector, coloring::_SparseColumnColoring
+)
+    _arrays_alias(u, coloring.freivalds_w) &&
+        _throw_int_alias(fn, "jac_coloring.freivalds_w")
+    _arrays_alias(u, coloring.freivalds_jw) &&
+        _throw_int_alias(fn, "jac_coloring.freivalds_jw")
+    _arrays_alias(u, coloring.freivalds_abs_jw) &&
+        _throw_int_alias(fn, "jac_coloring.freivalds_abs_jw")
+    return nothing
+end
+
 # Step-parameter container passed to GeometricSolvers callbacks. Exposes (model, u_prev, dt)
 # for physics-based preconditioner refresh! hooks.
 mutable struct _MidpointParams{T, M <: AbstractFieldModel}
@@ -35,6 +199,7 @@ mutable struct _MidpointParams{T, M <: AbstractFieldModel}
     res_buf::Vector{T}
     e_k::Vector{T}
     col_buf::Vector{T}
+    jac_coloring::_SparseColumnColoring{T}
 end
 
 """
@@ -160,12 +325,12 @@ end
 # The probe patterns keep the entries that are nonzero at fixed probe states, and the sparse
 # Jacobian fills write only those entries. A state can make an entry nonzero that is zero at every
 # probe, for example a coefficient that vanishes below a threshold, and the pattern then drops it.
-# Each fill computes whole Jacobian columns, so it counts the entries of a column on and off the
-# pattern and throws when they differ: GeometricSolvers fixes the pattern of an UMFPACK factor
-# when the integrator is initialised. An entry counts above n eps times the largest entry of its
-# column, the rounding bound of a sum of n terms, so the rounding residue of a structurally zero
-# entry does not count.
-@inline _sparse_miss_tol(n::Int, cmax::T) where {T} = n * eps(T) * cmax
+# Each colored fill verifies `J * w` against one extra JVP along a fixed stratified weight vector
+# `w` with per-row tolerance `n * eps(real(T)) * (|J| * |w|)_r` (zero on empty rows, and immune to
+# scale disparities across columns). On any row mismatch, the slow error path probes columns
+# individually to throw on the exact offending column: GeometricSolvers fixes the pattern of an
+# UMFPACK factor when the integrator is initialised.
+@inline _sparse_miss_tol(n::Int, scale::RT) where {RT <: Real} = n * eps(RT) * scale
 
 @inline function _count_above(col::AbstractVector, tol)
     nz = 0
@@ -175,22 +340,97 @@ end
     return nz
 end
 
-@inline function _count_above(nzval::AbstractVector, range::UnitRange{Int}, tol)
+@inline function _count_above_pattern(
+        col::AbstractVector, rowval::Vector{Int}, range::UnitRange{Int}, tol)
     nz = 0
     @inbounds for idx in range
-        nz += abs(nzval[idx]) > tol
+        nz += abs(col[rowval[idx]]) > tol
     end
     return nz
 end
 
-# Throws when the full column `col` of column k has an entry above the tolerance outside the
-# pattern entries `nzval[range]`, which hold the values of `col` at the pattern rows.
+# Throws when the single-column JVP `col` of column `k` has an entry above `_sparse_miss_tol`
+# outside its pattern rows `rowval[range]`.
 @inline function _check_sparse_column(
-        col::AbstractVector, nzval::AbstractVector, range::UnitRange{Int}, k::Int)
+        col::AbstractVector, rowval::Vector{Int}, range::UnitRange{Int}, k::Int)
     tol = _sparse_miss_tol(length(col), maximum(abs, col))
-    _count_above(nzval, range, tol) == _count_above(col, tol) ||
+    _count_above_pattern(col, rowval, range, tol) == _count_above(col, tol) ||
         _throw_sparse_pattern_miss(k)
     return nothing
+end
+
+# Accumulate `jw = J[:, col_offset+1:col_offset+ncols] * w` and
+# `abs_jw = |J[:, col_offset+1:col_offset+ncols]| * |w|` in one CSC pass with zero allocations.
+@inline function _sparse_freivalds_products!(
+        jw::Vector{T},
+        abs_jw::Vector{T},
+        J::SparseArrays.SparseMatrixCSC{T, Int},
+        w::Vector{T},
+        col_offset::Int = 0
+) where {T}
+    fill!(jw, zero(T))
+    fill!(abs_jw, zero(T))
+    colptr = J.colptr
+    rowval = J.rowval
+    nzval = J.nzval
+    ncols = length(w)
+    @inbounds for k in 1:ncols
+        wk = w[k]
+        abs_wk = abs(wk)
+        gcol = col_offset + k
+        for idx in colptr[gcol]:(colptr[gcol + 1] - 1)
+            r = rowval[idx]
+            v = nzval[idx]
+            jw[r] += v * wk
+            abs_jw[r] += abs(v) * abs_wk
+        end
+    end
+    return nothing
+end
+
+@inline function _freivalds_has_mismatch(
+        y::AbstractVector{T},
+        jw::Vector{T},
+        abs_jw::Vector{T},
+        n_terms::Int
+) where {T}
+    @inbounds for r in eachindex(y, jw, abs_jw)
+        tol = _sparse_miss_tol(n_terms, real(abs_jw[r]))
+        if !isfinite(tol) || !isfinite(y[r]) || !isfinite(jw[r]) || abs(y[r] - jw[r]) > tol
+            return true
+        end
+    end
+    return false
+end
+
+# Slow path entered only when the Freivalds check detects a row mismatch. Probes each column
+# individually to attribute the exact offending column `k` and throw `_throw_sparse_pattern_miss(k)`.
+# If every single-column probe is clean (e.g. a cancellation residue in `jvp!(w)`), refreshes `J`
+# with the exact single-column entries and returns without a false error.
+@noinline function _probe_sparse_pattern_miss!(
+        J::SparseArrays.SparseMatrixCSC{T, Int},
+        x_copy::AbstractVector{T},
+        p,
+        jvp_cb!::F,
+        e_k::Vector{T},
+        col_buf::Vector{T}
+) where {T, F}
+    n = size(J, 2)
+    colptr = J.colptr
+    rowval = J.rowval
+    nzval = J.nzval
+    fill!(e_k, zero(T))
+    for k in 1:n
+        @inbounds e_k[k] = one(T)
+        jvp_cb!(col_buf, x_copy, e_k, p)
+        @inbounds e_k[k] = zero(T)
+        range = colptr[k]:(colptr[k + 1] - 1)
+        _check_sparse_column(col_buf, rowval, range, k)
+        @inbounds for idx in range
+            nzval[idx] = col_buf[rowval[idx]]
+        end
+    end
+    return J
 end
 
 @noinline function _throw_sparse_pattern_miss(k::Int)
@@ -307,32 +547,53 @@ function _midpoint_jvp!(
     return Jv
 end
 
-# The Jacobian of a one-stage step at `x`, column k computed as
-# `jvp_cb!(p.col_buf, p.diff, p.e_k, p)` with `p.diff` a copy of `x` and `p.e_k` the k-th unit
-# vector. No step JVP writes `p.diff`, so `x` may be any buffer of `p`. The sparse method writes
-# the pattern rows of each column and checks that the column has no entry outside the pattern.
-function _jac_from_jvp!(
-        J::SparseArrays.SparseMatrixCSC{T, Int}, x::AbstractVector{T}, p, jvp_cb!::F
+# Colored sparse Jacobian assembly for a one-stage step at `x_copy` (must not alias `p.e_k`,
+# `p.col_buf`, or `p.jac_coloring` scratch). Evaluates one JVP per color plus one Freivalds check
+# JVP along `coloring.freivalds_w`; probes columns individually on any row mismatch.
+function _fill_colored_sparse_jac!(
+        J::SparseArrays.SparseMatrixCSC{T, Int}, x_copy::AbstractVector{T}, p, jvp_cb!::F
 ) where {T, F}
     n = length(p.u_prev)
-    x_copy = copyto!(p.diff, x)
     e_k = p.e_k
     col_buf = p.col_buf
     colptr = J.colptr
     rowval = J.rowval
     nzval = J.nzval
+    coloring = _resolve_coloring(p.jac_coloring, J, n, n)
+    color_cols = coloring.color_cols
     fill!(e_k, zero(T))
-    for k in 1:n
-        @inbounds e_k[k] = one(T)
-        jvp_cb!(col_buf, x_copy, e_k, p)
-        @inbounds e_k[k] = zero(T)
-        range = colptr[k]:(colptr[k + 1] - 1)
-        @inbounds for idx in range
-            nzval[idx] = col_buf[rowval[idx]]
+    for cols in color_cols
+        @inbounds for k in cols
+            e_k[k] = one(T)
         end
-        _check_sparse_column(col_buf, nzval, range, k)
+        jvp_cb!(col_buf, x_copy, e_k, p)
+        @inbounds for k in cols
+            e_k[k] = zero(T)
+        end
+        @inbounds for k in cols
+            for idx in colptr[k]:(colptr[k + 1] - 1)
+                nzval[idx] = col_buf[rowval[idx]]
+            end
+        end
+    end
+    w = coloring.freivalds_w
+    jw = coloring.freivalds_jw
+    abs_jw = coloring.freivalds_abs_jw
+    jvp_cb!(col_buf, x_copy, w, p)
+    _sparse_freivalds_products!(jw, abs_jw, J, w)
+    if _freivalds_has_mismatch(col_buf, jw, abs_jw, n)
+        _probe_sparse_pattern_miss!(J, x_copy, p, jvp_cb!, e_k, col_buf)
     end
     return J
+end
+
+# The Jacobian of a one-stage step at `x`, computed via distance-2 column coloring with `p.diff`
+# holding a copy of `x` so `x` may alias any buffer of `p`.
+function _jac_from_jvp!(
+        J::SparseArrays.SparseMatrixCSC{T, Int}, x::AbstractVector{T}, p, jvp_cb!::F
+) where {T, F}
+    x_copy = copyto!(p.diff, x)
+    return _fill_colored_sparse_jac!(J, x_copy, p, jvp_cb!)
 end
 
 function _jac_from_jvp!(
@@ -398,6 +659,9 @@ function _init_step_solver(
                 "init_integrator: UMFPACKFactorization requires Float64 model precision, got $T"))
         end
         J_proto = _sparse_jacobian_prototype(model, params, s)
+        n = state_length(model)
+        params.jac_coloring = _color_sparse_columns(
+            T, J_proto.colptr, J_proto.rowval, size(J_proto, 1), n)
         prob = GeometricSolvers.NonlinearProblem(
             res_cb!, sparse_jac_cb!; jacobian_prototype = J_proto)
         nl_method = GeometricSolvers.Newton(; linsolve = linsolve)
@@ -443,7 +707,8 @@ function _build_solver(
         Vector{T}(undef, n),
         Vector{T}(undef, n),
         e_k,
-        col_buf
+        col_buf,
+        _empty_coloring(T)
     )
     x_init = zeros(T, n)
     solver = _init_step_solver(
