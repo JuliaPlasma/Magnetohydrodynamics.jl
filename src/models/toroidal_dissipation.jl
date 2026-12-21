@@ -219,6 +219,11 @@ function _build_toroidal_dissipation_workspace(
 
     inv_R_q = T[inv(r) for r in R_q]
     inv_R3_q = T[inv_R2_q[i] * inv_R_q[i] for i in 1:Q_R]
+    if !(all(x -> isfinite(x) && x > zero(T), inv_R_q) &&
+         all(x -> isfinite(x) && x > zero(T), inv_R3_q))
+        throw(ArgumentError(
+            "ToroidalMHDPotential: dissipative R^3 operators overflow or underflow $T on the given domain"))
+    end
     two_gm2 = convert(T, 2) * gamma - convert(T, 2)
     exp_2gm1 = convert(T, 2) * gamma - one(T)
 
