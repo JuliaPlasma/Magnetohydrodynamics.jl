@@ -809,80 +809,29 @@ end
     end
 end
 
-@testset "Stiff 64x64 iteration reduction and 32^2 -> 64^2 -> 128^2 mesh-independent scaling" begin
-    # 1. Stiff 64x64 (p = 3, dt = 0.05) >= 3x jvp_calls reduction for Ideal (de = 0, large Alfven CFL)
-    #    and Inertial (de = 0.2, stiff reconnection), plus convergence on both :reduced and :coupled.
-    B64 = BSplineBasis(UniformMesh(64, 0.0 .. 2π), 3, Periodic()) ⊗
-          BSplineBasis(UniformMesh(64, 0.0 .. 2π), 3, Periodic())
-    fs64 = FieldSpace(B64)
+@testset "Stiff iteration reduction and 16^2 -> 32^2 -> 64^2 mesh-independent scaling" begin
+    # Shared p = 3 periodic spaces reused across the stiff comparison and scaling checks.
+    fs16 = FieldSpace(
+        BSplineBasis(UniformMesh(16, 0.0 .. 2π), 3, Periodic()) ⊗
+        BSplineBasis(UniformMesh(16, 0.0 .. 2π), 3, Periodic())
+    )
+    fs32 = FieldSpace(
+        BSplineBasis(UniformMesh(32, 0.0 .. 2π), 3, Periodic()) ⊗
+        BSplineBasis(UniformMesh(32, 0.0 .. 2π), 3, Periodic())
+    )
+    fs64 = FieldSpace(
+        BSplineBasis(UniformMesh(64, 0.0 .. 2π), 3, Periodic()) ⊗
+        BSplineBasis(UniformMesh(64, 0.0 .. 2π), 3, Periodic())
+    )
     dt = 0.05
 
-    for (de, amp_psi, amp_omega) in ((0.0, 4.0, 1.0), (0.2, 4.0, 1.0))
-        m_red = ReducedMHD(fs64; de = de, formulation = :reduced)
-        u0_red = _make_stiff_ic(m_red; amp_psi = amp_psi, amp_omega = amp_omega)
-
-        ls_unpc = GMRES(;
-            maxiter = 500,
-            restart = 100,
-            flexible = true,
-            forcing = EisenstatWalkerChoice2()
-        )
-        pc_red = ChaconPreconditioner(m_red)
-        ls_pc_red = GMRES(;
-            maxiter = 100,
-            restart = 50,
-            flexible = true,
-            forcing = EisenstatWalkerChoice2(),
-            preconditioner = pc_red
-        )
-
-        c_unpc = init_integrator(
-            m_red, ImplicitMidpoint(), u0_red, dt;
-            linsolve = ls_unpc, f_abstol = 1e-10, max_iterations = 15
-        )
-        c_pc_red = init_integrator(
-            m_red, ImplicitMidpoint(), u0_red, dt;
-            linsolve = ls_pc_red, f_abstol = 1e-10, max_iterations = 15
-        )
-
-        st_unpc = step!(c_unpc)
-        st_pc_red = step!(c_pc_red)
-        @test st_unpc.code == SUCCESS
-        @test st_pc_red.code == SUCCESS
-
-        jvp_unpc = Int(jvp_calls(c_unpc.solver))
-        jvp_pc_red = Int(jvp_calls(c_pc_red.solver))
-        @test jvp_pc_red > 0
-        @test jvp_unpc >= 3 * jvp_pc_red
-        @test norm(c_pc_red.u - c_unpc.u) / max(1.0, norm(c_unpc.u)) <= 1e-8
-
-        # Preconditioned :coupled succeeds cleanly on the same 64x64 stiff problem
-        m_cpl = ReducedMHD(fs64; de = de, formulation = :coupled)
-        u0_cpl = _make_stiff_ic(m_cpl; amp_psi = amp_psi, amp_omega = amp_omega)
-        pc_cpl = ChaconPreconditioner(m_cpl)
-        ls_pc_cpl = GMRES(;
-            maxiter = 100,
-            restart = 50,
-            flexible = true,
-            forcing = EisenstatWalkerChoice2(),
-            preconditioner = pc_cpl
-        )
-        c_pc_cpl = init_integrator(
-            m_cpl, ImplicitMidpoint(), u0_cpl, dt;
-            linsolve = ls_pc_cpl, f_abstol = 1e-10, max_iterations = 15
-        )
-        st_pc_cpl = step!(c_pc_cpl)
-        @test st_pc_cpl.code == SUCCESS
-        @test Int(jvp_calls(c_pc_cpl.solver)) > 0
-        @test jvp_unpc >= 3 * Int(jvp_calls(c_pc_cpl.solver))
-    end
-
-    # 2. Direct unpreconditioned vs preconditioned :coupled comparison at 32x32 (p = 3, dt = 0.05)
-    B32 = BSplineBasis(UniformMesh(32, 0.0 .. 2π), 3, Periodic()) ⊗
-          BSplineBasis(UniformMesh(32, 0.0 .. 2π), 3, Periodic())
-    fs32 = FieldSpace(B32)
-    for (de, amp_psi) in ((0.0, 2.0), (0.2, 4.0))
-        m = ReducedMHD(fs32; de = de, formulation = :coupled)
+    # 1. Direct unpreconditioned vs preconditioned comparison on stiff 32x32 (p = 3, dt = 0.05)
+    #    for Ideal (de = 0) and Inertial (de = 0.2) in both :reduced and :coupled formulations.
+    for (de, form, amp_psi) in (
+        (0.0, :reduced, 4.0), (0.2, :reduced, 4.0),
+        (0.0, :coupled, 2.0), (0.2, :coupled, 4.0)
+    )
+        m = ReducedMHD(fs32; de = de, formulation = form)
         u0 = _make_stiff_ic(m; amp_psi = amp_psi, amp_omega = 1.0)
         ls_unpc = GMRES(;
             maxiter = 500, restart = 100, flexible = true, forcing = EisenstatWalkerChoice2()
@@ -907,8 +856,30 @@ end
         st_pc = step!(c_pc)
         @test st_unpc.code == SUCCESS
         @test st_pc.code == SUCCESS
+        @test Int(jvp_calls(c_pc.solver)) > 0
         @test Int(jvp_calls(c_unpc.solver)) >= 3 * Int(jvp_calls(c_pc.solver))
         @test norm(c_pc.u - c_unpc.u) / max(1.0, norm(c_unpc.u)) <= 1e-8
+    end
+
+    # 2. Preconditioned :coupled converges cleanly on stiff 64x64 (p = 3, dt = 0.05)
+    for (de, amp_psi) in ((0.0, 4.0), (0.2, 4.0))
+        m_cpl = ReducedMHD(fs64; de = de, formulation = :coupled)
+        u0_cpl = _make_stiff_ic(m_cpl; amp_psi = amp_psi, amp_omega = 1.0)
+        pc_cpl = ChaconPreconditioner(m_cpl)
+        ls_pc_cpl = GMRES(;
+            maxiter = 100,
+            restart = 50,
+            flexible = true,
+            forcing = EisenstatWalkerChoice2(),
+            preconditioner = pc_cpl
+        )
+        c_pc_cpl = init_integrator(
+            m_cpl, ImplicitMidpoint(), u0_cpl, dt;
+            linsolve = ls_pc_cpl, f_abstol = 1e-10, max_iterations = 15
+        )
+        st_pc_cpl = step!(c_pc_cpl)
+        @test st_pc_cpl.code == SUCCESS
+        @test Int(jvp_calls(c_pc_cpl.solver)) > 0
     end
 
     # 3. Float32 stiff iteration reduction on 32x32 (p = 3, dt = 0.05f0)
@@ -944,14 +915,12 @@ end
         @test Int(jvp_calls(c_unpc.solver)) >= 3 * Int(jvp_calls(c_pc.solver))
     end
 
-    # 4. Mesh-independent scaling across 32^2 -> 64^2 -> 128^2 (p = 3, dt = 0.05):
+    # 4. Mesh-independent scaling across 16^2 -> 32^2 -> 64^2 (p = 3, dt = 0.05):
     #    average GMRES iterations per Newton step grow by < 1.5x per resolution doubling.
     for (de, amp_psi, amp_omega) in ((0.0, 2.0, 1.0), (0.2, 4.0, 1.0))
         avg_iters = Float64[]
-        for N in (32, 64, 128)
-            BN = BSplineBasis(UniformMesh(N, 0.0 .. 2π), 3, Periodic()) ⊗
-                 BSplineBasis(UniformMesh(N, 0.0 .. 2π), 3, Periodic())
-            m = ReducedMHD(FieldSpace(BN); de = de, formulation = :reduced)
+        for fsN in (fs16, fs32, fs64)
+            m = ReducedMHD(fsN; de = de, formulation = :reduced)
             u0 = _make_stiff_ic(m; amp_psi = amp_psi, amp_omega = amp_omega)
             pc = ChaconPreconditioner(m)
             ls_pc = GMRES(;

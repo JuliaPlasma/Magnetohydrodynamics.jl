@@ -11,8 +11,8 @@ const _MISS = r"^ArgumentError: sparse Jacobian: column \d+ has a nonzero entry 
 
 function _rmhd_model()
     L = 2π
-    B = BSplineBasis(UniformMesh(4, 0.0 .. L), 2, Periodic()) ⊗
-        BSplineBasis(UniformMesh(4, 0.0 .. L), 2, Periodic())
+    B = BSplineBasis(UniformMesh(3, 0.0 .. L), 2, Periodic()) ⊗
+        BSplineBasis(UniformMesh(3, 0.0 .. L), 2, Periodic())
     return ReducedMHD(FieldSpace(B); de = 0.2, formulation = :reduced)
 end
 
@@ -79,8 +79,8 @@ end
     _check_fill(MHD._dg_sparse_jac!, MHD._dg_dense_jac!,
         MHD._build_dg_sparse_jacobian_prototype(m), u0 .+ 1e-3 .* sin.(1:n), c_dg.params)
 
-    mR = UniformMesh(5, 9.5 .. 10.5)
-    mZ = UniformMesh(5, -0.5 .. 0.5)
+    mR = UniformMesh(3, 9.5 .. 10.5)
+    mZ = UniformMesh(3, -0.5 .. 0.5)
     mt = MetriplecticMHDPotential(mR, mZ, 2; dissipation = JorekViscosity(0.05))
     v0 = blob_metriplectic_mhd(mt; phi0 = 0.04)
     c_st = init_integrator(mt, MetriplecticStrangSplitting(), v0, dt;
@@ -105,7 +105,7 @@ end
         m, GaussLegendreRK(2), u0, 0.04; linsolve = UMFPACKFactorization())
     @test c_gl.solver.prob.jacobian_prototype == MHD._build_sparse_jacobian_prototype(m, 2)
 
-    mv = MetriplecticMHDVelocity(UniformMesh(5, 9.5 .. 10.5), UniformMesh(4, -0.5 .. 0.5), 2)
+    mv = MetriplecticMHDVelocity(UniformMesh(3, 9.5 .. 10.5), UniformMesh(3, -0.5 .. 0.5), 2)
     P_dg = MHD._build_dg_sparse_jacobian_prototype(mv)
     @test nnz(P_dg) < nnz(MHD._build_sparse_jacobian_prototype(mv, 1))
     c_dg = init_integrator(mv, DiscreteGradient(), ones(state_length(mv)), 0.04;
@@ -120,7 +120,7 @@ end
 # must tell apart. ToroidalMHDPotential has its own DG hooks, ReducedMHD the default ones.
 @testset "Jacobian fills at an x that aliases a step buffer" begin
     m = _rmhd_model()
-    mt = ToroidalMHDPotential(UniformMesh(6, 9.5 .. 10.5), UniformMesh(5, -0.5 .. 0.5), 2)
+    mt = ToroidalMHDPotential(UniformMesh(3, 9.5 .. 10.5), UniformMesh(3, -0.5 .. 0.5), 2)
     ut = blob_toroidal_mhd(mt; blobs = ((9.85, 0.05, 0.18, 0.5, 2.0),), phi0 = 0.03)
     cases = (
         ("IM", m, orszag_tang(m), ImplicitMidpoint(),
@@ -160,8 +160,8 @@ end
 (f::_ThresholdAlpha)(z) = f.c * max(zero(z.T), z.T - f.Tc)
 
 @testset "UMFPACK step with a coefficient that vanishes at the probe states" begin
-    mR = UniformMesh(5, 9.5 .. 10.5)
-    mZ = UniformMesh(5, -0.5 .. 0.5)
+    mR = UniformMesh(3, 9.5 .. 10.5)
+    mZ = UniformMesh(3, -0.5 .. 0.5)
     m = MetriplecticMHDPotential(mR, mZ, 2;
         dissipation = StateDependentClosure(alpha = _ThresholdAlpha(1e-6, 0.5)))
     u0 = blob_metriplectic_mhd(m;

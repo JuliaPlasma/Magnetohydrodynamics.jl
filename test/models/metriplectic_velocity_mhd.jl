@@ -2,6 +2,7 @@ using ForwardDiff
 using GeometricSolvers
 using LinearAlgebra
 using Magnetohydrodynamics
+import PoissonSolvers
 using Random
 using SimpleSplines
 using SparseArrays
@@ -1324,6 +1325,46 @@ end
                 residual!(out, m, u_bad)
                 @test !all(isfinite, out)
             end
+        end
+    end
+end
+
+@testset "MetriplecticMHDVelocity PCG Poisson operator decomposes in T, BigFloat in Float64" begin
+    # Float32 and Float64 decompose in T: the operator equals the default construction, which
+    # runs the same code, so the comparison is exact; a Float32 basis decomposed in Float64
+    # differs by 2-27 eps(Float32) in the factors.
+    for T in (Float64, Float32)
+        m = MetriplecticMHDVelocity(
+            UniformMesh(6, T(9.5) .. T(10.5)), UniformMesh(5, T(-0.5) .. T(0.5)), 2)
+        op = m.pcg_work.poisson_solver
+        ref = PoissonSolvers.SplineOperator2DEigen(m.complex.V0)
+        @test op.V1 == ref.V1
+        @test op.V2 == ref.V2
+        @test op.inv_eig == ref.inv_eig
+    end
+    # BigFloat has no LAPACK eigen, so it decomposes in Float64: one solve agrees with a dense
+    # Galerkin solve in BigFloat to a few eps(Float64) (measured 3.9-4.5 eps(Float64) here, at
+    # both precisions and all three domain scales; a Float32 eigenbasis gives 2-5 eps(Float32)).
+    for prec in (128, 256), s in (3e-8, 1.0, 3e8)
+
+        setprecision(BigFloat, prec) do
+            T = BigFloat
+            S = T(s)
+            m = MetriplecticMHDVelocity(UniformMesh(4, S * T(9.5) .. S * T(10.5)),
+                UniformMesh(4, S * T(-0.5) .. S * T(0.5)), 2)
+            op = m.pcg_work.poisson_solver
+            @test op isa PoissonSolvers.SplineOperator2DEigen{BigFloat}
+            q_R, q_Z = SimpleSplines.quadratures(SimpleSplines.TensorProductQuadrature(
+                m.complex.V0))
+            K0 = kron(Matrix(SimpleSplines.mass_matrix(q_Z)),
+                Matrix(SimpleSplines.stiffness_matrix(q_R))) +
+                 kron(Matrix(SimpleSplines.stiffness_matrix(q_Z)),
+                Matrix(SimpleSplines.mass_matrix(q_R)))
+            r = convert.(T, randn(MersenneTwister(31), size(op)...))
+            x = similar(r)
+            PoissonSolvers.solve!(x, op, r)
+            x_ref = reshape(K0 \ vec(r), size(r))
+            @test norm(x - x_ref) <= 64 * eps(Float64) * norm(x_ref)
         end
     end
 end

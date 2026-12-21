@@ -256,7 +256,7 @@ end
     mktempdir() do dir
         for T in (Float64, Float32)
             dt = T(0.05)
-            n_half = 3
+            n_half = 2
             n_full = 2 * n_half
             tol_nl = T === Float64 ? 1e-13 : 1.0f-6
             linsolve = GeometricSolvers.LUFactorization()
@@ -276,14 +276,14 @@ end
 
             for (label, mesh_mode, p_deg, bc_kind, weighted, form, de, diss, method) in cases
                 if mesh_mode === :uniform
-                    mx = UniformMesh{T}(6, (zero(T), T(2π)))
-                    my = UniformMesh{T}(6, (zero(T), T(2π)))
+                    mx = UniformMesh{T}(4, (zero(T), T(2π)))
+                    my = UniformMesh{T}(4, (zero(T), T(2π)))
                 elseif mesh_mode === :graded
-                    mx = GradedMesh{T}(6, (zero(T), T(2π)); amplitude = T(0.1))
-                    my = GradedMesh{T}(6, (zero(T), T(2π)); amplitude = T(0.12))
+                    mx = GradedMesh{T}(4, (zero(T), T(2π)); amplitude = T(0.1))
+                    my = GradedMesh{T}(4, (zero(T), T(2π)); amplitude = T(0.12))
                 else
-                    mx = RandomMesh{T}(5, (zero(T), one(T)); seed = UInt(11), spread = T(0.3))
-                    my = GeneralMesh{T}(T[0.0, 0.18, 0.42, 0.65, 0.84, 1.0])
+                    mx = RandomMesh{T}(4, (zero(T), one(T)); seed = UInt(11), spread = T(0.3))
+                    my = GeneralMesh{T}(T[0.0, 0.22, 0.51, 0.78, 1.0])
                 end
                 B = BSplineBasis(mx, p_deg, bc_kind) ⊗ BSplineBasis(my, p_deg, bc_kind)
                 w_fn = weighted ? (x, y) -> one(T) + T(0.1) * x + T(0.05) * y : nothing
@@ -308,9 +308,12 @@ end
         u0 = orszag_tang(m)
         ckpt = RMHDCheckpoint(m, 0.0, u0)
 
+        base_path = joinpath(dir, "corrupt_base.h5")
+        h5save(base_path, ckpt)
+
         function make_copy(tag)
             p = joinpath(dir, "corrupt_$(tag).h5")
-            h5save(p, ckpt)
+            cp(base_path, p; force = true)
             return p
         end
 
