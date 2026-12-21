@@ -256,12 +256,10 @@ end
     scale_jvp = if p_deg >= 3 && diss isa OnsagerDiffusion
         J_p = Matrix{T}(undef, n_p, n_p)
         e_k = zeros(T, n_p)
-        col = zeros(T, n_p)
         for k in 1:n_p
             e_k[k] = one(T)
-            jvp!(col, mod_p, u1_p, e_k)
+            J_p[:, k] .= _mt2_fd_jvp(mod_p, u1_p, e_k)
             e_k[k] = zero(T)
-            J_p[:, k] .= col
         end
         opnorm(J_p) * norm(v_p)
     else
@@ -274,12 +272,10 @@ end
     scale_dgj = if p_deg >= 3 && diss isa OnsagerDiffusion
         J_dg = Matrix{T}(undef, n_p, n_p)
         e_k = zeros(T, n_p)
-        col = zeros(T, n_p)
         for k in 1:n_p
             e_k[k] = one(T)
-            Magnetohydrodynamics.dg_jvp!(col, mod_p, u1_p, u2_p, e_k, dt)
+            J_dg[:, k] .= _mt2_fd_dg_jvp(mod_p, u1_p, u2_p, e_k, dt)
             e_k[k] = zero(T)
-            J_dg[:, k] .= col
         end
         opnorm(J_dg) * norm(v_p)
     else

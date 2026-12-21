@@ -15,8 +15,8 @@ so that a compat-only bump can be told apart from an interface change.
   - Trimmed redundant step counts, mesh sizes, and dense-LU solves in `test/models/toroidal_mhd.jl`,
     `test/models/metriplectic_mhd.jl`, `test/models/metriplectic_velocity_mhd.jl`, and
     `test/models/metriplectic_dissipation.jl` (replacing nested 2D `ForwardDiff` loops on separable
-    test functions with precomputed 1D derivatives, computing `opnorm(J)` via analytic `jvp!`/
-    `dg_jvp!` columns instead of chunked dense `ForwardDiff.jacobian`, and using
+    test functions with precomputed 1D derivatives, computing `opnorm(J)` column-wise via 1D
+    `ForwardDiff.derivative` helpers instead of chunked dense `ForwardDiff.jacobian`, and using
     `MetriplecticMHDPreconditioner` FGMRES or colored `UMFPACKFactorization` where appropriate)
     while keeping all mathematical assertions, `Float64`/`Float32` checks, and negative controls.
   - Split `test/models/metriplectic_relaxation.jl` into `test/models/metriplectic_relaxation.jl`

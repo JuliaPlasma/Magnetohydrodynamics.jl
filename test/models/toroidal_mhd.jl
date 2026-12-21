@@ -1990,7 +1990,7 @@ end
         err_sigma = Float64[]
         err_phi = Float64[]
 
-        for N in (6, 12, 24)
+        for N in (12, 24)
             mR, mZ = _make_toroidal_meshes(Float64, N, N; graded = false)
             m_cl = ToroidalMHDClebsch(mR, mZ, p)
             m_pot = ToroidalMHDPotential(mR, mZ, p)
@@ -2043,10 +2043,10 @@ end
         end
 
         min_rate = p + 1 - 0.25
-        @test log2(err_varpi[2] / err_varpi[3]) >= min_rate
-        @test log2(err_m[2] / err_m[3]) >= min_rate
-        @test log2(err_sigma[2] / err_sigma[3]) >= min_rate
-        @test log2(err_phi[2] / err_phi[3]) >= min_rate
+        @test log2(err_varpi[1] / err_varpi[2]) >= min_rate
+        @test log2(err_m[1] / err_m[2]) >= min_rate
+        @test log2(err_sigma[1] / err_sigma[2]) >= min_rate
+        @test log2(err_phi[1] / err_phi[2]) >= min_rate
     end
 end
 
