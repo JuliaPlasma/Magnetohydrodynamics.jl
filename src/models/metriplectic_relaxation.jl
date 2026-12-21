@@ -127,18 +127,26 @@ end
 struct _RelaxDual1 end
 struct _RelaxDual2 end
 
+@inline function _relax_dual1_tag(::Type{R}) where {R <: Real}
+    return typeof(ForwardDiff.Tag(_RelaxDual1(), R))
+end
+
 @inline function _relax_dual1_type(::Type{R}) where {R <: Real}
-    return ForwardDiff.Dual{ForwardDiff.Tag{_RelaxDual1, R}, R, 1}
+    return ForwardDiff.Dual{_relax_dual1_tag(R), R, 1}
+end
+
+@inline function _relax_dual2_tag(::Type{R}) where {R <: Real}
+    return typeof(ForwardDiff.Tag(_RelaxDual2(), _relax_dual1_type(R)))
 end
 
 @inline function _relax_dual1(v::R, d::R) where {R <: Real}
-    T1 = ForwardDiff.Tag{_RelaxDual1, R}
+    T1 = _relax_dual1_tag(R)
     return ForwardDiff.Dual{T1, R, 1}(v, ForwardDiff.Partials((d,)))
 end
 
 @inline function _relax_dual2(v::R, d1::R, d2::R) where {R <: Real}
-    T2 = ForwardDiff.Tag{_RelaxDual2, R}
     D1 = _relax_dual1_type(R)
+    T2 = typeof(ForwardDiff.Tag(_RelaxDual2(), D1))
     return ForwardDiff.Dual{T2, D1, 1}(
         _relax_dual1(v, d1),
         ForwardDiff.Partials((_relax_dual1(d2, zero(R)),)))
@@ -146,13 +154,13 @@ end
 @inline _relax_dual2(v::R) where {R <: Real} = _relax_dual2(v, zero(R), zero(R))
 
 @inline function _relax_dual1_val_deriv(::Type{R}, y) where {R <: Real}
-    T1 = ForwardDiff.Tag{_RelaxDual1, R}
+    T1 = _relax_dual1_tag(R)
     return convert(R, ForwardDiff.value(T1, y)), convert(R, ForwardDiff.partials(T1, y, 1))
 end
 
 @inline function _relax_dual2_d1_d12(::Type{R}, y) where {R <: Real}
-    T1 = ForwardDiff.Tag{_RelaxDual1, R}
-    T2 = ForwardDiff.Tag{_RelaxDual2, R}
+    T1 = _relax_dual1_tag(R)
+    T2 = _relax_dual2_tag(R)
     v2 = ForwardDiff.value(T2, y)
     p2 = ForwardDiff.partials(T2, y, 1)
     return convert(R, ForwardDiff.partials(T1, v2, 1)),

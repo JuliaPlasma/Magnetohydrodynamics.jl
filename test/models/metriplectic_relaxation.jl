@@ -186,6 +186,8 @@ function (f::_TestSDCFn{T})(z) where {T}
         return f.c0 *
                (convert(T, 3) + atan(z.T) +
                 asin(convert(T, 0.5) * tanh(z.phi + convert(T, 0.1) * z.varpi)))
+    elseif f.mode === :nested_fd
+        return f.c0 * (one(T) + ForwardDiff.derivative(t -> t * t * z.T, z.T))
     elseif f.mode === :bool_dual
         return z.T isa ForwardDiff.Dual ? true : f.c0
     else
@@ -296,6 +298,9 @@ function (p::_TestCustomPot{T})(X, z) where {T}
         hZ = X[2] * asin(convert(T, 0.5) * tanh(X[2]))
         return p.c1 * (one(T) + atan(z.T)) * (hR + hZ) +
                p.c2 * convert(T, 0.5) * (X[1] * X[1] + X[2] * X[2])
+    elseif p.mode === :nested_fd
+        return convert(T, 0.5) * p.c1 * ForwardDiff.derivative(t -> t * t * X[1], X[1]) +
+               convert(T, 0.5) * p.c2 * (X[2] * X[2])
     else
         return -(p.c1 * X[1] + p.c2 * X[2])
     end
@@ -1220,6 +1225,14 @@ function _test_sdc_laws(::Type{T}) where {T <: AbstractFloat}
             zeta_b = _TestSDCFn(:atan_asin, convert(T, 1e-4), zero(T)),
             alpha = _TestSDCFn(:atan_asin, convert(T, 2e-6), zero(T))))
     _check_forwarddiff_jvp(m_math_sdc, u, u, v, dt_ext)
+
+    m_nested_sdc = _make_model(
+        mR, mZ, 2;
+        dissipation = StateDependentClosure(
+            eta = _TestSDCFn(:nested_fd, convert(T, 1e-4), zero(T)),
+            zeta_b = _TestSDCFn(:nested_fd, convert(T, 1e-4), zero(T)),
+            alpha = _TestSDCFn(:nested_fd, convert(T, 2e-6), zero(T))))
+    _check_forwarddiff_jvp(m_nested_sdc, u, u, v, dt_ext)
     return nothing
 end
 
@@ -2140,6 +2153,12 @@ function _test_cdp_laws(::Type{T}) where {T <: AbstractFloat}
     @_check iszero(rates_math.dM_scale)
     @_check rates_math.dS > zero(T)
     _check_forwarddiff_jvp(m_math_pot, u, u_step, v, dt)
+
+    nested_pot = ConvexDissipationPotential(
+        _TestCustomPot(:nested_fd, convert(T, 0.015), convert(T, 0.02)))
+    @_check iszero(nested_pot((zero(T), zero(T)), z_check))
+    m_nested_pot = _make_model(mR, mZ, 2; dissipation = nested_pot)
+    _check_forwarddiff_jvp(m_nested_pot, u, u_step, v, dt)
 
     # MUST-FAIL CONTROL: linear functional Xi*(X) = -c . X violates dS/dt >= 0
     lay = model_ideal.layout
