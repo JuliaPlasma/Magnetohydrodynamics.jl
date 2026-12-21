@@ -654,44 +654,50 @@ end
         return nanR, nanR
     end
     P = typeof(eps(one(R)))
-    if R !== P && P <: _IEEEFloat &&
-       (_dg_scale_shift(m1) != 0 || _dg_scale_shift(m2) != 0)
-        m1_0 = _dg_plain_value(m1, P)
-        st1_0 = _dg_plain_value(st1, P)
-        m2_0 = _dg_plain_value(m2, P)
-        st2_0 = _dg_plain_value(st2, P)
-        V_0 = _dg_plain_value(V, P)
-        g_0 = _dg_plain_value(gamma, P)
-        hm0, Tb0, dhm_dm2, dhm_ds2,
-        dT_dm2, dT_ds2 = _dg_internal_energy_with_partials_unchecked(
-            m1_0, st1_0, m2_0, st2_0, V_0, g_0)
-        dm1 = m1 - m1_0
-        ds1 = st1 - st1_0
-        dm2 = m2 - m2_0
-        ds2 = st2 - st2_0
-        dV = V - V_0
-        hm = convert(R, hm0)
-        Tb = convert(R, Tb0)
-        hm = _dg_add_tangent(hm, dhm_dm2, dm2)
-        Tb = _dg_add_tangent(Tb, dT_dm2, dm2)
-        hm = _dg_add_tangent(hm, dhm_ds2, ds2)
-        Tb = _dg_add_tangent(Tb, dT_ds2, ds2)
-        if !iszero(dm1) || !iszero(ds1)
-            _, _, dhm_dm1, dhm_ds1,
-            dT_dm1, dT_ds1 = _dg_internal_energy_with_partials_unchecked(
-                m2_0, st2_0, m1_0, st1_0, V_0, g_0)
-            hm = _dg_add_tangent(hm, dhm_dm1, dm1)
-            Tb = _dg_add_tangent(Tb, dT_dm1, dm1)
-            hm = _dg_add_tangent(hm, dhm_ds1, ds1)
-            Tb = _dg_add_tangent(Tb, dT_ds1, ds1)
+    if R !== P && P <: _IEEEFloat
+        if (floor(m1) == zero(P) && ceil(m1) == zero(P)) ||
+           (floor(m2) == zero(P) && ceil(m2) == zero(P))
+            nanR = convert(R, NaN)
+            return nanR, nanR
         end
-        if !iszero(dV)
-            hm_V1, Tb_V1 = _dg_internal_energy_unchecked(
-                m1_0, st1_0, m2_0, st2_0, one(P), g_0)
-            hm = _dg_add_tangent(hm, hm_V1, dV)
-            Tb = _dg_add_tangent(Tb, Tb_V1, dV)
+        if _dg_scale_shift(m1) != 0 || _dg_scale_shift(m2) != 0
+            m1_0 = _dg_plain_value(m1, P)
+            st1_0 = _dg_plain_value(st1, P)
+            m2_0 = _dg_plain_value(m2, P)
+            st2_0 = _dg_plain_value(st2, P)
+            V_0 = _dg_plain_value(V, P)
+            g_0 = _dg_plain_value(gamma, P)
+            hm0, Tb0, dhm_dm2, dhm_ds2,
+            dT_dm2, dT_ds2 = _dg_internal_energy_with_partials_unchecked(
+                m1_0, st1_0, m2_0, st2_0, V_0, g_0)
+            dm1 = m1 - m1_0
+            ds1 = st1 - st1_0
+            dm2 = m2 - m2_0
+            ds2 = st2 - st2_0
+            dV = V - V_0
+            hm = convert(R, hm0)
+            Tb = convert(R, Tb0)
+            hm = _dg_add_tangent(hm, dhm_dm2, dm2)
+            Tb = _dg_add_tangent(Tb, dT_dm2, dm2)
+            hm = _dg_add_tangent(hm, dhm_ds2, ds2)
+            Tb = _dg_add_tangent(Tb, dT_ds2, ds2)
+            if !iszero(dm1) || !iszero(ds1)
+                _, _, dhm_dm1, dhm_ds1,
+                dT_dm1, dT_ds1 = _dg_internal_energy_with_partials_unchecked(
+                    m2_0, st2_0, m1_0, st1_0, V_0, g_0)
+                hm = _dg_add_tangent(hm, dhm_dm1, dm1)
+                Tb = _dg_add_tangent(Tb, dT_dm1, dm1)
+                hm = _dg_add_tangent(hm, dhm_ds1, ds1)
+                Tb = _dg_add_tangent(Tb, dT_ds1, ds1)
+            end
+            if !iszero(dV)
+                hm_V1, Tb_V1 = _dg_internal_energy_unchecked(
+                    m1_0, st1_0, m2_0, st2_0, one(P), g_0)
+                hm = _dg_add_tangent(hm, hm_V1, dV)
+                Tb = _dg_add_tangent(Tb, Tb_V1, dV)
+            end
+            return hm, Tb
         end
-        return hm, Tb
     end
     half = inv(convert(R, 2))
     hm1 = _dg_m_step_val(m1, m2, st1, V, gamma)

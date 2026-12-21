@@ -1277,3 +1277,108 @@
   `viscous_substep!` witness has not been run.
 - **kind:** not verified
 - **found:** 2026-12-21 (splitting and positivity guard cleanup, pre-critic verification)
+
+### K109 · No test covers the zero-primal `floor`/`ceil` guard in `_dg_internal_energy_unchecked`, and `dg_internal_energy` returns `(NaN, NaN)` on zero-primal `ForwardDiff.Dual` inputs rather than throwing `ArgumentError`
+
+- **location:** `src/models/thermodynamics.jl`
+  `if (floor(m1) == zero(P) && ceil(m1) == zero(P)) ||`
+- **evidence:** Under `ForwardDiff 1.5.1`, `<` compares `(value, partials)` lexicographically, so
+  `ForwardDiff.Dual(zero(T), one(T)) > zero(Dual)` is `true` in `Float64` and `Float32` and passes
+  the `m1 > zero(R)` check in `_validate_dg_internal_energy_args` (`src/models/thermodynamics.jl`
+  `function _validate_dg_internal_energy_args(`) and `_dg_internal_energy_unchecked`
+  (`src/models/thermodynamics.jl` `@inline function _dg_internal_energy_unchecked(`). Removing the
+  `floor`/`ceil` zero-primal guard passes the existing test suite, whereas evaluating
+  `dg_internal_energy` or `ForwardDiff.gradient` at `m1 = zero(T)` or `m2 = zero(T)`
+  (`T in (Float64, Float32)`) enters `_dg_scale_shift` and throws
+  `DomainError(0.0, "Cannot be ±0.0.")` / `DomainError(0.0f0, "Cannot be ±0.0.")`. With the guard
+  present (matching commit `554a2ea`), `dg_internal_energy(ForwardDiff.Dual(zero(T), one(T)), ...)`
+  returns `(Dual(NaN, 0.0), Dual(NaN, 0.0))` and `ForwardDiff.gradient` returns `zeros(T, 5)`
+  (because `convert(R, NaN)` sets zero partials), whereas the `dg_internal_energy` docstring states
+  that non-positive `m1, m2` throw `ArgumentError`.
+- **kind:** missing test
+- **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1; tests are kept
+  byte-identical in that cleanup)
+
+### K110 · `Float16`-widened `LinearAlgebra.norm(Iterators.map(Float32, @view ...))` throws `MethodError` on empty (`nc == 0` / `n == 0`) views
+
+- **location:** `src/integrators/positivity_solvers.jl`
+  `convert(T, LinearAlgebra.norm(Iterators.map(Float32, @view res[1:nc]))) :`,
+  `convert(T, LinearAlgebra.norm(Iterators.map(Float32, @view F[1:(2 * n)]))) :`
+- **evidence:** On Julia 1.13.5, `Iterators.map(Float32, @view Float16[][1:0])` has `eltype === Any`,
+  so `LinearAlgebra.norm(Iterators.map(Float32, @view Float16[][1:0]))` throws
+  `MethodError: no method matching zero(::Type{Any})`. Public callers `logmean_heat_step!` and
+  `dual_mass_heat_step!` validate `n >= 1` and short-circuit `nc == 1`, so `nc == 0` and `n == 0`
+  are only reachable by direct calls to `_eval_logmean_heat_residual!` or `_dual_mh_eval!`.
+- **kind:** found late
+- **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1; form prescribed by
+  the `Float16` norm clause)
+
+### K111 · `_viscous_eval_heat_res!` computes `merit_log` via `LinearAlgebra.norm(rlog_out)` without widening `Float16` to `Float32`
+
+- **location:** `src/integrators/metriplectic_splitting.jl`
+  `merit_log = convert(T, LinearAlgebra.norm(rlog_out))`
+- **evidence:** On Julia 1.13.5, `LinearAlgebra.generic_norm2` squares `Float16` entries in
+  `Float16` before widening. On `rlog_out = fill(Float16(1e-3), 128)`,
+  `LinearAlgebra.norm(rlog_out)` returns `Float16(0.01139)` versus widened
+  `convert(Float16, LinearAlgebra.norm(Iterators.map(Float32, rlog_out))) == Float16(0.01132)` and
+  exact `convert(Float16, sqrt(128.0) * Float64(Float16(1e-3))) == Float16(0.01132)`.
+  `MetriplecticMHDPotential` constructs and `viscous_substep!` runs in `Float16` on
+  `[1, 2] × [-0.5, 0.5]`, so `merit_log` can lose precision on small `Float16` residuals.
+- **kind:** found late
+- **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1; form prescribed by
+  the `merit_log` clause)
+
+### K112 · `_logmean_borchardt` evaluates `(a + b) * half` when `a == b`, overflowing direct `floatmax(T)` calls and `ForwardDiff.Dual` huge partials
+
+- **location:** `src/models/thermodynamics.jl` `return (a + b) * half`
+- **evidence:** Inside `if a == b` of `_logmean_borchardt` (`src/models/thermodynamics.jl`
+  `@inline function _logmean_borchardt(`), `(a + b) * half` overflows before halving: direct calls
+  `_logmean_borchardt(floatmax(Float64), floatmax(Float64))` and
+  `_logmean_borchardt(floatmax(Float16), floatmax(Float16))` return `Inf` and `Inf16` (unreachable
+  through `logmean`, which gates on `min(a, b) <= convert(P, 8) * floatmin(P)` and returns
+  `floatmax(T)`), and
+  `_logmean_borchardt(ForwardDiff.Dual(8 * floatmin(Float64), 1e308), ForwardDiff.Dual(8 * floatmin(Float64), 1e308))`
+  returns `Dual{Nothing}(1.7800590868057611e-307, Inf)` (pre-existing on `554a2ea`, where
+  `big_thresh` checked primal magnitude only). Replacing `(a + b) * half` with `a * half + b * half`
+  avoids both overflows.
+- **kind:** found late
+- **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1; `(a + b) * half`
+  retained by the coincidence-derivative clause)
+
+### K113 · `dg_internal_energy` promotes `Float16` inputs to `Tuple{Float32, Float32}`
+
+- **location:** `src/models/thermodynamics.jl` `@inline function _dg_s_step_val(`
+- **evidence:** `_sinhc_val` (`src/models/thermodynamics.jl` `@inline function _sinhc_val(`)
+  evaluates `evalpoly(x2, _SINHC_C_32)` with `Float32` coefficients whenever
+  `eps(one(R)) >= 1e-10`, promoting `Float16` to `Float32`. Calling
+  `dg_internal_energy(Float16(1.0), Float16(0.5), Float16(1.3), Float16(0.7), Float16(1.0), Float16(5 / 3))`
+  therefore returns `Tuple{Float32, Float32}` instead of `Tuple{Float16, Float16}` (pre-existing on
+  `554a2ea`).
+- **kind:** found late
+- **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1)
+
+### K114 · `logmean_heat_step!` and `dual_mass_heat_step!` throw `MethodError` rather than `ArgumentError` on non-concrete `Vector{Real}` inputs
+
+- **location:** `src/integrators/positivity_solvers.jl` `function logmean_heat_step!(`,
+  `function dual_mass_heat_step!(`
+- **evidence:** Both `logmean_heat_step!` and `dual_mass_heat_step!` constrain `T_prev` with
+  `where {T <: AbstractFloat}`, excluding `Real`. Calling
+  `logmean_heat_step!(Real[1.0, 2.0], Real[1.0, 2.0], Real[1.0, 1.0], [1.0 -1.0; -1.0 1.0], 0.1)` or
+  `dual_mass_heat_step!(Real[1.0, 2.0], Real[1.0, 2.0], Real[1.0, 2.0], Real[1.0, 2.0], [1.0 -1.0; -1.0 1.0], 0.1)`
+  therefore throws `MethodError` rather than reaching the `isconcretetype(T)` `ArgumentError` check
+  (pre-existing on `554a2ea`).
+- **kind:** found late
+- **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1)
+
+### K115 · `_mt4_alloc1`, `_mt4_alloc2`, `_mt4_alloc4`, and `_mt4_alloc6` take a single warm `@allocated` reading instead of `min_allocated`
+
+- **location:** `test/helpers/metriplectic_splitting.jl` `@noinline function _mt4_alloc1(`
+- **evidence:** `_mt4_alloc1`, `_mt4_alloc2`, `_mt4_alloc4`, and `_mt4_alloc6` in
+  `test/helpers/metriplectic_splitting.jl` perform one warm-up call and return a single `@allocated`
+  reading rather than taking the minimum of several warm readings (`min_allocated`), leaving the
+  warm-allocation checks in `test/integrators/metriplectic_splitting.jl` and
+  `test/integrators/metriplectic_splitting_strang.jl` sensitive to single-call runtime jitter
+  (pre-existing on `554a2ea`).
+- **kind:** missing test
+- **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1; tests are kept
+  byte-identical in that cleanup)
