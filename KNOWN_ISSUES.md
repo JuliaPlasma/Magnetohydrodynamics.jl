@@ -382,20 +382,6 @@
 - **kind:** found late
 - **found:** 2026-12-06 (`ToroidalMHDDissipation` `verify_structure` clause)
 
-### K41 · `_build_toroidal_dissipation_workspace` checks `inv_R_q`/`inv_R3_q` redundantly before the `M_R_r3`/`K_R_r3` guard
-
-- **location:** `src/models/toroidal_dissipation.jl` `all(x -> isfinite(x) && x > zero(T), inv_R_q) &&`
-- **evidence:** The `inv_R_q`/`inv_R3_q` positivity and finiteness guard at
-  `src/models/toroidal_dissipation.jl` `all(x -> isfinite(x) && x > zero(T), inv_R_q) &&` is
-  redundant with the `M_R_r3`/`K_R_r3` guard at `src/models/toroidal_dissipation.jl`
-  `if !(all(isfinite, M_R_r3.nzval) && all(isfinite, K_R_r3.nzval) &&`:
-  `R ∈ [1.0f-13, 2.0f-13]` trips both guards,
-  whereas `1.0f10 .. 2.0f10`, `1.0f-12 .. 2.0f-12`, `1.0e80 .. 2.0e80`, and
-  `1.0e-90 .. 2.0e-90` trip only the `M_R_r3`/`K_R_r3` guard, so deleting the first guard
-  still passes all `R^3` overflow and underflow tests.
-- **kind:** dead code
-- **found:** 2026-12-06 (`ToroidalMHDDissipation` domain-guard clause)
-
 ### K42 · `_project_toroidal_blobs_positive!` allocates four load matrices unconditionally and inherits `FieldSpace.lift` ringing on extreme coarse high-degree aspect ratios
 
 - **location:** `src/models/toroidal_mhd.jl` `function _project_toroidal_blobs_positive!(`

@@ -11,6 +11,19 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **Shared model constructor validators, throw helpers, and finiteness guards (closes K41).**
+  The toroidal and metriplectic model families share one set of constructor validators
+  (`_validate_model_degree`, `_validate_model_nq`, `_validate_model_pos_real`,
+  `_validate_model_gamma`) and six `@noinline` vector and precision throw helpers in
+  `src/models/abstract_model.jl`, and `project_constraints!` across the toroidal, metriplectic,
+  and velocity models shares one `@inline` `_check_field_finite` guard with a `@noinline` throw
+  path. Removed the redundant `inv_R_q`/`inv_R3_q` domain check in `ToroidalMHDDissipation`
+  (K41), the unreachable `isfinite(rv)` throw in `_elliptic_pcg_pass!`, the duplicate pass-1
+  right-hand-side finiteness scan between `_vel_pcg_solve!` and `_vel_pcg_pass!`, and five
+  allocating `u ./ u_max` norm copies in `_verify_jvp` (calling `LinearAlgebra.norm` directly);
+  169 net lines of source are gone. Error messages, validation bounds, warm 0-byte allocations,
+  exported names, and documented signatures are unchanged.
+
 - **Distance-2 column coloring for sparse UMFPACK Jacobian assembly.**
   - `_jac_from_jvp!` (`ImplicitMidpoint` and `DiscreteGradient`), `_gauss_rk_sparse_jac!`
     (`GaussLegendreRK`), and `_strang_sub_sparse_jac!` (`MetriplecticStrangSplitting`) color the
