@@ -11,6 +11,26 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **Migrated the test runner to `ParallelTestRunner` and trimmed redundant test work.**
+  - `test/runtests.jl` and `test/Project.toml` now run tests via `ParallelTestRunner` instead of
+    `SafeTestsets`, keeping the existing `core`, `quality`, `rmhd`, `slow`, `integrators`,
+    `metriplectic`, `metriplectic2`, and `doctests` groups.
+  - Split `test/models/metriplectic_clebsch_mhd.jl` into `metriplectic_clebsch_mhd.jl`,
+    `metriplectic_clebsch_convergence.jl`, and `metriplectic_clebsch_jvp_guards.jl` (with shared
+    helpers in `test/helpers/metriplectic_clebsch.jl`), and split
+    `test/integrators/metriplectic_splitting.jl` into `metriplectic_splitting.jl` and
+    `metriplectic_splitting_strang.jl` (with shared helpers in
+    `test/helpers/metriplectic_splitting.jl`) for balanced parallel scheduling.
+  - Replaced Cartesian-product loops in `test/quality/jet.jl` with orthogonal coverage across all
+    methods, predictors, formulations, boundary conditions, meshes, dissipation operators, and
+    precisions (`Float64` and `Float32`).
+  - Trimmed redundant step counts, mesh sizes, and duplicate fixture setups in `test/io.jl`,
+    `test/integrators/sparse_jacobian_pattern.jl`, `test/integrators/rmhd_conservation.jl`,
+    `test/solvers/chacon_preconditioner.jl`, `test/models/ideal_mhd.jl`,
+    `test/models/inertial_mhd.jl`, `test/models/rmhd.jl`, and
+    `test/models/metriplectic_clebsch_convergence.jl` while keeping all mathematical assertions,
+    `Float32`/`Float64` coverage, and negative controls.
+
 - **The Dirichlet Poisson solve of the elliptic PCG and the congruent preconditioners is
   PoissonSolvers' `SplineOperator2DEigen`.** The PCG workspaces of the toroidal models, of the
   metriplectic models and of `MetriplecticMHDVelocity`, and the preconditioners

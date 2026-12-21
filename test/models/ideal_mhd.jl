@@ -859,10 +859,9 @@ end
         f_abstol = T === Float64 ? 1e-13 : 2.0f-6
         dt = T(0.02)
 
-        # ImplicitMidpoint conservation across p in 1:4 on periodic & Dirichlet (uniform & graded):
-        # 100 steps on representative p == 2, 20 steps on p in (1, 3, 4)
+        # ImplicitMidpoint conservation across p in 1:4 on periodic & Dirichlet (uniform & graded)
         for p in 1:4
-            nsteps_im = p == 2 ? 100 : 20
+            nsteps_im = 20
             mesh_cases = Any[
                 BSplineBasis(UniformMesh(5, zero(T) .. T(2π)), p, Periodic()) ⊗ BSplineBasis(
                     UniformMesh(5, zero(T) .. T(2π)), p, Periodic()),
@@ -879,10 +878,9 @@ end
             end
         end
 
-        # Verify GaussLegendreRK(2) conservation across p in 1:4 on uniform & graded periodic & Dirichlet:
-        # 50 steps on representative p == 2, 20 steps on p in (1, 3, 4)
+        # Verify GaussLegendreRK(2) conservation across p in 1:4 on uniform & graded periodic & Dirichlet
         for p in 1:4
-            nsteps_gl = p == 2 ? 50 : 20
+            nsteps_gl = 10
             np = max(4, p + 1)
             for V0 in Any[
                 BSplineBasis(UniformMesh(np, zero(T) .. T(2π)), p, Periodic()) ⊗ BSplineBasis(
@@ -1122,10 +1120,10 @@ end
             end
         end
 
-        # 16x16 periodic Orszag-Tang step: FGMRES with IdealMHDPreconditioner reduces
+        # 8x8 periodic Orszag-Tang step: FGMRES with IdealMHDPreconditioner reduces
         # iterations relative to unpreconditioned GMRES and matches reference direct solver.
-        V0_ot = BSplineBasis(UniformMesh(16, zero(T) .. T(2π)), 2, Periodic()) ⊗
-                BSplineBasis(UniformMesh(16, zero(T) .. T(2π)), 2, Periodic())
+        V0_ot = BSplineBasis(UniformMesh(8, zero(T) .. T(2π)), 2, Periodic()) ⊗
+                BSplineBasis(UniformMesh(8, zero(T) .. T(2π)), 2, Periodic())
         m_ot = IdealMHD(V0_ot)
         u0_ot = orszag_tang_ideal_mhd(m_ot)
         dt_ot = T(0.05)

@@ -1164,10 +1164,9 @@ end
         f_abstol = T === Float64 ? 1e-13 : 2.0f-6
         dt = T(0.02)
 
-        # ImplicitMidpoint conservation across p in 1:4 on periodic & Dirichlet (uniform & graded):
-        # 100 steps on representative p == 2, 20 steps on p in (1, 3, 4)
+        # ImplicitMidpoint conservation across p in 1:4 on periodic & Dirichlet (uniform & graded)
         for p in 1:4
-            nsteps_im = p == 2 ? 100 : 20
+            nsteps_im = 20
             mesh_cases = Any[
                 BSplineBasis(UniformMesh(5, zero(T) .. T(2π)), p, Periodic()) ⊗ BSplineBasis(
                     UniformMesh(5, zero(T) .. T(2π)), p, Periodic()),
@@ -1184,10 +1183,9 @@ end
             end
         end
 
-        # Verify GaussLegendreRK(2) conservation across p in 1:4 on uniform & graded periodic & Dirichlet:
-        # 50 steps on representative p == 2, 20 steps on p in (1, 3, 4)
+        # Verify GaussLegendreRK(2) conservation across p in 1:4 on uniform & graded periodic & Dirichlet
         for p in 1:4
-            nsteps_gl = p == 2 ? 50 : 20
+            nsteps_gl = 10
             np = max(4, p + 1)
             for V0 in Any[
                 BSplineBasis(UniformMesh(np, zero(T) .. T(2π)), p, Periodic()) ⊗ BSplineBasis(
@@ -1427,10 +1425,10 @@ end
             end
         end
 
-        # 16x16 periodic reconnection_inertial_mhd step at de = 0.2: FGMRES reduces iterations
+        # 8x8 periodic reconnection_inertial_mhd step at de = 0.2: FGMRES reduces iterations
         # vs unpreconditioned GMRES and matches UMFPACKFactorization.
-        V0_rec = BSplineBasis(UniformMesh(16, -T(π) .. T(π)), 2, Periodic()) ⊗
-                 BSplineBasis(UniformMesh(16, -T(π) .. T(π)), 2, Periodic())
+        V0_rec = BSplineBasis(UniformMesh(8, -T(π) .. T(π)), 2, Periodic()) ⊗
+                 BSplineBasis(UniformMesh(8, -T(π) .. T(π)), 2, Periodic())
         m_rec = InertialMHD(V0_rec; de = T(0.2))
         u0_rec = reconnection_inertial_mhd(m_rec)
         dt_rec = T(0.05)

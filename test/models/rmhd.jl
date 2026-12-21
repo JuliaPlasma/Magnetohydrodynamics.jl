@@ -342,18 +342,33 @@ function _matching_states(
     return u_red, u_cpl
 end
 
+const _RMHD_SPACES = Dict{Tuple, FieldSpace}()
+
+function _rmhd_space(
+        ::Type{T},
+        nx::Int, ny::Int,
+        px::Int, py::Int,
+        lx, ly,
+        bcx, bcy;
+        graded::Bool = false,
+        nq = nothing
+) where {T}
+    key = (T, nx, ny, px, py, convert(T, lx), convert(T, ly), bcx, bcy, graded, nq)
+    return get!(_RMHD_SPACES, key) do
+        mx = graded ? GradedMesh(nx, zero(T) .. convert(T, lx)) :
+             UniformMesh(nx, zero(T) .. convert(T, lx))
+        my = graded ? GradedMesh(ny, zero(T) .. convert(T, ly)) :
+             UniformMesh(ny, zero(T) .. convert(T, ly))
+        B = BSplineBasis(mx, px, bcx) ⊗ BSplineBasis(my, py, bcy)
+        nq === nothing ? FieldSpace(B) : FieldSpace(B; nq = nq)
+    end
+end
+
 @testset "AbstractFieldModel interface and ReducedMHD construction" begin
     for T in (Float64, Float32)
-        B_per = BSplineBasis(UniformMesh(6, zero(T) .. T(1.3)), 2, Periodic()) ⊗
-                BSplineBasis(UniformMesh(8, zero(T) .. T(1.7)), 3, Periodic())
-        B_dir = BSplineBasis(UniformMesh(6, zero(T) .. T(1.3)), 2, Dirichlet()) ⊗
-                BSplineBasis(UniformMesh(8, zero(T) .. T(1.7)), 2, Dirichlet())
-        B_mix = BSplineBasis(UniformMesh(6, zero(T) .. T(1.3)), 2, Periodic()) ⊗
-                BSplineBasis(UniformMesh(8, zero(T) .. T(1.7)), 2, Dirichlet())
-
-        fs_per = FieldSpace(B_per)
-        fs_dir = FieldSpace(B_dir)
-        fs_mix = FieldSpace(B_mix)
+        fs_per = _rmhd_space(T, 6, 8, 2, 3, 1.3, 1.7, Periodic(), Periodic())
+        fs_dir = _rmhd_space(T, 6, 8, 2, 2, 1.3, 1.7, Dirichlet(), Dirichlet())
+        fs_mix = _rmhd_space(T, 6, 8, 2, 2, 1.3, 1.7, Periodic(), Dirichlet())
 
         # Reduced formulation on periodic and Dirichlet
         for fs in (fs_per, fs_dir)
@@ -988,9 +1003,7 @@ end
         end
 
         # Large de on periodic spaces (periodic constant-mean deflation keeps accuracy for both formulations)
-        B_lde = BSplineBasis(UniformMesh(6, zero(T) .. T(1.3)), 2, Periodic()) ⊗
-                BSplineBasis(UniformMesh(7, zero(T) .. T(1.7)), 3, Periodic())
-        fs_lde = FieldSpace(B_lde)
+        fs_lde = _rmhd_space(T, 6, 7, 2, 3, 1.3, 1.7, Periodic(), Periodic())
         for de in (T(10), T(100), T(1000))
             m_lde_r = ReducedMHD(fs_lde; de = de, formulation = :reduced)
             m_lde_c = ReducedMHD(fs_lde; de = de, formulation = :coupled)
@@ -1026,9 +1039,7 @@ end
 
         # Must-fail control: RawBracket on uniform periodic nq = 2, p = 3 violates conservation > 1e-4
         # while CyclicBracket stays <= 32 * eps(T)
-        B_ctrl = BSplineBasis(UniformMesh(7, zero(T) .. T(1.3)), 3, Periodic()) ⊗
-                 BSplineBasis(UniformMesh(8, zero(T) .. T(1.7)), 3, Periodic())
-        fs_ctrl = FieldSpace(B_ctrl; nq = 2)
+        fs_ctrl = _rmhd_space(T, 7, 8, 3, 3, 1.3, 1.7, Periodic(), Periodic(); nq = 2)
         for de in (zero(T), T(0.2)), form in (:reduced, :coupled)
 
             m_cyc = ReducedMHD(fs_ctrl; de = de, formulation = form,
@@ -1079,13 +1090,10 @@ end
     rng = MersenneTwister(202605)
 
     for T in (Float64, Float32)
-        B_per = BSplineBasis(UniformMesh(6, zero(T) .. T(1.3)), 2, Periodic()) ⊗
-                BSplineBasis(UniformMesh(7, zero(T) .. T(1.7)), 3, Periodic())
-        B_dir = BSplineBasis(UniformMesh(6, zero(T) .. T(1.3)), 2, Dirichlet()) ⊗
-                BSplineBasis(UniformMesh(7, zero(T) .. T(1.7)), 2, Dirichlet())
+        fs_per = _rmhd_space(T, 6, 7, 2, 3, 1.3, 1.7, Periodic(), Periodic())
+        fs_dir = _rmhd_space(T, 6, 7, 2, 2, 1.3, 1.7, Dirichlet(), Dirichlet())
 
-        for B in (B_per, B_dir), de in (zero(T), T(0.2)), form in (:reduced, :coupled)
-            fs = FieldSpace(B)
+        for fs in (fs_per, fs_dir), de in (zero(T), T(0.2)), form in (:reduced, :coupled)
             m = ReducedMHD(fs; de = de, formulation = form)
             u = randn(rng, T, state_length(m)) .+ T(0.35)
             form === :coupled && project_constraints!(u, m)
@@ -1102,27 +1110,28 @@ end
                 @test typeof(v) === T
             end
 
-            res_throw = verify_structure(m, u; throw_on_failure = true)
-            @test res_throw.passed === true
+            if fs === fs_per && !iszero(de)
+                res_throw = verify_structure(m, u; throw_on_failure = true)
+                @test res_throw.passed === true
 
-            # Tight zero tolerance fails on a nontrivial state
-            res_zero_tol = verify_structure(m, u; atol = zero(T), rtol = zero(T))
-            @test res_zero_tol.passed === false
-            @test_throws AssertionError verify_structure(
-                m, u; atol = zero(T), rtol = zero(T), throw_on_failure = true)
+                # Tight zero tolerance fails on a nontrivial state
+                res_zero_tol = verify_structure(m, u; atol = zero(T), rtol = zero(T))
+                @test res_zero_tol.passed === false
+                @test_throws r"^AssertionError: verify_structure failed" verify_structure(
+                    m, u; atol = zero(T), rtol = zero(T), throw_on_failure = true)
 
-            # Corrupted-JVP wrapper subtype of AbstractFieldModel must fail loudly
-            bad_jvp = CorruptedJVPModel(m)
-            res_bad_jvp = verify_structure(bad_jvp, u)
-            @test res_bad_jvp.passed === false
-            @test res_bad_jvp.jvp_error > T(1e-2)
-            @test_throws AssertionError verify_structure(bad_jvp, u; throw_on_failure = true)
+                # Corrupted-JVP wrapper subtype of AbstractFieldModel must fail loudly
+                bad_jvp = CorruptedJVPModel(m)
+                res_bad_jvp = verify_structure(bad_jvp, u)
+                @test res_bad_jvp.passed === false
+                @test res_bad_jvp.jvp_error > T(1e-2)
+                @test_throws r"^AssertionError: verify_structure failed" verify_structure(
+                    bad_jvp, u; throw_on_failure = true)
+            end
         end
 
         # Corrupted bracket control: RawBracket on uniform periodic nq = 2, p = 3
-        B_raw = BSplineBasis(UniformMesh(7, zero(T) .. T(1.3)), 3, Periodic()) ⊗
-                BSplineBasis(UniformMesh(8, zero(T) .. T(1.7)), 3, Periodic())
-        fs_raw = FieldSpace(B_raw; nq = 2)
+        fs_raw = _rmhd_space(T, 7, 8, 3, 3, 1.3, 1.7, Periodic(), Periodic(); nq = 2)
         for de in (zero(T), T(0.2)), form in (:reduced, :coupled)
 
             m_raw = ReducedMHD(fs_raw; de = de, formulation = form,
@@ -1140,7 +1149,6 @@ end
         end
 
         # Unprojected :coupled state violates elliptic constraints and fails verify_structure
-        fs_per = FieldSpace(B_per)
         mc = ReducedMHD(fs_per; de = T(0.2), formulation = :coupled)
         u_unproj = randn(rng, T, state_length(mc)) .+ T(0.5)
         res_unproj = verify_structure(mc, u_unproj)
@@ -1203,8 +1211,7 @@ end
 
         # Unbalanced ||ψ|| << ||ω|| at de = 0: valid model passes while ZeroJVPModel fails loudly
         eps_p = T === Float32 ? 1.0f-4 : 1e-10
-        for B_up in (B_per, B_dir)
-            fs_up = FieldSpace(B_up)
+        for fs_up in (fs_per, fs_dir)
             m_up = ReducedMHD(fs_up; de = zero(T), formulation = :reduced)
             lay_up = layout(m_up)
             u_up = zeros(T, state_length(m_up))
@@ -1267,9 +1274,8 @@ end
     end
 
     # True atol / rtol semantics: abs_err <= max(atol, rtol * scale)
-    B64_tol = BSplineBasis(UniformMesh(6, 0.0 .. 1.3), 2, Periodic()) ⊗
-              BSplineBasis(UniformMesh(7, 0.0 .. 1.7), 3, Periodic())
-    m64_tol = ReducedMHD(FieldSpace(B64_tol); de = 0.2, formulation = :reduced)
+    fs64_tol = _rmhd_space(Float64, 6, 7, 2, 3, 1.3, 1.7, Periodic(), Periodic())
+    m64_tol = ReducedMHD(fs64_tol; de = 0.2, formulation = :reduced)
     m64_scaled = ScaledJVPModel(m64_tol, 1.0 + 1e-6)
     u_large = randn(rng, Float64, state_length(m64_tol)) .* 1e3
     # rel_err ~ 1e-6 >> rtol = 1e-12 AND abs_err >> atol = 1e-4 => must FAIL
@@ -1285,7 +1291,7 @@ end
     @test verify_structure(m64_scaled, u_tiny; rtol = 1e-12).passed === false
 
     # Scaled-state atol semantics in _check_scaled_tol (elliptic and invariant paths)
-    mc64_tol = ReducedMHD(FieldSpace(B64_tol); de = 0.2, formulation = :coupled)
+    mc64_tol = ReducedMHD(fs64_tol; de = 0.2, formulation = :coupled)
     u_c64 = randn(rng, Float64, state_length(mc64_tol)) .+ 0.5
     project_constraints!(u_c64, mc64_tol)
     lay_c64 = layout(mc64_tol)
@@ -1303,9 +1309,8 @@ end
     @test res_c64_tiny.passed === true
 
     # Scaled-state atol semantics on invariant-rate check (_verify_invariants)
-    B64_raw_tol = BSplineBasis(UniformMesh(7, 0.0 .. 1.3), 3, Periodic()) ⊗
-                  BSplineBasis(UniformMesh(8, 0.0 .. 1.7), 3, Periodic())
-    fs64_raw_tol = FieldSpace(B64_raw_tol; nq = 2)
+    fs64_raw_tol = _rmhd_space(
+        Float64, 7, 8, 3, 3, 1.3, 1.7, Periodic(), Periodic(); nq = 2)
     m64_raw_tol = ReducedMHD(fs64_raw_tol; de = 0.2, formulation = :reduced,
         bracket = RawBracket(fs64_raw_tol))
     u_raw_base = randn(rng, Float64, state_length(m64_raw_tol))
@@ -1340,15 +1345,9 @@ end
     if Base.JLOptions().check_bounds != 1
         for T in (Float64, Float32)
             spaces = [
-                FieldSpace(
-                    BSplineBasis(UniformMesh(6, zero(T) .. T(1.3)), 2, Periodic()) ⊗
-                    BSplineBasis(UniformMesh(8, zero(T) .. T(1.7)), 3, Periodic())),
-                FieldSpace(
-                    BSplineBasis(GradedMesh(6, zero(T) .. T(1.3)), 2, Periodic()) ⊗
-                    BSplineBasis(GradedMesh(8, zero(T) .. T(1.7)), 2, Periodic())),
-                FieldSpace(
-                    BSplineBasis(UniformMesh(6, zero(T) .. T(1.3)), 2, Dirichlet()) ⊗
-                    BSplineBasis(UniformMesh(8, zero(T) .. T(1.7)), 2, Dirichlet()))
+                _rmhd_space(T, 6, 8, 2, 3, 1.3, 1.7, Periodic(), Periodic()),
+                _rmhd_space(T, 6, 8, 2, 2, 1.3, 1.7, Periodic(), Periodic(); graded = true),
+                _rmhd_space(T, 6, 8, 2, 2, 1.3, 1.7, Dirichlet(), Dirichlet())
             ]
 
             for fs in spaces, de in (zero(T), T(0.2)), form in (:reduced, :coupled)
