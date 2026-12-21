@@ -354,7 +354,7 @@ mutable struct MetriplecticMHDPreconditioner{
     inv_sqrt_nR3::T
     M_free_mu::MF
     M_dir_mu::MD
-    poisson_solver::_DirichletPoisson2D{T}
+    poisson_solver::PoissonSolvers.SplineOperator2DEigen{T}
     E_R::SparseArrays.SparseMatrixCSC{T, Int}
     E_Z_T::SparseArrays.SparseMatrixCSC{T, Int}
     inv_R2_nodes::Vector{T}
@@ -404,7 +404,7 @@ _congruent_pc_name(::MetriplecticMHDPreconditioner) = "MetriplecticMHDPreconditi
         r::AbstractVector{T},
         lay::FieldLayout{4, 3, 1},
         g::_MetriplecticPotentialGeom{T},
-        ps::_DirichletPoisson2D{T},
+        ps::PoissonSolvers.SplineOperator2DEigen{T},
         D::Matrix{T},
         c::T,
         pin_wall_m::Bool,
@@ -446,7 +446,7 @@ _congruent_pc_name(::MetriplecticMHDPreconditioner) = "MetriplecticMHDPreconditi
     @inbounds for idx in eachindex(tmp_d, D, r_vp, r_p)
         tmp_d[idx] = D[idx] * (r_vp[idx] - inv_c * r_p[idx])
     end
-    _solve_dirichlet_poisson!(phi_sol, ps, tmp_d)
+    PoissonSolvers.solve!(phi_sol, ps, tmp_d)
     @inbounds for idx in eachindex(z_p, D, phi_sol)
         z_p[idx] = D[idx] * phi_sol[idx]
     end
@@ -569,12 +569,12 @@ end
         inv_c::T,
         tmp_d::Matrix{T},
         phi_sol::Matrix{T},
-        ps::_DirichletPoisson2D{T}
+        ps::PoissonSolvers.SplineOperator2DEigen{T}
 ) where {T}
     @inbounds for idx in eachindex(tmp_d, D, r_p)
         tmp_d[idx] = -D[idx] * (inv_c * r_p[idx])
     end
-    _solve_dirichlet_poisson!(phi_sol, ps, tmp_d)
+    PoissonSolvers.solve!(phi_sol, ps, tmp_d)
     @inbounds for idx in eachindex(z_p, D, phi_sol)
         z_p[idx] = D[idx] * phi_sol[idx]
     end
@@ -586,7 +586,7 @@ end
         r::AbstractVector{T},
         lay::FieldLayout{5, 4, 1},
         M_free_mu::SimpleSplines.KroneckerMass{T, 2},
-        ps::_DirichletPoisson2D{T},
+        ps::PoissonSolvers.SplineOperator2DEigen{T},
         D::Matrix{T},
         c::T,
         w::_CongruentPrecondWorkspace{T}
@@ -625,7 +625,7 @@ end
         M_Z_free_T::SparseArrays.SparseMatrixCSC{T, Int},
         M_free_mu::SimpleSplines.KroneckerMass{T, 2},
         M_dir_mu::SimpleSplines.KroneckerMass{T, 2},
-        ps::_DirichletPoisson2D{T},
+        ps::PoissonSolvers.SplineOperator2DEigen{T},
         D::Matrix{T},
         c::T,
         pin_wall_m::Bool,
