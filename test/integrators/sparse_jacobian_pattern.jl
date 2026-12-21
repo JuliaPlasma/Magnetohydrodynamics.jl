@@ -46,13 +46,13 @@ end
     # the bound throws.
     n = 4
     bound = n * eps() * 3.0
+    row_covered = [1, 0, 1, 0]
     for (v4, throws) in ((0.05 * eps() * 3.0, false), (2 * bound, true), (0.0, false))
         col = [3.0, 0.0, -1.5, v4]
-        nzval = [col[1], col[3]]
         if throws
-            @test_throws _MISS MHD._check_sparse_column(col, nzval, 1:2, 7)
+            @test_throws _MISS MHD._check_uncovered_rows(col, row_covered, 1, 7)
         else
-            @test MHD._check_sparse_column(col, nzval, 1:2, 7) === nothing
+            @test MHD._check_uncovered_rows(col, row_covered, 1, 7) === nothing
         end
     end
 end
@@ -213,15 +213,16 @@ end
     MHD._midpoint_sparse_jac!(J_sparse, copy(v0), c_mid.params)
     @test isapprox(Matrix(J_sparse), J_dense; rtol = 8 * eps())
 
-    # Warm colored sparse Jacobian fill allocates 0 bytes on the cached pattern.
-    if Base.JLOptions().code_coverage == 0 && Base.JLOptions().check_bounds != 1
-        x_in = copy(v0)
-        fill_alloc(J, x, p) = (MHD._midpoint_sparse_jac!(J, x, p);
-            @allocated MHD._midpoint_sparse_jac!(J, x, p))
-        @test fill_alloc(J_sparse, x_in, c_mid.params) == 0
-    end
+    c_dg = init_integrator(
+        mt, DiscreteGradient(), v0, 0.04; linsolve = UMFPACKFactorization())
+    @test length(c_dg.params.jac_coloring.color_cols) < n
+    copyto!(c_dg.params.u_prev, v0)
+    J_dg_dense = zeros(n, n)
+    MHD._dg_dense_jac!(J_dg_dense, copy(v0), c_dg.params)
+    J_dg_sparse = copy(c_dg.solver.prob.jacobian_prototype)
+    MHD._dg_sparse_jac!(J_dg_sparse, copy(v0), c_dg.params)
+    @test isapprox(Matrix(J_dg_sparse), J_dg_dense; rtol = 8 * eps())
 
-    # GaussLegendreRK(2) colored sparse Jacobian matches dense Jacobian on a sparse pattern.
     c_gl2 = init_integrator(
         mt, GaussLegendreRK(2), v0, 0.04; linsolve = UMFPACKFactorization())
     @test length(c_gl2.params.jac_coloring.color_cols) < n
@@ -232,4 +233,36 @@ end
     J_gl_sparse = copy(c_gl2.solver.prob.jacobian_prototype)
     MHD._gauss_rk_sparse_jac!(J_gl_sparse, U2, c_gl2.params)
     @test isapprox(Matrix(J_gl_sparse), J_gl_dense; rtol = 8 * eps())
+
+    c_st = init_integrator(
+        mt, MetriplecticStrangSplitting(; viscous_substep = false), v0, 0.04;
+        linsolve = UMFPACKFactorization())
+    @test length(c_st.params.rev_params.jac_coloring.color_cols) < n
+    @test length(c_st.params.diss_params.jac_coloring.color_cols) < n
+    copyto!(c_st.params.rev_params.u_prev, v0)
+    J_rev_dense = zeros(n, n)
+    MHD._strang_sub_dense_jac!(J_rev_dense, copy(v0), c_st.params.rev_params)
+    J_rev_sparse = copy(c_st.solver.prob.jacobian_prototype)
+    MHD._strang_sub_sparse_jac!(J_rev_sparse, copy(v0), c_st.params.rev_params)
+    @test isapprox(Matrix(J_rev_sparse), J_rev_dense; rtol = 8 * eps())
+    copyto!(c_st.params.diss_params.u_prev, v0)
+    J_diss_dense = zeros(n, n)
+    MHD._strang_sub_dense_jac!(J_diss_dense, copy(v0), c_st.params.diss_params)
+    J_diss_sparse = copy(c_st.params.diss_solver.prob.jacobian_prototype)
+    MHD._strang_sub_sparse_jac!(J_diss_sparse, copy(v0), c_st.params.diss_params)
+    @test isapprox(Matrix(J_diss_sparse), J_diss_dense; rtol = 8 * eps())
+
+    # Warm colored sparse Jacobian fill allocates 0 bytes on the cached pattern
+    # (skipped where a run forces --check-bounds=yes).
+    if Base.JLOptions().code_coverage == 0 && Base.JLOptions().check_bounds != 1
+        x_in = copy(v0)
+        fill_alloc(f::F, J, x, p) where {F} = (f(J, x, p); @allocated f(J, x, p))
+        @test fill_alloc(MHD._midpoint_sparse_jac!, J_sparse, x_in, c_mid.params) == 0
+        @test fill_alloc(MHD._dg_sparse_jac!, J_dg_sparse, x_in, c_dg.params) == 0
+        @test fill_alloc(MHD._gauss_rk_sparse_jac!, J_gl_sparse, U2, c_gl2.params) == 0
+        @test fill_alloc(
+            MHD._strang_sub_sparse_jac!, J_rev_sparse, x_in, c_st.params.rev_params) == 0
+        @test fill_alloc(
+            MHD._strang_sub_sparse_jac!, J_diss_sparse, x_in, c_st.params.diss_params) == 0
+    end
 end

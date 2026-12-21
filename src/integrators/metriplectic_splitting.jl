@@ -2083,12 +2083,7 @@ function _strang_sub_sparse_jac!(
                 row_covered[r] = c
             end
         end
-        tol = _sparse_miss_tol(n, maximum(abs, col_buf))
-        @inbounds for r in 1:n
-            if row_covered[r] != c && abs(col_buf[r]) > tol
-                _throw_sparse_pattern_miss(first(cols))
-            end
-        end
+        _check_uncovered_rows(col_buf, row_covered, c, first(cols))
     end
     return J
 end

@@ -119,13 +119,14 @@ function _coloring_matches(
         nrows::Int, ncols::Int, col_offset::Int = 0
 )
     coloring.nrows == nrows && coloring.ncols == ncols || return false
+    c_colptr = coloring.colptr
+    length(c_colptr) == ncols + 1 || return false
     colptr = J.colptr
     rowval = J.rowval
     p0 = colptr[col_offset + 1]
     nnz_sub = colptr[col_offset + ncols + 1] - p0
-    length(coloring.rowval) == nnz_sub || return false
-    c_colptr = coloring.colptr
     c_rowval = coloring.rowval
+    length(c_rowval) == nnz_sub || return false
     @inbounds for k in 1:(ncols + 1)
         colptr[col_offset + k] - p0 + 1 == c_colptr[k] || return false
     end
@@ -282,36 +283,23 @@ end
 # The probe patterns keep the entries that are nonzero at fixed probe states, and the sparse
 # Jacobian fills write only those entries. A state can make an entry nonzero that is zero at every
 # probe, for example a coefficient that vanishes below a threshold, and the pattern then drops it.
-# Each fill computes whole Jacobian columns, so it counts the entries of a column on and off the
-# pattern and throws when they differ: GeometricSolvers fixes the pattern of an UMFPACK factor
-# when the integrator is initialised. An entry counts above n eps times the largest entry of its
-# column, the rounding bound of a sum of n terms, so the rounding residue of a structurally zero
-# entry does not count.
+# Each colored fill checks every row not covered by a column of the current color and throws when
+# an uncovered entry exceeds the tolerance: GeometricSolvers fixes the pattern of an UMFPACK
+# factor when the integrator is initialised. An entry counts above n eps times the largest entry
+# of the colored JVP vector, the rounding bound of a sum of n terms, so the rounding residue of a
+# structurally zero entry does not count.
 @inline _sparse_miss_tol(n::Int, cmax::T) where {T} = n * eps(T) * cmax
 
-@inline function _count_above(col::AbstractVector, tol)
-    nz = 0
-    @inbounds for v in col
-        nz += abs(v) > tol
+# Throws when `col` has an entry above `_sparse_miss_tol` at any row where `row_covered[r] != stamp`.
+@inline function _check_uncovered_rows(
+        col::AbstractVector, row_covered::Vector{Int}, stamp::Int, k::Int)
+    n = length(col)
+    tol = _sparse_miss_tol(n, maximum(abs, col))
+    @inbounds for r in 1:n
+        if row_covered[r] != stamp && abs(col[r]) > tol
+            _throw_sparse_pattern_miss(k)
+        end
     end
-    return nz
-end
-
-@inline function _count_above(nzval::AbstractVector, range::UnitRange{Int}, tol)
-    nz = 0
-    @inbounds for idx in range
-        nz += abs(nzval[idx]) > tol
-    end
-    return nz
-end
-
-# Throws when the full column `col` of column k has an entry above the tolerance outside the
-# pattern entries `nzval[range]`, which hold the values of `col` at the pattern rows.
-@inline function _check_sparse_column(
-        col::AbstractVector, nzval::AbstractVector, range::UnitRange{Int}, k::Int)
-    tol = _sparse_miss_tol(length(col), maximum(abs, col))
-    _count_above(nzval, range, tol) == _count_above(col, tol) ||
-        _throw_sparse_pattern_miss(k)
     return nothing
 end
 
@@ -463,12 +451,7 @@ function _jac_from_jvp!(
                 row_covered[r] = c
             end
         end
-        tol = _sparse_miss_tol(n, maximum(abs, col_buf))
-        @inbounds for r in 1:n
-            if row_covered[r] != c && abs(col_buf[r]) > tol
-                _throw_sparse_pattern_miss(first(cols))
-            end
-        end
+        _check_uncovered_rows(col_buf, row_covered, c, first(cols))
     end
     return J
 end

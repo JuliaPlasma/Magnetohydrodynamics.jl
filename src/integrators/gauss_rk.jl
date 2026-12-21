@@ -205,6 +205,50 @@ end
     return val
 end
 
+@inline function _fill_gauss_rk_color_stage!(
+        nzval::Vector{T},
+        colptr::Vector{Int},
+        rowval::Vector{Int},
+        row_covered::Vector{Int},
+        A::NTuple{S, NTuple{S, T}},
+        dt::T,
+        col_m::Vector{T},
+        col_jr::Vector{T},
+        cols::Vector{Int},
+        off_q::Int,
+        q::Int,
+        n::Int,
+        stamp::Int
+) where {S, T}
+    N = S * n
+    @inbounds for k in cols
+        gcol = off_q + k
+        for idx in colptr[gcol]:(colptr[gcol + 1] - 1)
+            grow = rowval[idx]
+            p_stage = (grow - 1) ÷ n + 1
+            r = grow - (p_stage - 1) * n
+            nzval[idx] = _gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)
+            row_covered[grow] = stamp
+        end
+    end
+    cmax = zero(T)
+    @inbounds for p_stage in 1:S, r in 1:n
+
+        cmax = max(cmax, abs(_gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)))
+    end
+    tol = _sparse_miss_tol(N, cmax)
+    @inbounds for p_stage in 1:S
+        row_off = (p_stage - 1) * n
+        for r in 1:n
+            if row_covered[row_off + r] != stamp &&
+               abs(_gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)) > tol
+                _throw_sparse_pattern_miss(off_q + first(cols))
+            end
+        end
+    end
+    return nothing
+end
+
 function _gauss_rk_sparse_jac!(
         J::SparseArrays.SparseMatrixCSC{T, Int},
         U::AbstractVector{T},
@@ -247,32 +291,9 @@ function _gauss_rk_sparse_jac!(
                 Uq = view(U, (off_q + 1):(off_q + n))
                 jvp!(col_jr, p.model, Uq, e_k)
                 stamp = (c - 1) * S + q
-                @inbounds for k in cols
-                    gcol = off_q + k
-                    for idx in colptr[gcol]:(colptr[gcol + 1] - 1)
-                        grow = rowval[idx]
-                        p_stage = (grow - 1) ÷ n + 1
-                        r = grow - (p_stage - 1) * n
-                        nzval[idx] = _gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)
-                        row_covered[grow] = stamp
-                    end
-                end
-                cmax = zero(T)
-                @inbounds for p_stage in 1:S, r in 1:n
-
-                    cmax = max(cmax, abs(_gauss_rk_entry(
-                        A, dt, col_m, col_jr, p_stage, q, r)))
-                end
-                tol = _sparse_miss_tol(N, cmax)
-                @inbounds for p_stage in 1:S
-                    row_off = (p_stage - 1) * n
-                    for r in 1:n
-                        if row_covered[row_off + r] != stamp &&
-                           abs(_gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)) > tol
-                            _throw_sparse_pattern_miss(off_q + first(cols))
-                        end
-                    end
-                end
+                _fill_gauss_rk_color_stage!(
+                    nzval, colptr, rowval, row_covered, A, dt, col_m, col_jr,
+                    cols, off_q, q, n, stamp)
             end
             @inbounds for k in cols
                 e_k[k] = zero(T)
@@ -295,32 +316,9 @@ function _gauss_rk_sparse_jac!(
                 @inbounds for k in cols
                     e_k[k] = zero(T)
                 end
-                @inbounds for k in cols
-                    gcol = off_q + k
-                    for idx in colptr[gcol]:(colptr[gcol + 1] - 1)
-                        grow = rowval[idx]
-                        p_stage = (grow - 1) ÷ n + 1
-                        r = grow - (p_stage - 1) * n
-                        nzval[idx] = _gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)
-                        row_covered[grow] = c
-                    end
-                end
-                cmax = zero(T)
-                @inbounds for p_stage in 1:S, r in 1:n
-
-                    cmax = max(cmax, abs(_gauss_rk_entry(
-                        A, dt, col_m, col_jr, p_stage, q, r)))
-                end
-                tol = _sparse_miss_tol(N, cmax)
-                @inbounds for p_stage in 1:S
-                    row_off = (p_stage - 1) * n
-                    for r in 1:n
-                        if row_covered[row_off + r] != c &&
-                           abs(_gauss_rk_entry(A, dt, col_m, col_jr, p_stage, q, r)) > tol
-                            _throw_sparse_pattern_miss(off_q + first(cols))
-                        end
-                    end
-                end
+                _fill_gauss_rk_color_stage!(
+                    nzval, colptr, rowval, row_covered, A, dt, col_m, col_jr,
+                    cols, off_q, q, n, c)
             end
         end
     end
