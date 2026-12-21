@@ -4,7 +4,7 @@ using Magnetohydrodynamics
 include("../helpers/metriplectic_splitting.jl")
 
 # ---------------------------------------------------------------------------
-# 4. MetriplecticStrangSplitting: 2nd-order accuracy, laws, T-parity, Lie-Trotter control
+# 1. MetriplecticStrangSplitting: 2nd-order accuracy, laws, T-parity, Lie-Trotter control
 # ---------------------------------------------------------------------------
 
 @testset "MetriplecticStrangSplitting: 2nd-order accuracy, laws, T-parity, Lie-Trotter control" begin
@@ -462,7 +462,7 @@ include("../helpers/metriplectic_splitting.jl")
 end
 
 # ---------------------------------------------------------------------------
-# 4b. Extreme scales, subnormals, wide range, non-power-of-2, empty/1-elem/NaN/Inf
+# 2. Extreme scales, subnormals, wide range, non-power-of-2, empty/1-elem/NaN/Inf
 # ---------------------------------------------------------------------------
 
 @testset "Extreme scales, subnormals, wide range, non-power-of-2, and edge guards (Float64 & Float32)" begin

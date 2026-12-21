@@ -844,7 +844,7 @@ end
 end
 
 # ---------------------------------------------------------------------------
-# 5. Zero-allocation warm substeps on matching buffers (Float64 & Float32)
+# 4. Zero-allocation warm substeps on matching buffers (Float64 & Float32)
 # ---------------------------------------------------------------------------
 
 @testset "Zero-allocation warm substeps (Float64 & Float32)" begin

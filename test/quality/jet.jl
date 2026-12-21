@@ -425,7 +425,7 @@ end
 end
 
 @testset "JET report_opt on MetriplecticMHDPotential and MetriplecticMHDPreconditioner hot paths" begin
-    for (T, graded) in ((Float64, false), (Float64, true))
+    for (T, graded) in ((Float64, false), (Float64, true), (Float32, false))
         mR = graded ? GradedMesh(6, convert(T, 9.5) .. convert(T, 10.5)) :
              UniformMesh(6, convert(T, 9.5) .. convert(T, 10.5))
         mZ = graded ? GradedMesh(5, convert(T, -0.5) .. convert(T, 0.5)) :

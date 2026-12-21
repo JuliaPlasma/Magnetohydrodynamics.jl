@@ -264,7 +264,7 @@ end
 end
 
 # ---------------------------------------------------------------------------
-# 3. Exact gauge re-initialization reinitialize_labels!
+# Exact gauge re-initialization reinitialize_labels!
 # ---------------------------------------------------------------------------
 
 @testset "reinitialize_labels! (:Z and :R axes, preservation, GradedMesh, wall_bc, and sign/axis controls)" begin

@@ -4,7 +4,7 @@ using Magnetohydrodynamics
 include("../helpers/metriplectic_clebsch.jl")
 
 # ---------------------------------------------------------------------------
-# 4. ForwardDiff JVP checks (<= 8 * eps(T)) in Float64 and Float32
+# 1. ForwardDiff JVP checks (<= 8 * eps(T)) in Float64 and Float32
 # ---------------------------------------------------------------------------
 
 @noinline function _mt6_run_fd_case(@nospecialize(model), dt, rng)
@@ -83,7 +83,7 @@ end
 end
 
 # ---------------------------------------------------------------------------
-# 5. MetriplecticMHDPreconditioner Clebsch dispatch and 0-byte hot paths
+# 2. MetriplecticMHDPreconditioner Clebsch dispatch and 0-byte hot paths
 # ---------------------------------------------------------------------------
 
 @noinline function _mt6_test_pc_model(
@@ -394,7 +394,7 @@ end
 end
 
 # ---------------------------------------------------------------------------
-# 6. Guards, decided edges, and hostile inputs
+# 3. Guards, decided edges, and hostile inputs
 # ---------------------------------------------------------------------------
 
 @testset "Metriplectic Clebsch guards, decided edges, and hostile inputs" begin

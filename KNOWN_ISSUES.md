@@ -955,7 +955,8 @@
   (`src/integrators/metriplectic_splitting.jl` `function _viscous_substep_core!(`) builds its
   heating load from the state, so no test sets the inputs of the solve directly.
   `grep -rn "LINESEARCH_FAILED" test` finds two hits, both on `dual_mass_heat_step!` results, and
-  the three `heat_iterations` hits in `test/integrators/metriplectic_splitting.jl` read steps
+  the three `heat_iterations` hits in `test/integrators/metriplectic_splitting.jl` and
+  `test/integrators/metriplectic_splitting_strang.jl` read steps
   that return `SUCCESS` or `NONFINITE`. No assertion reads the status of this exit, so a revert
   of it to `MAXITERS` fails no test.
 - **kind:** missing test
@@ -963,7 +964,7 @@
 
 ### K82 · A `Float32` `DiscreteGradient` step of `MetriplecticMHDAugmentedClebsch` does not resolve its entropy production or its energy conservation
 
-- **location:** `test/models/metriplectic_clebsch_mhd.jl`
+- **location:** `test/models/metriplectic_clebsch_convergence.jl`
   `# Physical JorekViscosity(0.01; order = 2) DiscreteGradient with LUFactorization`
 - **evidence:** On the 3×3 mesh, `p = 2`, `JorekViscosity(0.01; order = 2)`, gentle blob,
   `dt = 1e-4`, `LUFactorization` (the setup of that test), the finite-difference Jacobian of the
