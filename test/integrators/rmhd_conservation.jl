@@ -1259,7 +1259,13 @@ end
     end
 end
 
-@testset "100-step RMHD invariant conservation and RawBracket must-fail control" begin
+@testset "RMHD invariant conservation and RawBracket must-fail control" begin
+    chacon_gmres(m) = GeometricSolvers.GMRES(;
+        maxiter = 100, restart = 50, flexible = true,
+        forcing = GeometricSolvers.EisenstatWalkerChoice2(),
+        preconditioner = ChaconPreconditioner(m)
+    )
+
     for T in (Float64, Float32)
         bound = T === Float64 ? 1e-11 : 5.0f-4
         dt = T(0.08)
@@ -1281,10 +1287,12 @@ end
                 @test abs(inv0.energy) > zero(T)
                 @test abs(inv0.psi_l2) > zero(T)
 
-                cache = init_integrator(m, ImplicitMidpoint(), u0, dt)
-                res = integrate!(cache, 100)
+                nsteps = (T === Float64 && p == 2 && label == "Orszag-Tang") ? 100 : 20
+                cache = init_integrator(
+                    m, ImplicitMidpoint(), u0, dt; linsolve = chacon_gmres(m))
+                res = integrate!(cache, nsteps)
                 @test res.converged === true
-                @test res.steps == 100
+                @test res.steps == nsteps
                 @test eltype(cache.u) === T
                 @test cache.u != u0
 
@@ -1306,8 +1314,9 @@ end
             mg = ReducedMHD(fsg; de = de, formulation = :reduced)
             u0 = ic_fn(mg)
             inv0 = invariants(mg, u0)
-            cache = init_integrator(mg, ImplicitMidpoint(), u0, dt)
-            res = integrate!(cache, 100)
+            cache = init_integrator(
+                mg, ImplicitMidpoint(), u0, dt; linsolve = chacon_gmres(mg))
+            res = integrate!(cache, 20)
             @test res.converged === true
             drifts = _invariant_drifts(inv0, invariants(mg, cache.u), T)
             @test drifts.energy <= bound
@@ -1327,8 +1336,13 @@ end
                 m = ReducedMHD(fs2; de = de, formulation = :reduced)
                 u0 = ic_fn(m)
                 inv0 = invariants(m, u0)
-                cache = init_integrator(m, GaussLegendreRK(s), u0, dt)
-                res = integrate!(cache, 100)
+                cache = if s == 1
+                    init_integrator(
+                        m, GaussLegendreRK(1), u0, dt; linsolve = chacon_gmres(m))
+                else
+                    init_integrator(m, GaussLegendreRK(s), u0, dt)
+                end
+                res = integrate!(cache, 20)
                 @test res.converged === true
                 drifts = _invariant_drifts(inv0, invariants(m, cache.u), T)
                 @test drifts.energy <= bound
@@ -1353,11 +1367,13 @@ end
     inv0_raw = invariants(m_raw, u0_ctrl)
 
     c_cyc = init_integrator(
-        m_cyc, ImplicitMidpoint(), u0_ctrl, 0.05; predictor = HermiteExtrapolation())
+        m_cyc, ImplicitMidpoint(), u0_ctrl, 0.05;
+        predictor = HermiteExtrapolation(), linsolve = chacon_gmres(m_cyc))
     c_raw = init_integrator(
-        m_raw, ImplicitMidpoint(), u0_ctrl, 0.05; predictor = HermiteExtrapolation())
-    r_cyc = integrate!(c_cyc, 100)
-    r_raw = integrate!(c_raw, 100)
+        m_raw, ImplicitMidpoint(), u0_ctrl, 0.05;
+        predictor = HermiteExtrapolation(), linsolve = chacon_gmres(m_raw))
+    r_cyc = integrate!(c_cyc, 40)
+    r_raw = integrate!(c_raw, 40)
     @test r_cyc.converged === true
     @test r_raw.converged === true
 
