@@ -201,18 +201,6 @@ function _viscous_apply_rhs!(
     return out
 end
 
-# Exponent-scaled vector normalization: dst = src / nv without forming inv(nv) (subnormal-safe).
-@inline function _viscous_normalize_scaled!(
-        dst::AbstractArray{T}, src::AbstractArray{T}, nv::T
-) where {T <: AbstractFloat}
-    kv = exponent(nv)
-    sv = ldexp(nv, -kv)
-    @inbounds for idx in eachindex(dst, src)
-        dst[idx] = ldexp(src[idx], -kv) / sv
-    end
-    return dst
-end
-
 # Orthonormalized 2x2 Rayleigh-Ritz Galerkin projection onto span{phi0, phi_tilde}.
 # Uses pw.r (q1), pw.z (q2), pw.p (w1), pw.Ap (w2). Returns effective subspace dim (0, 1, or 2).
 function _viscous_rayleigh_ritz_project!(
@@ -235,20 +223,13 @@ function _viscous_rayleigh_ritz_project!(
     w1 = pw.p
     w2 = pw.Ap
 
-    _viscous_normalize_scaled!(q1, phi0, n1)
+    @inbounds for idx in eachindex(q1, phi0)
+        q1[idx] = phi0[idx] / n1
+    end
     _viscous_apply_lhs!(w1, model, q1, dt)
     a11 = convert(T, LinearAlgebra.dot(q1, w1))
     b1 = convert(T, LinearAlgebra.dot(q1, b_rhs))
-    if !(isfinite(a11) && a11 > zero(T) && isfinite(b1))
-        fill!(phi_out, zero(T))
-        return 0
-    end
-    k1 = exponent(a11)
-    c1_1d = ldexp(b1, -k1) / ldexp(a11, -k1)
-    if !isfinite(c1_1d)
-        fill!(phi_out, zero(T))
-        return 0
-    end
+    c1_1d = b1 / a11
 
     # Modified Gram-Schmidt with one re-orthogonalization pass against q1
     n_tilde = convert(T, LinearAlgebra.norm(phi_tilde))
@@ -271,7 +252,9 @@ function _viscous_rayleigh_ritz_project!(
         return 1
     end
 
-    _viscous_normalize_scaled!(q2, q2, n_perp)
+    @inbounds for idx in eachindex(q2)
+        q2[idx] /= n_perp
+    end
     _viscous_apply_lhs!(w2, model, q2, dt)
     half = inv(convert(T, 2))
     a12 = half * convert(T, LinearAlgebra.dot(q1, w2)) +
@@ -433,10 +416,8 @@ function _viscous_eval_heat_res!(
     use_lin = true
     lin_ssq = zero(T)
     lin_inf = false
-    log_ssq = zero(T)
     # Use max-scaled norm accumulation so squaring never overflows/underflows
     max_lin = zero(T)
-    max_log = zero(T)
 
     @inbounds for idx in eachindex(rlog_out, glin_out, dx_hat, d_s_out, q_load)
         qi = q_load[idx]
@@ -474,12 +455,8 @@ function _viscous_eval_heat_res!(
             rlog_out[idx] = rlog_e
             glin_out[idx] = glin
             al = abs(wi * glin)
-            ar = abs(rlog_e)
             if al > max_lin
                 max_lin = al
-            end
-            if ar > max_log
-                max_log = ar
             end
         else
             if wi > eps(T)
@@ -512,21 +489,15 @@ function _viscous_eval_heat_res!(
                     end
                 end
             end
-            ar = abs(rlog)
-            if ar > max_log
-                max_log = ar
-            end
         end
     end
 
     if !lin_inf && max_lin > zero(T)
-        k_ml = exponent(max_lin)
-        s_ml = ldexp(max_lin, -k_ml)
         @inbounds for idx in eachindex(glin_out, q_load)
             qi = q_load[idx]
             qi <= zero(T) && continue
             wi = ldexp(qi, -k_q) / q_norm_s
-            v = ldexp(wi * glin_out[idx], -k_ml) / s_ml
+            v = (wi * glin_out[idx]) / max_lin
             lin_ssq += v * v
         end
         rn_lin_rel = max_lin * sqrt(lin_ssq)
@@ -534,19 +505,7 @@ function _viscous_eval_heat_res!(
         rn_lin_rel = lin_inf ? convert(T, Inf) : zero(T)
     end
 
-    if max_log > zero(T)
-        k_mg = exponent(max_log)
-        s_mg = ldexp(max_log, -k_mg)
-        @inbounds for idx in eachindex(rlog_out, q_load)
-            qi = q_load[idx]
-            qi <= zero(T) && continue
-            v = ldexp(rlog_out[idx], -k_mg) / s_mg
-            log_ssq += v * v
-        end
-        merit_log = max_log * sqrt(log_ssq)
-    else
-        merit_log = zero(T)
-    end
+    merit_log = convert(T, LinearAlgebra.norm(rlog_out))
 
     return true, k_bar, rn_lin_rel, merit_log, use_lin
 end
@@ -965,7 +924,9 @@ function _viscous_solve_heating!(
             isfinite(r_norm) || return GeometricSolvers.NONFINITE, it
             if r_norm > zero(T)
                 cg_tol = convert(T, 32) * eps(T) * r_norm
-                _viscous_normalize_scaled!(p_hat, r_cg, r_norm)
+                @inbounds for idx in eachindex(p_hat, r_cg)
+                    p_hat[idx] = r_cg[idx] / r_norm
+                end
                 for _ in 1:cg_k_lim
                     @inbounds for idx in eachindex(v_tmp, s_scale, p_hat)
                         v_tmp[idx] = s_scale[idx] * p_hat[idx]
@@ -992,10 +953,8 @@ function _viscous_solve_heating!(
                     isfinite(r_new) || break
                     r_new <= cg_tol && break
                     gamma_cg = r_new / r_norm
-                    kr = exponent(r_new)
-                    sr = ldexp(r_new, -kr)
                     @inbounds for idx in eachindex(p_hat, r_cg)
-                        p_hat[idx] = ldexp(r_cg[idx], -kr) / sr + gamma_cg * p_hat[idx]
+                        p_hat[idx] = r_cg[idx] / r_new + gamma_cg * p_hat[idx]
                     end
                     r_norm = r_new
                 end
@@ -1175,6 +1134,27 @@ function viscous_substep!(
         u_next, model, u_prev, dt_T, cg_maxiter_int, rayleigh_ritz, true)
 end
 
+@inline function _viscous_substep_fail(
+        status,
+        cg_iterations::Int,
+        heat_iterations::Int,
+        cg_residual_norm::T,
+        rayleigh_ritz_dim::Int
+) where {T}
+    return (;
+        converged = false,
+        status = status,
+        cg_iterations = cg_iterations,
+        heat_iterations = heat_iterations,
+        cg_residual_norm = cg_residual_norm,
+        rayleigh_ritz_dim = rayleigh_ritz_dim
+    )
+end
+
+@inline function _viscous_substep_fail(status, ::Type{T}) where {T}
+    return _viscous_substep_fail(status, 0, 0, convert(T, NaN), 0)
+end
+
 function _viscous_substep_core!(
         u_next::AbstractVector,
         model::MetriplecticMHDPotential{T},
@@ -1185,20 +1165,6 @@ function _viscous_substep_core!(
         throw_nonpos::Bool
 ) where {T}
     fn = "viscous_substep!"
-    if !throw_nonpos
-        @inbounds for idx in eachindex(u_prev)
-            if !isfinite(u_prev[idx])
-                return (;
-                    converged = false,
-                    status = GeometricSolvers.NONFINITE,
-                    cg_iterations = 0,
-                    heat_iterations = 0,
-                    cg_residual_norm = convert(T, NaN),
-                    rayleigh_ritz_dim = 0
-                )
-            end
-        end
-    end
 
     lay = model.layout
     w = model.work
@@ -1232,14 +1198,7 @@ function _viscous_substep_core!(
                 throw(ArgumentError(
                     "$fn: density m must be finite and strictly positive on the domain, got $mv"))
             end
-            return (;
-                converged = false,
-                status = GeometricSolvers.NONFINITE,
-                cg_iterations = 0,
-                heat_iterations = 0,
-                cg_residual_norm = convert(T, NaN),
-                rayleigh_ritz_dim = 0
-            )
+            return _viscous_substep_fail(GeometricSolvers.NONFINITE, T)
         end
         coeff_q[i, j] = mv * RW_u[i, j]
         Tv = gm1 * V_q[i] * (mv^gm1) * exp(gm1 * (st_q[i, j] / mv))
@@ -1251,14 +1210,7 @@ function _viscous_substep_core!(
                 throw(ArgumentError(
                     "$fn: temperature T must be finite and strictly positive on the domain, got $Tv"))
             end
-            return (;
-                converged = false,
-                status = GeometricSolvers.NONFINITE,
-                cg_iterations = 0,
-                heat_iterations = 0,
-                cg_residual_norm = convert(T, NaN),
-                rayleigh_ritz_dim = 0
-            )
+            return _viscous_substep_fail(GeometricSolvers.NONFINITE, T)
         end
         T0_q[i, j] = Tv
     end
@@ -1269,14 +1221,7 @@ function _viscous_substep_core!(
         _mt_apply_S_m_precomputed!(pw.rhs, model, phi0, w; add = false)
         SimpleSplines.mass_solve!(pw.tmp_ps, model.M_dir_mu, pw.rhs, w.work_dir)
         if !all(isfinite, pw.tmp_ps)
-            return (;
-                converged = false,
-                status = GeometricSolvers.NONFINITE,
-                cg_iterations = 0,
-                heat_iterations = 0,
-                cg_residual_norm = convert(T, NaN),
-                rayleigh_ritz_dim = 0
-            )
+            return _viscous_substep_fail(GeometricSolvers.NONFINITE, T)
         end
         m_next = field_view(u_next, lay, :m)
         st_next = field_view(u_next, lay, :stilde)
@@ -1306,13 +1251,7 @@ function _viscous_substep_core!(
     # Degenerate zero-flow case: Phi^n == 0 -> exact solution is Phi^{n+1} = 0, zero heating.
     # Choose the power-of-two scale from max|phi0| (always finite on finite phi0) rather than
     # the 2-norm so multiple floatmax(T) entries never overflow norm(phi0) before exponent().
-    phi0_max = zero(T)
-    @inbounds for idx in eachindex(phi0)
-        av = abs(phi0[idx])
-        if av > phi0_max
-            phi0_max = av
-        end
-    end
+    phi0_max = maximum(abs, phi0)
     if iszero(phi0_max)
         m_next = field_view(u_next, lay, :m)
         st_next = field_view(u_next, lay, :stilde)
@@ -1354,14 +1293,7 @@ function _viscous_substep_core!(
     _viscous_apply_rhs!(b_rhs, model, x, dt_T)
     b_norm = convert(T, LinearAlgebra.norm(b_rhs))
     if !isfinite(b_norm)
-        return (;
-            converged = false,
-            status = GeometricSolvers.NONFINITE,
-            cg_iterations = 0,
-            heat_iterations = 0,
-            cg_residual_norm = convert(T, NaN),
-            rayleigh_ritz_dim = 0
-        )
+        return _viscous_substep_fail(GeometricSolvers.NONFINITE, T)
     end
 
     # Overflow-safe CG solve for (S_m + (dt / 2) * B_eta) * x = b_rhs using normalized p_hat = p / norm(r)
@@ -1380,20 +1312,15 @@ function _viscous_substep_core!(
         end
         r_norm = convert(T, LinearAlgebra.norm(r))
         if !isfinite(r_norm)
-            return (;
-                converged = false,
-                status = GeometricSolvers.NONFINITE,
-                cg_iterations = 0,
-                heat_iterations = 0,
-                cg_residual_norm = convert(T, NaN),
-                rayleigh_ritz_dim = 0
-            )
+            return _viscous_substep_fail(GeometricSolvers.NONFINITE, T)
         end
         cg_tol = convert(T, 16) * eps(T) * b_norm
         k_limit = cg_maxiter_int == 0 ? max(200, 4 * length(b_rhs)) : cg_maxiter_int
 
         if r_norm > cg_tol
-            _viscous_normalize_scaled!(p, r, r_norm)
+            @inbounds for idx in eachindex(p, r)
+                p[idx] = r[idx] / r_norm
+            end
             for k in 1:k_limit
                 _viscous_apply_lhs!(Ap, model, p, dt_T)
                 pAp = convert(T, LinearAlgebra.dot(p, Ap))
@@ -1411,24 +1338,16 @@ function _viscous_substep_core!(
                 cg_iters = k
                 r_new = convert(T, LinearAlgebra.norm(r))
                 if !isfinite(r_new)
-                    return (;
-                        converged = false,
-                        status = GeometricSolvers.NONFINITE,
-                        cg_iterations = cg_iters,
-                        heat_iterations = 0,
-                        cg_residual_norm = convert(T, NaN),
-                        rayleigh_ritz_dim = 0
-                    )
+                    return _viscous_substep_fail(
+                        GeometricSolvers.NONFINITE, cg_iters, 0, convert(T, NaN), 0)
                 end
                 if r_new <= cg_tol
                     r_norm = r_new
                     break
                 end
                 gamma_cg = r_new / r_norm
-                kr = exponent(r_new)
-                sr = ldexp(r_new, -kr)
                 @inbounds for idx in eachindex(p, r)
-                    p[idx] = ldexp(r[idx], -kr) / sr + gamma_cg * p[idx]
+                    p[idx] = r[idx] / r_new + gamma_cg * p[idx]
                 end
                 r_norm = r_new
             end
@@ -1447,14 +1366,8 @@ function _viscous_substep_core!(
     @inbounds for idx in eachindex(x)
         xv = ldexp(x[idx], k_phi)
         if !isfinite(xv)
-            return (;
-                converged = false,
-                status = GeometricSolvers.NONFINITE,
-                cg_iterations = cg_iters,
-                heat_iterations = 0,
-                cg_residual_norm = cg_res_rel,
-                rayleigh_ritz_dim = rr_dim
-            )
+            return _viscous_substep_fail(
+                GeometricSolvers.NONFINITE, cg_iters, 0, cg_res_rel, rr_dim)
         end
         x[idx] = xv
     end
@@ -1474,14 +1387,8 @@ function _viscous_substep_core!(
     @inbounds for idx in eachindex(Q_q, W_w)
         qv = Q_q[idx] * W_w[idx]
         if !isfinite(qv)
-            return (;
-                converged = false,
-                status = GeometricSolvers.NONFINITE,
-                cg_iterations = cg_iters,
-                heat_iterations = 0,
-                cg_residual_norm = cg_res_rel,
-                rayleigh_ritz_dim = rr_dim
-            )
+            return _viscous_substep_fail(
+                GeometricSolvers.NONFINITE, cg_iters, 0, cg_res_rel, rr_dim)
         end
         Q_q[idx] = qv
     end
@@ -1491,14 +1398,8 @@ function _viscous_substep_core!(
     # Positive lumped discrete-gradient heating solve into w.H_m_hat (dx >= 0)
     heat_status, heat_iters = _viscous_solve_heating!(model, m_prev)
     if heat_status != GeometricSolvers.SUCCESS
-        return (;
-            converged = false,
-            status = heat_status,
-            cg_iterations = cg_iters,
-            heat_iterations = heat_iters,
-            cg_residual_norm = cg_res_rel,
-            rayleigh_ritz_dim = rr_dim
-        )
+        return _viscous_substep_fail(
+            heat_status, cg_iters, heat_iters, cg_res_rel, rr_dim)
     end
 
     # Refresh elliptic vorticity varpi_next = M_dir_mu^{-1} * S_m * phi_next into pw.tmp_ps
@@ -1512,14 +1413,8 @@ function _viscous_substep_core!(
 
     if !(all(isfinite, x) && all(isfinite, pw.tmp_ps) && all(isfinite, dx) &&
          all(isfinite, w.tmp_f2))
-        return (;
-            converged = false,
-            status = GeometricSolvers.NONFINITE,
-            cg_iterations = cg_iters,
-            heat_iterations = heat_iters,
-            cg_residual_norm = cg_res_rel,
-            rayleigh_ritz_dim = rr_dim
-        )
+        return _viscous_substep_fail(
+            GeometricSolvers.NONFINITE, cg_iters, heat_iters, cg_res_rel, rr_dim)
     end
 
     # Commit all updated fields to u_next atomically (safe for u_next === u_prev and partial overlap)
@@ -2415,15 +2310,6 @@ function step!(
                 "step!: second dissipative half-step failed (code = $(st3.code), iterations = $(st3.iterations))"))
         end
         return _strang_merged_status(st3.code, st3.fnorm, st1, st2, st3)
-    end
-
-    if !all(isfinite, cache.next_buf)
-        st_nf = _strang_merged_status(GeometricSolvers.NONFINITE, T(NaN), st1, st2, st3)
-        if throw_on_failure
-            throw(ErrorException(
-                "step!: reconstructed state contains non-finite entries (status = NONFINITE)"))
-        end
-        return st_nf
     end
 
     copyto!(sp.stage_buf, u)
