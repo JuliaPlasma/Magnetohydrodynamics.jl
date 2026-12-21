@@ -1485,7 +1485,7 @@ end
         end
     end
 
-    @testset "Ideal wall_bc = :dirichlet DiscreteGradient conservation (12x12 from rest and 5x5 p in 1:4)" begin
+    @testset "Ideal wall_bc = :dirichlet DiscreteGradient conservation (12x12 from rest and p in 1:4)" begin
         # 12x12 from rest (phi0 = 0, UMFPACKFactorization)
         mR12, mZ12 = _make_meshes(Float64, 12, 12)
         mod12 = MetriplecticMHDPotential(mR12, mZ12, 2; wall_bc = :dirichlet)

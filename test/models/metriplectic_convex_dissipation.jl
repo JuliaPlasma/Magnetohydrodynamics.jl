@@ -10,7 +10,7 @@ using Test
 include("../helpers/metriplectic_relaxation.jl")
 
 # ---------------------------------------------------------------------------
-# 4. ConvexDissipationPotential (SOL heat-flux limiter & custom potentials)
+# 1. ConvexDissipationPotential (SOL heat-flux limiter & custom potentials)
 # ---------------------------------------------------------------------------
 function _test_cdp_validation(::Type{T}) where {T <: AbstractFloat}
     mR, mZ = _make_mt_meshes(T, 5, 5)
@@ -1541,7 +1541,7 @@ end
 end
 
 # ---------------------------------------------------------------------------
-# 5. CompositeDissipation composition, ForwardDiff JVPs, and 0-byte hot paths
+# 2. CompositeDissipation composition, ForwardDiff JVPs, and 0-byte hot paths
 # ---------------------------------------------------------------------------
 @noinline function _test_composite_concrete(
         @nospecialize(model),
