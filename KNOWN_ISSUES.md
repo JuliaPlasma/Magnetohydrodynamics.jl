@@ -382,20 +382,6 @@
 - **kind:** found late
 - **found:** 2026-12-06 (`ToroidalMHDDissipation` `verify_structure` clause)
 
-### K41 · `_build_toroidal_dissipation_workspace` checks `inv_R_q`/`inv_R3_q` redundantly before the `M_R_r3`/`K_R_r3` guard
-
-- **location:** `src/models/toroidal_dissipation.jl` `all(x -> isfinite(x) && x > zero(T), inv_R_q) &&`
-- **evidence:** The `inv_R_q`/`inv_R3_q` positivity and finiteness guard at
-  `src/models/toroidal_dissipation.jl` `all(x -> isfinite(x) && x > zero(T), inv_R_q) &&` is
-  redundant with the `M_R_r3`/`K_R_r3` guard at `src/models/toroidal_dissipation.jl`
-  `if !(all(isfinite, M_R_r3.nzval) && all(isfinite, K_R_r3.nzval) &&`:
-  `R ∈ [1.0f-13, 2.0f-13]` trips both guards,
-  whereas `1.0f10 .. 2.0f10`, `1.0f-12 .. 2.0f-12`, `1.0e80 .. 2.0e80`, and
-  `1.0e-90 .. 2.0e-90` trip only the `M_R_r3`/`K_R_r3` guard, so deleting the first guard
-  still passes all `R^3` overflow and underflow tests.
-- **kind:** dead code
-- **found:** 2026-12-06 (`ToroidalMHDDissipation` domain-guard clause)
-
 ### K42 · `_project_toroidal_blobs_positive!` allocates four load matrices unconditionally and inherits `FieldSpace.lift` ringing on extreme coarse high-degree aspect ratios
 
 - **location:** `src/models/toroidal_mhd.jl` `function _project_toroidal_blobs_positive!(`
@@ -1216,6 +1202,53 @@
   `viscous_substep!` witness has not been run.
 - **kind:** not verified
 - **found:** 2026-12-21 (splitting and positivity guard cleanup, pre-critic verification)
+
+### K106 · `test/models/toroidal_dissipation.jl` does not test the `inv_R_q`/`inv_R3_q` overflow guard on non-uniform `GeneralMesh` domains
+
+- **location:** `test/models/toroidal_dissipation.jl` `for Rdom32 in (1.0f10 .. 2.0f10, 1.0f-12 .. 2.0f-12, 1.0f-13 .. 2.0f-13)`
+- **evidence:** The extreme-`R` domain-guard test loop exercises only `UniformMesh` domains, on
+  which the later `M_R_r3`/`K_R_r3` guard also rejects every overflowing `R` range. Deleting the
+  `inv_R_q`/`inv_R3_q` guard at `src/models/toroidal_dissipation.jl`
+  `all(x -> isfinite(x) && x > zero(T), inv_R_q) &&` therefore leaves
+  `test/models/toroidal_dissipation.jl` green, while accepting non-uniform
+  `SimpleSplines.GeneralMesh` radial meshes with a tiny inner cell and a unit outer cell
+  (`Float64[1e-104, 1e-103, 1.0]`, `Float64[1e-103, 2e-103, 1.0]`,
+  `Float32[1f-14, 1f-13, 1f0]`, `Float32[1f-13, 2f-13, 1f0]`) where `M_R_r3` and `K_R_r3` stay
+  finite and strictly positive while `inv_R3_q` overflows to `Inf` and `residual!` produces
+  `NaN`/`Inf`.
+- **kind:** missing test
+- **found:** 2026-12-21 (shared model validators and finiteness guards, critic review; S12 keeps
+  `test/` unchanged)
+
+### K107 · `_compute_particle_diffusion!` overflows `two * m_q[i, j] * inv_r3` on non-uniform `GeneralMesh` where `inv_R3_q` stays finite
+
+- **location:** `src/models/toroidal_dissipation.jl` `nR = mR_q[i, j] * inv_r2 - two * m_q[i, j] * inv_r3`
+- **evidence:** On `Float64` `SimpleSplines.GeneralMesh([1e-103, 1e-102, 1.0])` with
+  `UniformMesh(2, -0.5 .. 0.5)`, `p = 2`, `gamma = 1.1`, `n_bg = 1.0`, `T_bg = 1.0`, and
+  `ToroidalMHDDissipation(1e-3, 1e-3, 1e-3)`, `ToroidalMHDPotential` accepts the domain because
+  `all(x -> isfinite(x) && x > 0.0, m.diss_work.inv_R3_q) === true` with
+  `maximum(m.diss_work.inv_R3_q) = 1.223539084914955e308`, yet `residual!` on
+  `(m = 1.0, sigma = 1.0, zeta = 0.0, phi = 0.0)` returns `4 NaN` and `4 Inf` entries because
+  `two * m_q[i, j] * inv_r3` in `src/models/toroidal_dissipation.jl`
+  `function _compute_particle_diffusion!(` overflows `Float64`.
+- **kind:** found late
+- **found:** 2026-12-21 (shared model validators and finiteness guards, critic review)
+
+### K108 · `LinearAlgebra.norm` in `_verify_jvp` loses accuracy in the subnormal-square band on Julia 1.13.5
+
+- **location:** `src/models/abstract_model.jl` `u_norm = convert(T, LinearAlgebra.norm(u))`
+- **evidence:** `src/models/abstract_model.jl` `function _verify_jvp(` calls `LinearAlgebra.norm`
+  directly on state and block vectors, avoiding overflow/underflow to `Inf`/`0` but losing
+  accuracy in the subnormal-square band (`1e-23..1e-20` in `Float32`, `1e-161..1e-155` in
+  `Float64`) because `LinearAlgebra.norm` on Julia `1.13.5` does not rescale there. Measured on
+  Julia `1.13.5` against `um * LinearAlgebra.norm(v ./ um)`:
+  `norm(Float32[3f-23, 4f-23]) = 5.293956f-23` vs `4.9999998f-23` (`+5.88%`),
+  `norm(fill(3f-23, 4)) = 7.486784f-23` vs `6.0f-23` (`+24.78%`),
+  `norm(Float64[3e-160, 4e-160]) = 4.999972167879245e-160` vs `5.0e-160` (`-5.57e-6`),
+  and `norm(fill(1e-161, 4)) = 1.9880958645724237e-161` vs `2.0e-161` (`-0.60%`).
+- **kind:** found late
+- **found:** 2026-12-21 (S12 §2/§3 prescribes direct `LinearAlgebra.norm` in `_verify_jvp`, critic
+  review)
 
 ### K109 · No test covers the zero-primal `floor`/`ceil` guard in `_dg_internal_energy_unchecked`, and `dg_internal_energy` returns `(NaN, NaN)` on zero-primal `ForwardDiff.Dual` inputs rather than throwing `ArgumentError`
 

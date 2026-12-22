@@ -539,9 +539,9 @@ function MetriplecticMHDVelocity(
     _, _, mR, mZ = _check_vel_v0_dir(dr.V0)
     pR, pZ = SimpleSplines.degree(dr.V0)
 
-    gamma_T = _validate_mt_gamma(model_name, gamma, T)
-    n_bg_T = _validate_mt_pos_real(model_name, "n_bg", n_bg, T)
-    T_bg_T = _validate_mt_pos_real(model_name, "T_bg", T_bg, T)
+    gamma_T = _validate_model_gamma(model_name, gamma, T)
+    n_bg_T = _validate_model_pos_real(model_name, "n_bg", n_bg, T)
+    T_bg_T = _validate_model_pos_real(model_name, "T_bg", T_bg, T)
     if wall_bc !== :isolated && wall_bc !== :dirichlet
         throw(ArgumentError(
             "$model_name: wall_bc must be :isolated or :dirichlet, got $(repr(wall_bc))"))
@@ -745,7 +745,7 @@ function MetriplecticMHDVelocity(
 ) where {T <: AbstractFloat}
     _check_vel_v0_dir(V0_dir)
     pR, pZ = SimpleSplines.degree(V0_dir)
-    nq_tuple = _validate_mt_nq("MetriplecticMHDVelocity", nq, pR, pZ)
+    nq_tuple = _validate_model_nq("MetriplecticMHDVelocity", nq, pR, pZ)
     dr = SimpleSplines.DeRhamComplex(V0_dir; form = :div, nq = nq_tuple, dmax = 1)
     return MetriplecticMHDVelocity(
         dr; gamma = gamma, n_bg = n_bg, T_bg = T_bg,
@@ -774,7 +774,7 @@ function MetriplecticMHDVelocity(
     if isempty(bpZ) || !all(isfinite, bpZ)
         throw(ArgumentError("$model_name: mZ must have finite breakpoints"))
     end
-    pR, pZ = _validate_mt_degree(model_name, p)
+    pR, pZ = _validate_model_degree(model_name, p)
     bR_dir = SimpleSplines.BSplineBasis(mR, pR, SimpleSplines.Dirichlet())
     bZ_dir = SimpleSplines.BSplineBasis(mZ, pZ, SimpleSplines.Dirichlet())
     if SimpleSplines.nbasis(bR_dir) < 1 || SimpleSplines.nbasis(bZ_dir) < 1
@@ -950,26 +950,15 @@ function _vel_eval_congruent_scaling!(
     return D_out
 end
 
+# One PCG pass on A_n phi = b. Caller guarantees b is all-finite with b_max = maximum(abs, b) > 0.
 function _vel_pcg_pass!(
         x_out::Matrix{T},
         b::Matrix{T},
+        b_max::T,
         fs_d::_ScalarOps{T},
         pw::_VelPCGWorkspace{T},
         fn::String
 ) where {T}
-    b_max = zero(T)
-    @inbounds for idx in eachindex(b)
-        ab = abs(b[idx])
-        isfinite(ab) || throw(ArgumentError("$fn: Leray right-hand side is non-finite"))
-        if ab > b_max
-            b_max = ab
-        end
-    end
-    if iszero(b_max)
-        fill!(x_out, zero(T))
-        return true
-    end
-
     b_scale = ldexp(one(T), exponent(b_max))
     r = pw.r
     z = pw.z
@@ -1072,20 +1061,26 @@ end
     end
 
     rhs_norm = convert(T, LinearAlgebra.norm(b))
-    _vel_pcg_pass!(phi, b, fs_d, pw, fn)
+    _vel_pcg_pass!(phi, b, b_max, fs_d, pw, fn)
 
     # One residual-correction (iterative refinement) pass eliminates recursive PCG drift
     # on high-degree (p = 4) and high-contrast density fields.
     _vel_apply_An_precomputed!(pw.Ap, fs_d, phi, pw)
+    r_max = zero(T)
     @inbounds for idx in eachindex(b, pw.Ap)
-        b[idx] -= pw.Ap[idx]
+        bv = b[idx] - pw.Ap[idx]
+        b[idx] = bv
+        ab = abs(bv)
+        if ab > r_max
+            r_max = ab
+        end
     end
     r_true_norm = convert(T, LinearAlgebra.norm(b))
     if !isfinite(r_true_norm)
         throw(ArgumentError("$fn: Leray PCG residual became non-finite"))
     end
     if r_true_norm > zero(T)
-        _vel_pcg_pass!(pw.phi_sol, b, fs_d, pw, fn)
+        _vel_pcg_pass!(pw.phi_sol, b, r_max, fs_d, pw, fn)
         @inbounds for idx in eachindex(phi, pw.phi_sol)
             phi[idx] += pw.phi_sol[idx]
         end
@@ -1276,16 +1271,16 @@ true
     n1Z = prod(sz_1Z)
     nw = n1R + n1Z
 
-    Base.has_offset_axes(w_out) && _throw_mt_offset(fn, "w_out")
-    Base.has_offset_axes(w_in) && _throw_mt_offset(fn, "w_in")
-    Base.has_offset_axes(n) && _throw_mt_offset(fn, "n")
-    length(w_out) == nw || _throw_mt_length(fn, "w_out", length(w_out), nw)
-    length(w_in) == nw || _throw_mt_length(fn, "w_in", length(w_in), nw)
+    Base.has_offset_axes(w_out) && _throw_model_offset(fn, "w_out")
+    Base.has_offset_axes(w_in) && _throw_model_offset(fn, "w_in")
+    Base.has_offset_axes(n) && _throw_model_offset(fn, "n")
+    length(w_out) == nw || _throw_model_length(fn, "w_out", length(w_out), nw)
+    length(w_in) == nw || _throw_model_length(fn, "w_in", length(w_in), nw)
     if n isa AbstractMatrix
         size(n) == sz_f || throw(DimensionMismatch(
             "$fn: n has size $(size(n)), expected $sz_f"))
     else
-        length(n) == nf || _throw_mt_length(fn, "n", length(n), nf)
+        length(n) == nf || _throw_model_length(fn, "n", length(n), nf)
     end
     eltype(w_out) === T || throw(ArgumentError(
         "$fn: w_out element type $(eltype(w_out)) must match model element type $T"))
@@ -2460,7 +2455,7 @@ end
     n = state_length(model)
     _check_mt_vec("mass_apply!", "u", u, n)
     _check_mt_out("mass_apply!", "out", out, n, T, eltype(u))
-    _arrays_alias(out, u) && _throw_mt_alias("mass_apply!", "u")
+    _arrays_alias(out, u) && _throw_model_alias("mass_apply!", "u")
 
     R = _mt_work_eltype(T, eltype(out))
     w = _get_vel_scratch(model, R)
@@ -2592,7 +2587,7 @@ end
     n_tot = state_length(model)
     _check_mt_vec("residual!", "u", u, n_tot)
     _check_mt_out("residual!", "r", r, n_tot, T, eltype(u))
-    _arrays_alias(r, u) && _throw_mt_alias("residual!", "u")
+    _arrays_alias(r, u) && _throw_model_alias("residual!", "u")
 
     R = _mt_work_eltype(T, eltype(r))
     w = _get_vel_scratch(model, R)
@@ -2789,8 +2784,8 @@ end
     _check_mt_vec("jvp!", "u", u, n_tot)
     _check_mt_vec("jvp!", "v", v, n_tot)
     _check_mt_out("jvp!", "Jv", Jv, n_tot, T, eltype(u), eltype(v))
-    _arrays_alias(Jv, u) && _throw_mt_alias("jvp!", "u")
-    _arrays_alias(Jv, v) && _throw_mt_alias("jvp!", "v")
+    _arrays_alias(Jv, u) && _throw_model_alias("jvp!", "u")
+    _arrays_alias(Jv, v) && _throw_model_alias("jvp!", "v")
 
     R = _mt_work_eltype(T, eltype(Jv))
     w = _get_vel_scratch(model, R)
@@ -2988,8 +2983,8 @@ end
     _check_dg_dt("dg_residual!", dt)
     _check_mt_out(
         "dg_residual!", "F", F, n_tot, T, eltype(u_prev), eltype(u_next), typeof(dt))
-    _arrays_alias(F, u_prev) && _throw_mt_alias("dg_residual!", "u_prev")
-    _arrays_alias(F, u_next) && _throw_mt_alias("dg_residual!", "u_next")
+    _arrays_alias(F, u_prev) && _throw_model_alias("dg_residual!", "u_prev")
+    _arrays_alias(F, u_next) && _throw_model_alias("dg_residual!", "u_next")
 
     R = _mt_work_eltype(T, eltype(F))
     w = _get_vel_scratch(model, R)
@@ -3229,9 +3224,9 @@ end
     _check_dg_dt("dg_jvp!", dt)
     _check_mt_out(
         "dg_jvp!", "Jv", Jv, n_tot, T, eltype(u_prev), eltype(u_next), eltype(v), typeof(dt))
-    _arrays_alias(Jv, u_prev) && _throw_mt_alias("dg_jvp!", "u_prev")
-    _arrays_alias(Jv, u_next) && _throw_mt_alias("dg_jvp!", "u_next")
-    _arrays_alias(Jv, v) && _throw_mt_alias("dg_jvp!", "v")
+    _arrays_alias(Jv, u_prev) && _throw_model_alias("dg_jvp!", "u_prev")
+    _arrays_alias(Jv, u_next) && _throw_model_alias("dg_jvp!", "u_next")
+    _arrays_alias(Jv, v) && _throw_model_alias("dg_jvp!", "v")
 
     R = _mt_work_eltype(T, eltype(Jv))
     w = _get_vel_scratch(model, R)
@@ -3296,7 +3291,7 @@ function time_reversal!(
     n_tot = state_length(model)
     _check_mt_vec("time_reversal!", "u", u, n_tot)
     _check_mt_out("time_reversal!", "out", out, n_tot, T, eltype(u))
-    _arrays_alias(out, u) && _throw_mt_alias("time_reversal!", "u")
+    _arrays_alias(out, u) && _throw_model_alias("time_reversal!", "u")
 
     lay = model.layout
     nf = length(lay)
@@ -3339,9 +3334,9 @@ end
         u::AbstractVector, model::MetriplecticMHDVelocity{T}
 ) where {T}
     n_tot = state_length(model)
-    Base.has_offset_axes(u) && _throw_mt_offset("project_constraints!", "u")
-    length(u) == n_tot || _throw_mt_length("project_constraints!", "u", length(u), n_tot)
-    eltype(u) === T || _throw_mt_state_eltype("project_constraints!", eltype(u), T)
+    Base.has_offset_axes(u) && _throw_model_offset("project_constraints!", "u")
+    length(u) == n_tot || _throw_model_length("project_constraints!", "u", length(u), n_tot)
+    eltype(u) === T || _throw_model_state_eltype("project_constraints!", eltype(u), T)
 
     lay = model.layout
     g = model.geom
@@ -3354,14 +3349,8 @@ end
     lam_c = field_view(uf, lay, :lambda)
 
     # Validate remaining fields before any mutation
-    @inbounds for idx in eachindex(S_c)
-        isfinite(S_c[idx]) || throw(ArgumentError(
-            "project_constraints!: S contains non-finite entries"))
-    end
-    @inbounds for idx in eachindex(lam_c)
-        isfinite(lam_c[idx]) || throw(ArgumentError(
-            "project_constraints!: lambda contains non-finite entries"))
-    end
+    _check_field_finite(S_c, "project_constraints!", "S")
+    _check_field_finite(lam_c, "project_constraints!", "lambda")
 
     pin_n = _vel_pin_wall_n(model)
     if pin_n
@@ -3495,10 +3484,10 @@ end
 
 function invariants(model::MetriplecticMHDVelocity{T}, u::AbstractVector) where {T}
     n_tot = state_length(model)
-    Base.has_offset_axes(u) && _throw_mt_offset("invariants", "u")
-    length(u) == n_tot || _throw_mt_length("invariants", "u", length(u), n_tot)
+    Base.has_offset_axes(u) && _throw_model_offset("invariants", "u")
+    length(u) == n_tot || _throw_model_length("invariants", "u", length(u), n_tot)
     V = eltype(u)
-    _mt_can_store_without_narrowing(T, V) || _throw_mt_precision("invariants", "u", V, T)
+    _mt_can_store_without_narrowing(T, V) || _throw_model_precision("invariants", "u", V, T)
 
     lay = model.layout
     nf = length(lay)

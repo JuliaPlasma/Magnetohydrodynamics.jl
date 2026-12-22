@@ -70,16 +70,117 @@ Evaluate the analytic Jacobian-vector product ``(\\partial r / \\partial u)(u)\\
 """
 function jvp! end
 
-@noinline function _throw_dg_offset(fn::String, arg::String)
+# ---------------------------------------------------------------------------
+# Shared constructor validators and vector/precision throw helpers
+# ---------------------------------------------------------------------------
+
+function _validate_model_degree(name::String, p)
+    if p isa Integer
+        if !(p isa Bool) && 1 <= p <= typemax(Int)
+            pi = Int(p)
+            return (pi, pi)
+        end
+    elseif p isa Tuple && length(p) == 2
+        pR, pZ = p
+        if pR isa Integer && !(pR isa Bool) && 1 <= pR <= typemax(Int) &&
+           pZ isa Integer && !(pZ isa Bool) && 1 <= pZ <= typemax(Int)
+            return (Int(pR), Int(pZ))
+        end
+    end
+    throw(ArgumentError(
+        "$name: p must be a positive Integer or 2-tuple of positive Integers (not Bool), got $(repr(p))"))
+end
+
+function _validate_model_nq(name::String, nq, pR::Int, pZ::Int)
+    if nq === nothing
+        return (
+            max(pR, SimpleSplines.quadrature_order(pR)),
+            max(pZ, SimpleSplines.quadrature_order(pZ))
+        )
+    elseif nq isa Integer
+        if !(nq isa Bool) && 1 <= nq <= typemax(Int)
+            ni = Int(nq)
+            return (ni, ni)
+        end
+    elseif nq isa Tuple && length(nq) == 2
+        nR, nZ = nq
+        if nR isa Integer && !(nR isa Bool) && 1 <= nR <= typemax(Int) &&
+           nZ isa Integer && !(nZ isa Bool) && 1 <= nZ <= typemax(Int)
+            return (Int(nR), Int(nZ))
+        end
+    end
+    throw(ArgumentError(
+        "$name: nq must be nothing, a positive Integer, or a 2-tuple of positive Integers (not Bool), got $(repr(nq))"))
+end
+
+function _validate_model_pos_real(
+        model_name::String, arg_name::String, @nospecialize(val), ::Type{T}
+) where {T}
+    if !(val isa Real) || val isa Bool || !isfinite(val) || val <= 0
+        throw(ArgumentError(
+            "$model_name: $arg_name must be a finite positive Real representable in $T (not Bool), got $(repr(val))"))
+    end
+    v = convert(T, val)
+    if !isfinite(v) || v <= zero(T)
+        throw(ArgumentError(
+            "$model_name: $arg_name must be a finite positive Real representable in $T (not Bool), got $(repr(val))"))
+    end
+    return v
+end
+
+function _validate_model_gamma(model_name::String, @nospecialize(val), ::Type{T}) where {T}
+    if !(val isa Real) || val isa Bool || !isfinite(val) || val <= 1
+        throw(ArgumentError(
+            "$model_name: gamma must be a finite Real > 1 representable in $T (not Bool), got $(repr(val))"))
+    end
+    g = convert(T, val)
+    if !isfinite(g) || g <= one(T) || !isfinite(inv(g - one(T)))
+        throw(ArgumentError(
+            "$model_name: gamma must be a finite Real > 1 representable in $T (not Bool), got $(repr(val))"))
+    end
+    return g
+end
+
+@noinline function _throw_model_offset(fn::String, arg::String)
     throw(ArgumentError("$fn: $arg must use 1-based indexing"))
 end
 
-@noinline function _throw_dg_length(fn::String, arg::String, got::Int, expected::Int)
+@noinline function _throw_model_length(fn::String, arg::String, got::Int, expected::Int)
     throw(DimensionMismatch("$fn: $arg has length $got, expected $expected"))
 end
 
-@noinline function _throw_dg_alias(fn::String, arg::String)
+@noinline function _throw_model_alias(fn::String, arg::String)
     throw(ArgumentError("$fn: output aliases input $arg"))
+end
+
+@noinline function _throw_model_narrow(fn::String, outT::Type, reqT::Type)
+    throw(ArgumentError(
+        "$fn: output element type $outT cannot hold element type $reqT without narrowing"))
+end
+
+@noinline function _throw_model_precision(fn::String, arg::String, gotT::Type, modelT::Type)
+    throw(ArgumentError(
+        "$fn: $arg element type $gotT cannot be represented at model precision $modelT without narrowing"))
+end
+
+@noinline function _throw_model_state_eltype(fn::String, gotT::Type, modelT::Type)
+    throw(ArgumentError(
+        "$fn: state element type $gotT must match model element type $modelT"))
+end
+
+@noinline function _throw_model_input_eltype(fn::String, arg::String, gotT::Type)
+    throw(ArgumentError("$fn: $arg element type $gotT must be a non-Bool Real"))
+end
+
+@noinline function _throw_model_nonfinite(fn::String, field_desc::String)
+    throw(ArgumentError("$fn: $field_desc contains non-finite entries"))
+end
+
+@inline function _check_field_finite(arr, fn::String, field_desc::String)
+    @inbounds for idx in eachindex(arr)
+        isfinite(arr[idx]) || _throw_model_nonfinite(fn, field_desc)
+    end
+    return nothing
 end
 
 @noinline function _throw_dg_dt(fn::String, dt)
@@ -92,15 +193,11 @@ end
         "$fn: output element type $outT cannot hold promoted element type $reqT without narrowing"))
 end
 
-@noinline function _throw_dg_eltype(fn::String, arg::String, gotT::Type)
-    throw(ArgumentError("$fn: $arg element type $gotT must be a non-Bool Real"))
-end
-
 @inline function _check_dg_vec(fn::String, arg::String, v::AbstractVector, n::Int)
-    Base.has_offset_axes(v) && _throw_dg_offset(fn, arg)
-    length(v) == n || _throw_dg_length(fn, arg, length(v), n)
+    Base.has_offset_axes(v) && _throw_model_offset(fn, arg)
+    length(v) == n || _throw_model_length(fn, arg, length(v), n)
     V = eltype(v)
-    (!(V <: Real) || V === Bool) && _throw_dg_eltype(fn, arg, V)
+    (!(V <: Real) || V === Bool) && _throw_model_input_eltype(fn, arg, V)
     return nothing
 end
 
@@ -178,8 +275,8 @@ function dg_residual!(
     _check_dg_vec("dg_residual!", "F", F, n)
     _check_dg_vec("dg_residual!", "u_prev", u_prev, n)
     _check_dg_vec("dg_residual!", "u_next", u_next, n)
-    _arrays_alias(F, u_prev) && _throw_dg_alias("dg_residual!", "u_prev")
-    _arrays_alias(F, u_next) && _throw_dg_alias("dg_residual!", "u_next")
+    _arrays_alias(F, u_prev) && _throw_model_alias("dg_residual!", "u_prev")
+    _arrays_alias(F, u_next) && _throw_model_alias("dg_residual!", "u_next")
     _check_dg_dt("dg_residual!", dt)
     R = promote_type(eltype(model), eltype(u_prev), eltype(u_next), typeof(dt))
     promote_type(eltype(F), R) === eltype(F) ||
@@ -206,9 +303,9 @@ function dg_jvp!(
     _check_dg_vec("dg_jvp!", "u_prev", u_prev, n)
     _check_dg_vec("dg_jvp!", "u_next", u_next, n)
     _check_dg_vec("dg_jvp!", "v", v, n)
-    _arrays_alias(Jv, u_prev) && _throw_dg_alias("dg_jvp!", "u_prev")
-    _arrays_alias(Jv, u_next) && _throw_dg_alias("dg_jvp!", "u_next")
-    _arrays_alias(Jv, v) && _throw_dg_alias("dg_jvp!", "v")
+    _arrays_alias(Jv, u_prev) && _throw_model_alias("dg_jvp!", "u_prev")
+    _arrays_alias(Jv, u_next) && _throw_model_alias("dg_jvp!", "u_next")
+    _arrays_alias(Jv, v) && _throw_model_alias("dg_jvp!", "v")
     _check_dg_dt("dg_jvp!", dt)
     R = promote_type(
         eltype(model), eltype(u_prev), eltype(u_next), eltype(v), typeof(dt))
@@ -250,9 +347,9 @@ Return a fresh flat state vector equal to the Onsager–Casimir time-reversal in
 ``\\mathcal{T}(u)`` of `model`, delegating to [`time_reversal!`](@ref).
 """
 function time_reversal(model::AbstractFieldModel, u::AbstractVector)
-    Base.has_offset_axes(u) && _throw_dg_offset("time_reversal", "u")
+    Base.has_offset_axes(u) && _throw_model_offset("time_reversal", "u")
     n = state_length(model)
-    length(u) == n || _throw_dg_length("time_reversal", "u", length(u), n)
+    length(u) == n || _throw_model_length("time_reversal", "u", length(u), n)
     V = eltype(u)
     if !isconcretetype(V) || !(V <: Real) || V === Bool
         throw(ArgumentError(
@@ -358,7 +455,7 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
     d_half = cubic ? Vector{T}(undef, n) : Vector{T}(undef, 0)
 
     u_max = isempty(u) ? zero(T) : maximum(abs, u)
-    u_norm = iszero(u_max) ? zero(T) : convert(T, u_max * LinearAlgebra.norm(u ./ u_max))
+    u_norm = convert(T, LinearAlgebra.norm(u))
     max_rel = zero(T)
     all_ok = true
     for k in 1:2
@@ -373,9 +470,8 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
             min_nz = zero(T)
             for name in keys(lay)
                 uv = field_view(uf, lay, name)
-                um = isempty(uv) ? zero(T) : maximum(abs, uv)
-                if !iszero(um)
-                    fn = convert(T, um * LinearAlgebra.norm(uv ./ um))
+                fn = convert(T, LinearAlgebra.norm(uv))
+                if !iszero(fn)
                     min_nz = iszero(min_nz) ? fn : min(min_nz, fn)
                 end
             end
@@ -383,20 +479,17 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
             for name in keys(lay)
                 uv = field_view(uf, lay, name)
                 vv = field_view(vf, lay, name)
-                um = isempty(uv) ? zero(T) : maximum(abs, uv)
-                fn = iszero(um) ? zero_scale : convert(T, um * LinearAlgebra.norm(uv ./ um))
-                vvm = isempty(vv) ? zero(T) : maximum(abs, vv)
-                vn_blk = iszero(vvm) ? one(T) :
-                         convert(T, vvm * LinearAlgebra.norm(vv ./ vvm))
+                fn_raw = convert(T, LinearAlgebra.norm(uv))
+                fn = iszero(fn_raw) ? zero_scale : fn_raw
+                vn_raw = convert(T, LinearAlgebra.norm(vv))
+                vn_blk = iszero(vn_raw) ? one(T) : vn_raw
                 vv .*= (fn / vn_blk)
             end
             if n > nf
                 ug = abs(u[n])
                 v[n] = (iszero(ug) ? zero_scale : ug) * (v[n] >= zero(T) ? one(T) : -one(T))
             end
-            v_max = maximum(abs, v)
-            v_norm = iszero(v_max) ? one(T) :
-                     convert(T, v_max * LinearAlgebra.norm(v ./ v_max))
+            v_norm = convert(T, LinearAlgebra.norm(v))
             if !iszero(v_norm) && isfinite(v_norm)
                 v ./= v_norm
                 h = v_norm
