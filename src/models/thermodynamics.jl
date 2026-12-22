@@ -234,8 +234,7 @@ end
     P = typeof(eps(one(R)))
     half = inv(convert(R, 2))
     if a == b
-        big_thresh = floatmax(P) * convert(P, 0.25)
-        return max(a, b) > big_thresh ? (a * half + b * half) : (a + b) * half
+        return (a + b) * half
     end
     shift = P === Float32 ? 32 : 64
     s_up = ldexp(one(P), shift)

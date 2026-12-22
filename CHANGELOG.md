@@ -26,6 +26,39 @@ so that a compat-only bump can be told apart from an interface change.
   stays open). Exported types, documented signatures, and zero-allocation warm hot paths are
   unchanged. Closes `K59`, `K60`, `K61`, `K63`, and `K64` in `KNOWN_ISSUES.md`.
 
+- **Simplified internal norms, guards, and failure returns in the positivity solvers, splitting
+  integrator, and thermodynamics.**
+  - Replaced internal hand-rolled Euclidean norm, finiteness, max-magnitude, and `ldexp`-scaled
+    normalization helpers in `logmean_heat_step!`, `dual_mass_heat_step!`, and `viscous_substep!`
+    with `LinearAlgebra.norm` (widened to `Float32` for `Float16` in the positivity solvers),
+    `all(isfinite, ...)`, `maximum(abs, ...)`, and direct IEEE division while preserving 0-byte warm
+    allocations and `Float64`/`Float32`/`Float16`/subnormal behaviour.
+  - Removed strictly unreachable guards in the positivity solvers, `_viscous_substep_core!`,
+    `MetriplecticStrangSplitting` `step!` (closing K85), and `_logmean_borchardt`, and
+    factored the repeated failure `NamedTuple` literals of `logmean_heat_step!`,
+    `dual_mass_heat_step!`, and `_viscous_substep_core!` into `@inline` helpers with the same field
+    names and order.
+  - Exported names, documented signatures, return fields, error messages, and numerical behaviour
+    are unchanged.
+
+- **Trimmed redundant work in toroidal and metriplectic model tests and split `metriplectic_relaxation.jl`.**
+  - Trimmed redundant step counts, mesh sizes, and dense-LU solves in `test/models/toroidal_mhd.jl`,
+    `test/models/metriplectic_mhd.jl`, `test/models/metriplectic_velocity_mhd.jl`, and
+    `test/models/metriplectic_dissipation.jl` (replacing nested 2D `ForwardDiff` loops on separable
+    test functions with precomputed 1D derivatives, computing `opnorm(J)` column-wise via 1D
+    `ForwardDiff.derivative` helpers instead of chunked dense `ForwardDiff.jacobian`, and using
+    `MetriplecticMHDPreconditioner` FGMRES or colored `UMFPACKFactorization` where appropriate)
+    while keeping all mathematical assertions, `Float64`/`Float32` checks, and negative controls.
+  - Split `test/models/metriplectic_relaxation.jl` into `test/models/metriplectic_relaxation.jl`
+    and `test/models/metriplectic_convex_dissipation.jl` (with shared helpers in
+    `test/helpers/metriplectic_relaxation.jl`) so the `metriplectic` group schedules across four
+    parallel workers.
+
+- **Standardised `ExplicitImports` quality checks.** `test/quality/explicit_imports.jl` now runs
+  `test_explicit_imports` on both `Magnetohydrodynamics` and its `MagnetohydrodynamicsCairoMakieExt`
+  extension with named, owner-annotated ignore tuples for non-public qualified accesses instead of
+  individual `check_*` calls.
+
 - **Distance-2 column coloring for sparse UMFPACK Jacobian assembly.**
   - `_jac_from_jvp!` (`ImplicitMidpoint` and `DiscreteGradient`), `_gauss_rk_sparse_jac!`
     (`GaussLegendreRK`), and `_strang_sub_sparse_jac!` (`MetriplecticStrangSplitting`) color the

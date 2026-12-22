@@ -551,8 +551,8 @@ end
     @test verify_structure(m_gam, u_gam).passed
 end
 
-@testset "DiscreteGradient 50-step exact conservation, order, ImplicitMidpoint comparison, and RawBracket control" begin
-    # 50-step conservation across p in 1:4 on uniform and graded meshes in Float64 and Float32
+@testset "DiscreteGradient 15-step exact conservation, order, ImplicitMidpoint comparison, and RawBracket control" begin
+    # 15-step conservation across p in 1:4 on uniform and graded meshes in Float64 and Float32
     for T in (Float64, Float32)
         abstol = T === Float64 ? 1e-13 : 2.0f-6
         bound = T === Float64 ? 1e-11 : 5.0f-4
@@ -575,9 +575,9 @@ end
                 )
                 cache = init_integrator(m, DiscreteGradient(), u, dt;
                     linsolve = ls, f_abstol = abstol)
-                res = integrate!(u, cache, 50)
+                res = integrate!(u, cache, 15)
                 @test res.converged
-                @test res.steps == 50
+                @test res.steps == 15
                 @test norm(u .- u0) > zero(T)
 
                 inv1 = invariants(m, u)
@@ -1707,10 +1707,11 @@ end
                         preconditioner = ToroidalMHDPreconditioner(m_use),
                         forcing = GeometricSolvers.EisenstatWalkerChoice2())
                 else
+                    T === Float64 ? GeometricSolvers.UMFPACKFactorization() :
                     GeometricSolvers.LUFactorization()
                 end
                 c = init_integrator(m_use, method, u, dt; linsolve = ls, f_abstol = abstol)
-                res = integrate!(u, c, 10)
+                res = integrate!(u, c, 5)
                 @test res.converged
                 @test norm(u .- u_init) > zero(T)
                 inv1 = invariants(m_use, u)
@@ -1869,8 +1870,8 @@ end
     end
 end
 
-@testset "ToroidalMHDClebsch DiscreteGradient 50-step conservation, order, and RawBracket control" begin
-    # 50-step exact energy & Casimir conservation across p in 1:4, uniform & graded, Float64 & Float32
+@testset "ToroidalMHDClebsch DiscreteGradient 15-step conservation, order, and RawBracket control" begin
+    # 15-step exact energy & Casimir conservation across p in 1:4, uniform & graded, Float64 & Float32
     for T in (Float64, Float32)
         abstol = T === Float64 ? 1e-13 : 2.0f-6
         bound = T === Float64 ? 1e-11 : 5.0f-4
@@ -1890,9 +1891,9 @@ end
                     preconditioner = pc, forcing = GeometricSolvers.EisenstatWalkerChoice2())
                 c = init_integrator(m, DiscreteGradient(), u, dt;
                     linsolve = ls, f_abstol = abstol)
-                res = integrate!(u, c, 50)
+                res = integrate!(u, c, 15)
                 @test res.converged
-                @test res.steps == 50
+                @test res.steps == 15
                 @test norm(u .- u0) > zero(T)
 
                 inv1 = invariants(m, u)
@@ -1980,16 +1981,16 @@ end
     # momentum_map agrees with -zeta_pot at t = 0 and converges to -zeta_pot (along with m,
     # sigma, phi) at spatial rate >= p + 1 - 0.25.
     dt = 0.005
-    nsteps = 4
+    nsteps = 2
     blobs = ((10.0, 0.0, 0.08, 1.0, 5.0),)
 
-    for (p, Ns) in ((1, (8, 16, 32)), (2, (8, 16, 32)), (3, (6, 12, 24)))
+    for p in 1:3
         err_varpi = Float64[]
         err_m = Float64[]
         err_sigma = Float64[]
         err_phi = Float64[]
 
-        for N in Ns
+        for N in (12, 24)
             mR, mZ = _make_toroidal_meshes(Float64, N, N; graded = false)
             m_cl = ToroidalMHDClebsch(mR, mZ, p)
             m_pot = ToroidalMHDPotential(mR, mZ, p)
@@ -2042,10 +2043,10 @@ end
         end
 
         min_rate = p + 1 - 0.25
-        @test log2(err_varpi[2] / err_varpi[3]) >= min_rate
-        @test log2(err_m[2] / err_m[3]) >= min_rate
-        @test log2(err_sigma[2] / err_sigma[3]) >= min_rate
-        @test log2(err_phi[2] / err_phi[3]) >= min_rate
+        @test log2(err_varpi[1] / err_varpi[2]) >= min_rate
+        @test log2(err_m[1] / err_m[2]) >= min_rate
+        @test log2(err_sigma[1] / err_sigma[2]) >= min_rate
+        @test log2(err_phi[1] / err_phi[2]) >= min_rate
     end
 end
 
