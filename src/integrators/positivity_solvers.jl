@@ -53,34 +53,6 @@ function _pos_solve_lu_n!(
     return true
 end
 
-# Overflow/underflow-safe Euclidean norm of v[1:n] without allocations (widens Float16 reduction).
-@inline function _pos_norm_n(v::Vector{T}, n::Int) where {T <: AbstractFloat}
-    vmax = zero(T)
-    @inbounds for i in 1:n
-        av = abs(v[i])
-        isfinite(av) || return av
-        if av > vmax
-            vmax = av
-        end
-    end
-    iszero(vmax) && return zero(T)
-    k = exponent(vmax)
-    S = T === Float16 ? Float32 : T
-    s = zero(S)
-    @inbounds for i in 1:n
-        x = convert(S, ldexp(v[i], -k))
-        s += x * x
-    end
-    return convert(T, ldexp(sqrt(s), k))
-end
-
-@inline function _pos_all_finite_n(v::Vector{T}, n::Int) where {T <: AbstractFloat}
-    @inbounds for i in 1:n
-        isfinite(v[i]) || return false
-    end
-    return true
-end
-
 # Partition vertices 1:n into connected components of graph Laplacian L into preallocated CSR buffers.
 function _pos_find_components!(
         comp_nodes::Vector{Int},
@@ -526,7 +498,9 @@ function _eval_logmean_heat_residual!(
         isfinite(ri) || return convert(T, NaN)
         res[a] = ri
     end
-    return _pos_norm_n(res, nc)
+    return T === Float16 ?
+           convert(T, LinearAlgebra.norm(Iterators.map(Float32, @view res[1:nc]))) :
+           convert(T, LinearAlgebra.norm(@view res[1:nc]))
 end
 
 # Assemble scaled T-space Jacobian J_T[a, b] differentiating the exact symmetric edge-difference
@@ -599,7 +573,6 @@ function _logmean_build_mst!(
                 u = a
             end
         end
-        u == 0 && break
         comp_vis[u] = -comp_vis[u]
         iu = comp_nodes[comp_offset + u]
         for b in 2:nc
@@ -615,7 +588,6 @@ function _logmean_build_mst!(
     end
     @inbounds for a in 2:nc
         p = comp_vis[a]
-        p <= 0 && continue
         ia = comp_nodes[comp_offset + a]
         ip = comp_nodes[comp_offset + p]
         w_ap = _pos_edge_weight(L, ia, ip)
@@ -690,7 +662,6 @@ function _logmean_balance_ok(
     cut_tol_f64 = Float64(cut_tol)
     @inbounds for e0 in 2:nc
         p0 = comp_vis[e0]
-        p0 <= 0 && continue
         ie0 = comp_nodes[comp_offset + e0]
         ip0 = comp_nodes[comp_offset + p0]
         w0 = _pos_edge_weight(L, ie0, ip0)
@@ -699,7 +670,6 @@ function _logmean_balance_ok(
         seen = false
         for e_prev in 2:(e0 - 1)
             pp = comp_vis[e_prev]
-            pp <= 0 && continue
             wp = _pos_edge_weight(
                 L, comp_nodes[comp_offset + e_prev], comp_nodes[comp_offset + pp])
             if wp > zero(T) &&
@@ -718,17 +688,10 @@ function _logmean_balance_ok(
         cut_scale_c[1] = 0.0
         for a in 2:nc
             pa = comp_vis[a]
-            if pa > 0
-                wa = _pos_edge_weight(
-                    L, comp_nodes[comp_offset + a], comp_nodes[comp_offset + pa])
-                if wa > zero(T) && exponent(wa) > e_thresh
-                    cid[a] = 0
-                else
-                    cid[a] = a
-                    e_cut_c[a] = typemin(Int)
-                    cut_res_c[a] = 0.0
-                    cut_scale_c[a] = 0.0
-                end
+            wa = _pos_edge_weight(
+                L, comp_nodes[comp_offset + a], comp_nodes[comp_offset + pa])
+            if wa > zero(T) && exponent(wa) > e_thresh
+                cid[a] = 0
             else
                 cid[a] = a
                 e_cut_c[a] = typemin(Int)
@@ -845,6 +808,15 @@ function _logmean_balance_ok(
         end
     end
     return true
+end
+
+@inline function _logmean_heat_fail(status, iterations::Int, residual_norm::T) where {T}
+    return (;
+        converged = false,
+        status = status,
+        iterations = iterations,
+        residual_norm = residual_norm
+    )
 end
 
 @doc raw"""
@@ -1016,14 +988,6 @@ function logmean_heat_step!(
         @inbounds for a in 1:nc
             i_g = comp_nodes[comp_offset + a]
             Tpi = ldexp(T_prev[i_g], -k_T)
-            if !(isfinite(Tpi) && Tpi > zero(T))
-                return (;
-                    converged = false,
-                    status = GeometricSolvers.NONFINITE,
-                    iterations = max_iters,
-                    residual_norm = convert(T, NaN)
-                )
-            end
             xi_i = log(Tpi)
             Ti_rt = exp(xi_i)
             if !(isfinite(Ti_rt) && isfinite(ldexp(Ti_rt, k_T)))
@@ -1069,12 +1033,7 @@ function logmean_heat_step!(
             res, T_cur, T_bar, dTbar_dT, xi, T_prev, c, L, alpha_L_row,
             k_T, k_L_row, comp_nodes, comp_offset, nc, log_min, log_max; need_deriv = true)
         if !isfinite(rn)
-            return (;
-                converged = false,
-                status = GeometricSolvers.NONFINITE,
-                iterations = max_iters,
-                residual_norm = convert(T, NaN)
-            )
+            return _logmean_heat_fail(GeometricSolvers.NONFINITE, max_iters, convert(T, NaN))
         end
 
         T_hat_max = ldexp(T_max, -k_T)
@@ -1105,13 +1064,9 @@ function logmean_heat_step!(
                     step[a] = res[a]
                 end
                 ok_lu = _pos_solve_lu_n!(J, step, nc)
-                if !ok_lu || !_pos_all_finite_n(step, nc)
-                    return (;
-                        converged = false,
-                        status = GeometricSolvers.SINGULAR,
-                        iterations = max(max_iters, it),
-                        residual_norm = rn
-                    )
+                if !ok_lu || !all(isfinite, @view step[1:nc])
+                    return _logmean_heat_fail(
+                        GeometricSolvers.SINGULAR, max(max_iters, it), rn)
                 end
 
                 if backtrack
@@ -1183,12 +1138,8 @@ function logmean_heat_step!(
                         lam > zero(T) || break
                     end
                     if !accepted
-                        return (;
-                            converged = false,
-                            status = GeometricSolvers.LINESEARCH_FAILED,
-                            iterations = max(max_iters, it),
-                            residual_norm = rn
-                        )
+                        return _logmean_heat_fail(
+                            GeometricSolvers.LINESEARCH_FAILED, max(max_iters, it), rn)
                     end
                     @inbounds for a in 1:nc
                         xi[a] = xi_trial[a]
@@ -1204,12 +1155,8 @@ function logmean_heat_step!(
                     k_T, k_L_row, comp_nodes, comp_offset, nc, log_min, log_max;
                     need_deriv = true)
                 if !isfinite(rn)
-                    return (;
-                        converged = false,
-                        status = GeometricSolvers.NONFINITE,
-                        iterations = max(max_iters, it),
-                        residual_norm = convert(T, NaN)
-                    )
+                    return _logmean_heat_fail(
+                        GeometricSolvers.NONFINITE, max(max_iters, it), convert(T, NaN))
                 end
                 if rn <= tol && _logmean_balance_ok(
                     T_cur, T_bar, T_prev, m, mu, inv_gm1, L, k_T, e_u_max,
@@ -1224,25 +1171,11 @@ function logmean_heat_step!(
         end
 
         if !comp_converged
-            return (;
-                converged = false,
-                status = GeometricSolvers.MAXITERS,
-                iterations = maxit,
-                residual_norm = rn
-            )
+            return _logmean_heat_fail(GeometricSolvers.MAXITERS, maxit, rn)
         end
 
         @inbounds for a in 1:nc
-            Ti_out = ldexp(T_cur[a], k_T)
-            if !(isfinite(Ti_out) && Ti_out > zero(T))
-                return (;
-                    converged = false,
-                    status = GeometricSolvers.NONFINITE,
-                    iterations = max(max_iters, comp_iters),
-                    residual_norm = convert(T, NaN)
-                )
-            end
-            T_out[comp_nodes[comp_offset + a]] = Ti_out
+            T_out[comp_nodes[comp_offset + a]] = ldexp(T_cur[a], k_T)
         end
         if comp_iters > max_iters
             max_iters = comp_iters
@@ -1939,7 +1872,10 @@ function _dual_mh_eval!(
         end
     end
 
-    return _pos_norm_n(F, 2 * n), min_m, min_T
+    rn = T === Float16 ?
+         convert(T, LinearAlgebra.norm(Iterators.map(Float32, @view F[1:(2 * n)]))) :
+         convert(T, LinearAlgebra.norm(@view F[1:(2 * n)]))
+    return rn, min_m, min_T
 end
 
 # Helper for ForwardDiff Jacobian testing (exposes unscaled residual and exact Jacobian directly)
@@ -1972,6 +1908,19 @@ function _dual_mh_residual_and_jacobian!(
         dt * D, dt * kappa, gamma, cross_coupling, ws,
         lmin - lpad, lmax + lpad, lmin - lpad, lmax + lpad,
         ws.comp_nodes, 0, ws.n)
+end
+
+@inline function _dual_mass_heat_fail(
+        status, iterations::Int, residual_norm::T, min_m::T, min_T::T
+) where {T}
+    return (;
+        converged = false,
+        status = status,
+        iterations = iterations,
+        residual_norm = residual_norm,
+        min_m_iterate = min_m,
+        min_T_iterate = min_T
+    )
 end
 
 @doc raw"""
@@ -2258,14 +2207,9 @@ function dual_mass_heat_step!(
             Ti_h = ldexp(T_prev[i_g], -k_T)
             if !(isfinite(mui_h) && mui_h > zero(T) && isfinite(ri_h) && ri_h > zero(T) &&
                  isfinite(mi_h) && mi_h > zero(T) && isfinite(Ti_h) && Ti_h > zero(T))
-                return (;
-                    converged = false,
-                    status = GeometricSolvers.NONFINITE,
-                    iterations = max_iters,
-                    residual_norm = convert(T, NaN),
-                    min_m_iterate = min_m_all,
-                    min_T_iterate = min_T_all
-                )
+                return _dual_mass_heat_fail(
+                    GeometricSolvers.NONFINITE, max_iters, convert(T, NaN),
+                    min_m_all, min_T_all)
             end
             mu_buf[a] = mui_h
             R_buf[a] = ri_h
@@ -2318,14 +2262,9 @@ function dual_mass_heat_step!(
             m_dt * ldexp(kappa_T, -k_kap) * ldexp(one(T), k_dt + k_kap + k_L - k_mu - k_m)
         end
         if !(isfinite(alpha_D) && isfinite(alpha_kappa))
-            return (;
-                converged = false,
-                status = GeometricSolvers.NONFINITE,
-                iterations = max_iters,
-                residual_norm = convert(T, NaN),
-                min_m_iterate = min_m_all,
-                min_T_iterate = min_T_all
-            )
+            return _dual_mass_heat_fail(
+                GeometricSolvers.NONFINITE, max_iters, convert(T, NaN),
+                min_m_all, min_T_all)
         end
 
         # Component-local Backward-Euler heat predictor (M-matrix, unconditionally positive)
@@ -2397,8 +2336,7 @@ function dual_mass_heat_step!(
                 T_hat_max > zero(T)) ? (exponent(Ju_coeff) + exponent(T_hat_max)) :
                typemin(Int)
         k_su_raw = max(e_u_store, e_Ju)
-        e_su = k_su_raw == typemin(Int) ? 0 :
-               clamp(k_su_raw, exponent(floatmin(T)), exponent(floatmax(T)))
+        e_su = clamp(k_su_raw, exponent(floatmin(T)), exponent(floatmax(T)))
         scale_u = ldexp(one(T), e_su)
 
         # Compute cell-local storage/flux scale exponents so extreme edge-weight contrast within
@@ -2447,11 +2385,10 @@ function dual_mass_heat_step!(
                  ldexp(one(T), min(0, e_u_store - e_su))
         rep_m = (nc >= 2 && m_frac < sqrt(eps(T)) && min_diff_m < half_prec &&
                  isfinite(m_term) && m_term > zero(T)) ? rep_m_cand : 0
-        rep_u = (nc >= 2 && u_frac < sqrt(eps(T)) && min_diff_u < half_prec &&
-                 e_u_store != typemin(Int)) ? rep_u_cand : 0
+        rep_u = (nc >= 2 && u_frac < sqrt(eps(T)) && min_diff_u < half_prec) ? rep_u_cand :
+                0
         e_store_m = (isfinite(m_term) && m_term > zero(T)) ? exponent(m_term) : 0
-        e_store_u = e_u_store == typemin(Int) ? 0 :
-                    clamp(e_u_store, exponent(floatmin(T)), exponent(floatmax(T)))
+        e_store_u = clamp(e_u_store, exponent(floatmin(T)), exponent(floatmax(T)))
 
         rn, mm0, mT0 = _dual_mh_eval!(
             res, J, y, m_prev, T_prev, st_prev, R_buf, V_buf, mu_buf, L,
@@ -2462,14 +2399,9 @@ function dual_mass_heat_step!(
             e_sm = e_sm, e_su = e_su, rep_m = rep_m, rep_u = rep_u,
             e_store_m = e_store_m, e_store_u = e_store_u, equilibrate_rows = true)
         if !isfinite(rn)
-            return (;
-                converged = false,
-                status = GeometricSolvers.NONFINITE,
-                iterations = max_iters,
-                residual_norm = convert(T, NaN),
-                min_m_iterate = min_m_all,
-                min_T_iterate = min_T_all
-            )
+            return _dual_mass_heat_fail(
+                GeometricSolvers.NONFINITE, max_iters, convert(T, NaN),
+                min_m_all, min_T_all)
         end
 
         # In the stiff diffusion limit (m_frac or u_frac << sqrt(eps) on this component),
@@ -2553,14 +2485,9 @@ function dual_mass_heat_step!(
                                 e_store_m = e_store_m, e_store_u = e_store_u,
                                 equilibrate_rows = true)
                             if !isfinite(rn)
-                                return (;
-                                    converged = false,
-                                    status = GeometricSolvers.NONFINITE,
-                                    iterations = max_iters,
-                                    residual_norm = convert(T, NaN),
-                                    min_m_iterate = min_m_all,
-                                    min_T_iterate = min_T_all
-                                )
+                                return _dual_mass_heat_fail(
+                                    GeometricSolvers.NONFINITE, max_iters, convert(T, NaN),
+                                    min_m_all, min_T_all)
                             end
                         else
                             # Restore ws.m_cur / ws.T_cur for y after rejected y_trial evaluation
@@ -2616,15 +2543,10 @@ function dual_mass_heat_step!(
                     step[k] = res[k]
                 end
                 ok_lu = _pos_solve_lu_n!(J, step, n2)
-                if !ok_lu || !_pos_all_finite_n(step, n2)
-                    return (;
-                        converged = false,
-                        status = GeometricSolvers.SINGULAR,
-                        iterations = max(max_iters, it),
-                        residual_norm = rn,
-                        min_m_iterate = min_m_all,
-                        min_T_iterate = min_T_all
-                    )
+                if !ok_lu || !all(isfinite, @view step[1:n2])
+                    return _dual_mass_heat_fail(
+                        GeometricSolvers.SINGULAR, max(max_iters, it), rn,
+                        min_m_all, min_T_all)
                 end
 
                 if backtrack
@@ -2674,14 +2596,9 @@ function dual_mass_heat_step!(
                         lam > zero(T) || break
                     end
                     if !accepted
-                        return (;
-                            converged = false,
-                            status = GeometricSolvers.LINESEARCH_FAILED,
-                            iterations = max(max_iters, it),
-                            residual_norm = rn,
-                            min_m_iterate = min_m_all,
-                            min_T_iterate = min_T_all
-                        )
+                        return _dual_mass_heat_fail(
+                            GeometricSolvers.LINESEARCH_FAILED, max(max_iters, it), rn,
+                            min_m_all, min_T_all)
                     end
                     @inbounds for k in 1:n2
                         y[k] = y_trial[k]
@@ -2702,30 +2619,12 @@ function dual_mass_heat_step!(
                     e_store_m = e_store_m, e_store_u = e_store_u,
                     equilibrate_rows = true)
                 if !isfinite(rn)
-                    return (;
-                        converged = false,
-                        status = GeometricSolvers.NONFINITE,
-                        iterations = max(max_iters, it),
-                        residual_norm = convert(T, NaN),
-                        min_m_iterate = min_m_all,
-                        min_T_iterate = min_T_all
-                    )
+                    return _dual_mass_heat_fail(
+                        GeometricSolvers.NONFINITE, max(max_iters, it), convert(T, NaN),
+                        min_m_all, min_T_all)
                 end
-                mm_phys = ldexp(mm_it, k_m)
-                mT_phys = ldexp(mT_it, k_T)
-                if !(isfinite(mm_phys) && mm_phys > zero(T) && isfinite(mT_phys) &&
-                     mT_phys > zero(T))
-                    return (;
-                        converged = false,
-                        status = GeometricSolvers.NONFINITE,
-                        iterations = max(max_iters, it),
-                        residual_norm = convert(T, NaN),
-                        min_m_iterate = min_m_all,
-                        min_T_iterate = min_T_all
-                    )
-                end
-                min_m_all = min(min_m_all, mm_phys)
-                min_T_all = min(min_T_all, mT_phys)
+                min_m_all = min(min_m_all, ldexp(mm_it, k_m))
+                min_T_all = min(min_T_all, ldexp(mT_it, k_T))
 
                 if rn <= tol &&
                    _dual_mh_local_converged(
@@ -2744,33 +2643,14 @@ function dual_mass_heat_step!(
         end
 
         if !comp_converged
-            return (;
-                converged = false,
-                status = GeometricSolvers.MAXITERS,
-                iterations = maxit,
-                residual_norm = rn,
-                min_m_iterate = min_m_all,
-                min_T_iterate = min_T_all
-            )
+            return _dual_mass_heat_fail(
+                GeometricSolvers.MAXITERS, maxit, rn, min_m_all, min_T_all)
         end
 
         @inbounds for a in 1:nc
-            mi_out = ldexp(ws.m_cur[a], k_m)
-            Ti_out = ldexp(ws.T_cur[a], k_T)
-            if !(isfinite(mi_out) && mi_out > zero(T) && isfinite(Ti_out) &&
-                 Ti_out > zero(T))
-                return (;
-                    converged = false,
-                    status = GeometricSolvers.NONFINITE,
-                    iterations = max(max_iters, comp_iters),
-                    residual_norm = convert(T, NaN),
-                    min_m_iterate = min_m_all,
-                    min_T_iterate = min_T_all
-                )
-            end
             i_g = comp_nodes[comp_offset + a]
-            m_out[i_g] = mi_out
-            T_out[i_g] = Ti_out
+            m_out[i_g] = ldexp(ws.m_cur[a], k_m)
+            T_out[i_g] = ldexp(ws.T_cur[a], k_T)
         end
         if comp_iters > max_iters
             max_iters = comp_iters

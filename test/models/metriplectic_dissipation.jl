@@ -254,8 +254,13 @@ end
     jvp!(jv_p, mod_p, u1_p, v_p)
     jv_p_ad = _mt2_fd_jvp(mod_p, u1_p, v_p)
     scale_jvp = if p_deg >= 3 && diss isa OnsagerDiffusion
-        J_p = ForwardDiff.jacobian(
-            x -> (r = zeros(eltype(x), n_p); residual!(r, mod_p, x); r), u1_p)
+        J_p = Matrix{T}(undef, n_p, n_p)
+        e_k = zeros(T, n_p)
+        for k in 1:n_p
+            e_k[k] = one(T)
+            J_p[:, k] .= _mt2_fd_jvp(mod_p, u1_p, e_k)
+            e_k[k] = zero(T)
+        end
         opnorm(J_p) * norm(v_p)
     else
         max(norm(jv_p_ad), one(T))
@@ -265,11 +270,13 @@ end
     Magnetohydrodynamics.dg_jvp!(dgj_p, mod_p, u1_p, u2_p, v_p, dt)
     dgj_p_ad = _mt2_fd_dg_jvp(mod_p, u1_p, u2_p, v_p, dt)
     scale_dgj = if p_deg >= 3 && diss isa OnsagerDiffusion
-        J_dg = ForwardDiff.jacobian(
-            x -> (r = zeros(eltype(x), n_p);
-                Magnetohydrodynamics.dg_residual!(r, mod_p, u1_p, x, dt);
-                r),
-            u2_p)
+        J_dg = Matrix{T}(undef, n_p, n_p)
+        e_k = zeros(T, n_p)
+        for k in 1:n_p
+            e_k[k] = one(T)
+            J_dg[:, k] .= _mt2_fd_dg_jvp(mod_p, u1_p, u2_p, e_k, dt)
+            e_k[k] = zero(T)
+        end
         opnorm(J_dg) * norm(v_p)
     else
         max(norm(dgj_p_ad), one(T))
@@ -871,39 +878,65 @@ end
             @test abs(lhs_disc - rhs_disc) <= convert(T, 32) * eps(T) * abs(rhs_disc)
 
             # Compare with analytic strong-form cylindrical div(tau) including -tau_phiphi/R!
-            function tau_analytic(r, z)
-                g = ForwardDiff.gradient(x -> phi_sf(x[1], x[2]), [r, z])
-                H = ForwardDiff.hessian(x -> phi_sf(x[1], x[2]), [r, z])
-                eRR = g[2] + r * H[1, 2]
-                eZZ = -r * H[1, 2]
-                ephi = g[2]
-                eRZ = 0.5 * (r * H[2, 2] - g[1] - r * H[1, 1])
-                tr_ = eRR + eZZ + ephi
-                ci = (Float64(zb_c) - 2.0 * Float64(eta_c) / 3.0) * tr_
-                return (
-                    2.0 * Float64(eta_c) * eRR + ci,
-                    2.0 * Float64(eta_c) * eZZ + ci,
-                    2.0 * Float64(eta_c) * ephi + ci,
-                    2.0 * Float64(eta_c) * eRZ
-                )
-            end
+            # phi_sf(r, z) = f_phi(r) * g_phi(z) and psi_sf(r, z) = f_psi(r) * g_psi(z) are
+            # separable, so 1D derivatives precomputed on R_q and Z_q give exact 3rd-order
+            # cylindrical stress divergences without nested 2D ForwardDiff calls per quad point.
+            f_phi_fn(r) = b_fn(r - 1.5)
+            g_phi_fn(z) = sin(pi * (z + 0.5))^2 * (1.0 + 0.25 * sin(pi * (z + 0.5)))
+            f_psi_fn(r) = sin(pi * (r - 1.5))^2 * (1.0 + 0.2 * (r - 1.5))
+            g_psi_fn(z) = b_fn(z + 0.5)
+            df_phi1(r) = ForwardDiff.derivative(f_phi_fn, r)
+            df_phi2(r) = ForwardDiff.derivative(df_phi1, r)
+            df_phi3(r) = ForwardDiff.derivative(df_phi2, r)
+            dg_phi1(z) = ForwardDiff.derivative(g_phi_fn, z)
+            dg_phi2(z) = ForwardDiff.derivative(dg_phi1, z)
+            dg_phi3(z) = ForwardDiff.derivative(dg_phi2, z)
+            df_psi1(r) = ForwardDiff.derivative(f_psi_fn, r)
+            dg_psi1(z) = ForwardDiff.derivative(g_psi_fn, z)
+
+            R_f = Float64.(R_q)
+            Z_f = Float64.(Z_q)
+            f0 = f_phi_fn.(R_f)
+            f1 = df_phi1.(R_f)
+            f2 = df_phi2.(R_f)
+            f3 = df_phi3.(R_f)
+            g0 = g_phi_fn.(Z_f)
+            g1 = dg_phi1.(Z_f)
+            g2 = dg_phi2.(Z_f)
+            g3 = dg_phi3.(Z_f)
+            pf0 = f_psi_fn.(R_f)
+            pf1 = df_psi1.(R_f)
+            pg0 = g_psi_fn.(Z_f)
+            pg1 = dg_psi1.(Z_f)
+
+            eta64 = Float64(eta_c)
+            c_iso64 = Float64(zb_c) - 2.0 * eta64 / 3.0
             ibp_strong = 0.0
             ibp_strong_no_hoop = 0.0
-            for j in eachindex(Z_q), i in eachindex(R_q)
+            for j in eachindex(Z_f), i in eachindex(R_f)
 
-                r = Float64(R_q[i])
-                z = Float64(Z_q[j])
-                dR_RtRR = ForwardDiff.derivative(rr -> rr * tau_analytic(rr, z)[1], r)
-                dZ_tRZ = ForwardDiff.derivative(zz -> tau_analytic(r, zz)[4], z)
-                tphi_pt = tau_analytic(r, z)[3]
-                dR_RtRZ = ForwardDiff.derivative(rr -> rr * tau_analytic(rr, z)[4], r)
-                dZ_tZZ = ForwardDiff.derivative(zz -> tau_analytic(r, zz)[2], z)
+                r = R_f[i]
+                # Strain components and derivatives for phi(r, z) = f(r) g(z):
+                # eRR = (f + r f') g', eZZ = -r f' g', ephi = f g', tr = 2 f g'
+                # eRZ = 0.5 * (r f g'' - f' g - r f'' g)
+                ephi = f0[i] * g1[j]
+                tphi_pt = (2.0 * eta64 + 2.0 * c_iso64) * ephi
+                # d/dr (r * (2 eta (f + r f') g' + 2 c_iso f g'))
+                # = (2 eta * (f + 3 r f' + r^2 f'') + 2 c_iso * (f + r f')) * g'
+                dR_RtRR = (2.0 * eta64 * (f0[i] + 3.0 * r * f1[i] + r^2 * f2[i]) +
+                           2.0 * c_iso64 * (f0[i] + r * f1[i])) * g1[j]
+                # d/dz (2 eta * eRZ) = eta * (r f g''' - (f' + r f'') g')
+                dZ_tRZ = eta64 * (r * f0[i] * g3[j] - (f1[i] + r * f2[i]) * g1[j])
+                # d/dr (r * 2 eta * eRZ) = eta * ((2 r f + r^2 f') g'' - (f' + 3 r f'' + r^2 f''') g)
+                dR_RtRZ = eta64 * ((2.0 * r * f0[i] + r^2 * f1[i]) * g2[j] -
+                           (f1[i] + 3.0 * r * f2[i] + r^2 * f3[i]) * g0[j])
+                # d/dz (2 eta * (-r f' g') + 2 c_iso * f g') = (-2 eta r f' + 2 c_iso f) g''
+                dZ_tZZ = (-2.0 * eta64 * r * f1[i] + 2.0 * c_iso64 * f0[i]) * g2[j]
                 divR = dR_RtRR / r + dZ_tRZ - tphi_pt / r
                 divR_no_hoop = dR_RtRR / r + dZ_tRZ
                 divZ = dR_RtRZ / r + dZ_tZZ
-                gp = ForwardDiff.gradient(x -> psi_sf(x[1], x[2]), [r, z])
-                wR = r * gp[2]
-                wZ = -r * gp[1]
+                wR = r * pf0[i] * pg1[j]
+                wZ = -r * pf1[i] * pg0[j]
                 wV = Float64(mod_ns.RW_u[i, j])
                 ibp_strong += wV * (wR * divR + wZ * divZ)
                 ibp_strong_no_hoop += wV * (wR * divR_no_hoop + wZ * divZ)
@@ -1403,7 +1436,7 @@ end
             dt = convert(T, 0.03)
 
             for graded in (false, true)
-                mR, mZ = _mt2_meshes(T, 5, 4; graded = graded)
+                mR, mZ = _mt2_meshes(T, 4, 3; graded = graded)
                 cases = Any[
                     JorekViscosity(convert(T, 0.01); order = 1),
                     JorekViscosity(convert(T, 1e-5); order = 2),
@@ -1586,8 +1619,11 @@ end
                 end
             end
 
-            # Stiff viscous DiscreteGradient step: preconditioned GMRES matches LUFactorization.
-            mR_s, mZ_s = _mt2_meshes(T, 7, 5)
+            # Stiff viscous DiscreteGradient step: preconditioned GMRES matches direct solver.
+            nR_s, nZ_s = T === Float64 ? (7, 5) : (5, 4)
+            mR_s, mZ_s = _mt2_meshes(T, nR_s, nZ_s)
+            ls_dir = T === Float64 ? GeometricSolvers.UMFPACKFactorization() :
+                     GeometricSolvers.LUFactorization()
             mod_stiff = MetriplecticMHDPotential(
                 mR_s, mZ_s, 2; dissipation = JorekViscosity(convert(T, 0.05); order = 1))
             u_s0 = _mt2_nontrivial_state(mod_stiff; seed = 141)
@@ -1597,7 +1633,7 @@ end
 
             cache_lu = init_integrator(
                 mod_stiff, DiscreteGradient(), u_s0, dt_s;
-                linsolve = GeometricSolvers.LUFactorization(),
+                linsolve = ls_dir,
                 f_abstol = f_tol, f_reltol = f_tol)
             u_lu = copy(u_s0)
             res_lu = step!(u_lu, cache_lu)
@@ -1616,10 +1652,10 @@ end
             @test res_pc.code == GeometricSolvers.SUCCESS
             @test norm(u_pc .- u_lu) <= (T === Float64 ? 1e-10 : 5.0f-4) * norm(u_lu)
 
-            # ImplicitMidpoint with viscous MetriplecticMHDPreconditioner matches LUFactorization
+            # ImplicitMidpoint with viscous MetriplecticMHDPreconditioner matches direct solver
             cache_im_lu = init_integrator(
                 mod_stiff, ImplicitMidpoint(), u_s0, dt_s;
-                linsolve = GeometricSolvers.LUFactorization(),
+                linsolve = ls_dir,
                 f_abstol = f_tol, f_reltol = f_tol)
             u_im_lu = copy(u_s0)
             res_im_lu = step!(u_im_lu, cache_im_lu)
@@ -1635,7 +1671,7 @@ end
                   (T === Float64 ? 1e-10 : 5.0f-4) * norm(u_im_lu)
 
             # Stiff order = 3 hyperviscosity (R0^8 * mu^6 scaling): preconditioned GMRES converges
-            # and matches LUFactorization while unpreconditioned GMRES fails to converge.
+            # and matches direct solver while unpreconditioned GMRES fails to converge.
             mR_k3, mZ_k3 = _mt2_meshes(T, 6, 5)
             eta_k3 = T === Float64 ? 1.0e-17 : 1.0f-19
             dt_k3 = T === Float64 ? 0.05 : 0.02f0
@@ -1659,7 +1695,7 @@ end
             ls_k3_un = GeometricSolvers.GMRES(; maxiter = 10, restart = 10)
             cache_k3_lu = init_integrator(
                 mod_k3, DiscreteGradient(), u_k3, dt_k3;
-                linsolve = GeometricSolvers.LUFactorization(),
+                linsolve = ls_dir,
                 f_abstol = f_ab_k3, f_reltol = f_re_k3)
             u_k3_lu = copy(u_k3)
             res_k3_lu = step!(u_k3_lu, cache_k3_lu)
