@@ -36,7 +36,8 @@ const TESTS = [
     "metriplectic" => [
         "MetriplecticMHDPotential" => "models/metriplectic_mhd.jl",
         "Metriplectic Dissipation" => "models/metriplectic_dissipation.jl",
-        "Metriplectic Relaxation Brackets" => "models/metriplectic_relaxation.jl"
+        "Metriplectic Relaxation Brackets" => "models/metriplectic_relaxation.jl",
+        "Metriplectic Convex Dissipation" => "models/metriplectic_convex_dissipation.jl"
     ],
     "metriplectic2" => [
         "MetriplecticMHDVelocity" => "models/metriplectic_velocity_mhd.jl",
