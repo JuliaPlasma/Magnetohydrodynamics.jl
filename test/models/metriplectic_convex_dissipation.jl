@@ -725,42 +725,105 @@ function _test_cdp_custom_and_sol_guards(::Type{T}, mR, mZ) where {T <: Abstract
 
     # 4. Custom potential / gradient dual-signature setup guards and constant callbacks
     _check_throws(
-        r"^ArgumentError: ConvexDissipationPotential: potential\(X, z\) must accept generic Number \(dual\).*ForwardDiff\.Dual",
+        r"^ArgumentError: ConvexDissipationPotential: potential\(X, z\) must accept generic Real or Number \(ForwardDiff\.Dual\).*ForwardDiff\.Dual",
         () -> _make_model(
             mR, mZ, 2; dissipation = ConvexDissipationPotential(_TestConcretePot{T}())))
     _check_throws(
-        r"^ArgumentError: ConvexDissipationPotential: potential\(X, z\) must accept generic Number \(hyperdual\).*ForwardDiff\.Dual",
+        r"^ArgumentError: ConvexDissipationPotential: potential\(X, z\) must accept generic Real or Number \(nested ForwardDiff\.Dual\).*nested ForwardDiff\.Dual",
         () -> _make_model(
             mR, mZ, 2; dissipation = ConvexDissipationPotential(_TestDualOnlyPot{T}())))
     _check_throws(
-        r"^ArgumentError: ConvexDissipationPotential: gradient\(X, z\) must accept generic Number \(dual\).*ForwardDiff\.Dual",
+        r"^ArgumentError: ConvexDissipationPotential: gradient\(X, z\) must accept generic Real or Number \(ForwardDiff\.Dual\).*ForwardDiff\.Dual",
         () -> _make_model(
             mR, mZ, 2;
             dissipation = ConvexDissipationPotential(
                 _TestCustomPot(:quartic, convert(T, 0.01), convert(T, 0.02));
                 gradient = _TestConcreteGrad{T}())))
+    re_pot_d1 = r"^ArgumentError: ConvexDissipationPotential: potential\(X, z\) must return a compatible non-Bool Real or ForwardDiff\.Dual scalar on dual inputs"
+    re_pot_d2 = r"^ArgumentError: ConvexDissipationPotential: potential\(X, z\) must return a compatible non-Bool Real or nested ForwardDiff\.Dual scalar on nested dual inputs"
+    re_grad_d1 = r"^ArgumentError: ConvexDissipationPotential: gradient\(X, z\) must return a 2-tuple of compatible non-Bool Real or ForwardDiff\.Dual scalars on dual inputs"
     _check_throws(
-        r"^ArgumentError: ConvexDissipationPotential: potential\(X, z\) must return a Real \(not Bool\) or dual scalar on dual inputs",
+        re_pot_d1,
         () -> _make_model(
             mR, mZ, 2; dissipation = ConvexDissipationPotential(_TestBoolDualPot{T}())))
     _check_throws(
-        r"^ArgumentError: ConvexDissipationPotential: potential\(X, z\) must return a Real \(not Bool\) or hyperdual scalar on hyperdual inputs",
+        re_pot_d2,
         () -> _make_model(
             mR, mZ, 2; dissipation = ConvexDissipationPotential(_TestBoolHDualPot{T}())))
     _check_throws(
-        r"^ArgumentError: ConvexDissipationPotential: gradient\(X, z\) must return a 2-tuple of Real \(not Bool\) or dual scalars on dual inputs",
+        re_grad_d1,
         () -> _make_model(
             mR, mZ, 2;
             dissipation = ConvexDissipationPotential(
                 _TestCustomPot(:quartic, convert(T, 0.01), convert(T, 0.02));
                 gradient = _TestBoolDualGrad{T}(false))))
     _check_throws(
-        r"^ArgumentError: ConvexDissipationPotential: gradient\(X, z\) must return a 2-tuple of Real \(not Bool\) or dual scalars on dual inputs",
+        re_grad_d1,
         () -> _make_model(
             mR, mZ, 2;
             dissipation = ConvexDissipationPotential(
                 _TestCustomPot(:quartic, convert(T, 0.01), convert(T, 0.02));
                 gradient = _TestBoolDualGrad{T}(true))))
+
+    # Incompatible ForwardDiff.Dual outputs rejected at setup on potential (1st/2nd order) and gradient (both components)
+    T1_cdp = MHD._relax_dual1_tag(T)
+    T2_cdp = MHD._relax_dual2_tag(T)
+    FT_cdp = typeof(ForwardDiff.Tag(_TestCustomPot, T))
+    bad_duals_d1 = (
+        ForwardDiff.Dual(zero(T), zero(T)),
+        ForwardDiff.Dual(true, false),
+        ForwardDiff.Dual{FT_cdp, T, 1}(zero(T), ForwardDiff.Partials((zero(T),))),
+        ForwardDiff.Dual{T1_cdp, Bool, 1}(true, ForwardDiff.Partials((false,))),
+        ForwardDiff.Dual{T1_cdp, T, 0}(zero(T), ForwardDiff.Partials{0, T}(()))
+    )
+    quartic_pot = _TestCustomPot(:quartic, convert(T, 0.01), convert(T, 0.02))
+    for bad_d in bad_duals_d1
+        _check_throws(
+            re_pot_d1,
+            () -> _make_model(
+                mR, mZ, 2;
+                dissipation = ConvexDissipationPotential(
+                    (X, z) -> X[1] isa ForwardDiff.Dual ? bad_d : zero(T))))
+        _check_throws(
+            re_grad_d1,
+            () -> _make_model(
+                mR, mZ, 2;
+                dissipation = ConvexDissipationPotential(
+                    quartic_pot;
+                    gradient = (X, z) -> X[1] isa ForwardDiff.Dual ? (bad_d, zero(T)) :
+                                         (zero(T), zero(T)))))
+        _check_throws(
+            re_grad_d1,
+            () -> _make_model(
+                mR, mZ, 2;
+                dissipation = ConvexDissipationPotential(
+                    quartic_pot;
+                    gradient = (X, z) -> X[1] isa ForwardDiff.Dual ? (zero(T), bad_d) :
+                                         (zero(T), zero(T)))))
+    end
+    d1_bool = ForwardDiff.Dual{T1_cdp, Bool, 1}(true, ForwardDiff.Partials((false,)))
+    d1_z0 = ForwardDiff.Dual{T1_cdp, T, 0}(zero(T), ForwardDiff.Partials{0, T}(()))
+    d2_plain = ForwardDiff.Dual{T2_cdp, T, 1}(zero(T), ForwardDiff.Partials((zero(T),)))
+    bad_duals_d2 = (
+        ForwardDiff.Dual(zero(T), zero(T)),
+        ForwardDiff.Dual(true, false),
+        ForwardDiff.Dual{FT_cdp, T, 1}(zero(T), ForwardDiff.Partials((zero(T),))),
+        ForwardDiff.Dual{T2_cdp, Bool, 1}(true, ForwardDiff.Partials((false,))),
+        ForwardDiff.Dual{T2_cdp, typeof(d1_bool), 1}(d1_bool, ForwardDiff.Partials((d1_bool,))),
+        ForwardDiff.Dual{T2_cdp, T, 0}(zero(T), ForwardDiff.Partials{0, T}(())),
+        ForwardDiff.Dual{T2_cdp, typeof(d1_z0), 1}(d1_z0, ForwardDiff.Partials((d1_z0,))),
+        ForwardDiff.Dual{T1_cdp, typeof(d2_plain), 1}(d2_plain, ForwardDiff.Partials((d2_plain,)))
+    )
+    for bad_h in bad_duals_d2
+        _check_throws(
+            re_pot_d2,
+            () -> _make_model(
+                mR, mZ, 2;
+                dissipation = ConvexDissipationPotential(
+                    (X, z) -> X[1] isa ForwardDiff.Dual &&
+                              ForwardDiff.value(X[1]) isa ForwardDiff.Dual ? bad_h :
+                              zero(T))))
+    end
     # Direct _eval_potential_flux with outer ForwardDiff.Dual X and plain T z converts z fields to R
     d_mix = ConvexDissipationPotential(
         (X, z) -> (z.R + z.Z + z.m + z.stilde + z.varpi + z.phi + z.n + z.T) *

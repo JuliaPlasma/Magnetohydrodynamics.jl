@@ -167,6 +167,55 @@ end
     convert(R, ForwardDiff.partials(T1, p2, 1))
 end
 
+_contains_bool_scalar(x::Bool) = true
+function _contains_bool_scalar(x::ForwardDiff.Dual)
+    return _contains_bool_scalar(ForwardDiff.value(x)) ||
+           any(_contains_bool_scalar, ForwardDiff.partials(x))
+end
+_contains_bool_scalar(::Any) = false
+
+function _is_valid_relax_dual1(::Type{T}, y) where {T <: AbstractFloat}
+    (y isa Real && !_contains_bool_scalar(y)) || return false
+    if y isa ForwardDiff.Dual
+        T1 = _relax_dual1_tag(T)
+        (y isa ForwardDiff.Dual{T1} && !isempty(ForwardDiff.partials(y))) || return false
+        (ForwardDiff.value(y) isa ForwardDiff.Dual ||
+         ForwardDiff.partials(y, 1) isa ForwardDiff.Dual) && return false
+    end
+    try
+        _relax_dual1_val_deriv(T, y)
+        return true
+    catch err
+        if err isa MethodError || err isa InexactError
+            return false
+        end
+        rethrow()
+    end
+end
+
+function _is_valid_relax_dual2(::Type{T}, y) where {T <: AbstractFloat}
+    (y isa Real && !_contains_bool_scalar(y)) || return false
+    if y isa ForwardDiff.Dual
+        T2 = _relax_dual2_tag(T)
+        if y isa ForwardDiff.Dual{T2}
+            !isempty(ForwardDiff.partials(y)) || return false
+            (_is_valid_relax_dual1(T, ForwardDiff.value(y)) &&
+             _is_valid_relax_dual1(T, ForwardDiff.partials(y, 1))) || return false
+        else
+            _is_valid_relax_dual1(T, y) || return false
+        end
+    end
+    try
+        _relax_dual2_d1_d12(T, y)
+        return true
+    catch err
+        if err isa MethodError || err isa InexactError
+            return false
+        end
+        rethrow()
+    end
+end
+
 # ---------------------------------------------------------------------------
 # Shared coefficient validation helpers
 # ---------------------------------------------------------------------------
@@ -1127,13 +1176,13 @@ function _probe_sdc_fn(
     catch err
         if err isa MethodError
             throw(ArgumentError(
-                "StateDependentClosure: $(name)(z) must accept generic Number (dual) state fields for JVP differentiation; got MethodError on ForwardDiff.Dual ($T)"))
+                "StateDependentClosure: $(name)(z) must accept generic Real or Number (ForwardDiff.Dual) state fields for JVP differentiation; got MethodError on ForwardDiff.Dual ($T)"))
         end
         rethrow()
     end
-    if !(val_d isa Real) || val_d isa Bool
+    if !_is_valid_relax_dual1(T, val_d)
         throw(ArgumentError(
-            "StateDependentClosure: $(name)(z) must return a Real (not Bool) or dual scalar on dual inputs, got $(typeof(val_d))"))
+            "StateDependentClosure: $(name)(z) must return a compatible non-Bool Real or ForwardDiff.Dual scalar on dual inputs, got $(typeof(val_d))"))
     end
     return nothing
 end
@@ -2377,13 +2426,13 @@ function _build_metriplectic_workspace(d::ConvexDissipationPotential, model_data
             catch err
                 if err isa MethodError
                     throw(ArgumentError(
-                        "ConvexDissipationPotential: potential(X, z) must accept generic Number (dual) inputs for residual! differentiation; got MethodError on ForwardDiff.Dual ($T)"))
+                        "ConvexDissipationPotential: potential(X, z) must accept generic Real or Number (ForwardDiff.Dual) inputs for residual! differentiation; got MethodError on ForwardDiff.Dual ($T)"))
                 end
                 rethrow()
             end
-            if !(vd isa Real) || vd isa Bool
+            if !_is_valid_relax_dual1(T, vd)
                 throw(ArgumentError(
-                    "ConvexDissipationPotential: potential(X, z) must return a Real (not Bool) or dual scalar on dual inputs, got $(typeof(vd))"))
+                    "ConvexDissipationPotential: potential(X, z) must return a compatible non-Bool Real or ForwardDiff.Dual scalar on dual inputs, got $(typeof(vd))"))
             end
             hd0 = _relax_dual2(zero(T))
             z_bg_h = _cdp_state_tuple(
@@ -2396,13 +2445,13 @@ function _build_metriplectic_workspace(d::ConvexDissipationPotential, model_data
             catch err
                 if err isa MethodError
                     throw(ArgumentError(
-                        "ConvexDissipationPotential: potential(X, z) must accept generic Number (hyperdual) inputs for JVP differentiation; got MethodError on nested ForwardDiff.Dual ($T)"))
+                        "ConvexDissipationPotential: potential(X, z) must accept generic Real or Number (nested ForwardDiff.Dual) inputs for JVP differentiation; got MethodError on nested ForwardDiff.Dual ($T)"))
                 end
                 rethrow()
             end
-            if !(vh isa Real) || vh isa Bool
+            if !_is_valid_relax_dual2(T, vh)
                 throw(ArgumentError(
-                    "ConvexDissipationPotential: potential(X, z) must return a Real (not Bool) or hyperdual scalar on hyperdual inputs, got $(typeof(vh))"))
+                    "ConvexDissipationPotential: potential(X, z) must return a compatible non-Bool Real or nested ForwardDiff.Dual scalar on nested dual inputs, got $(typeof(vh))"))
             end
         else
             if !applicable(d.gradient, X0, z_bg)
@@ -2427,15 +2476,14 @@ function _build_metriplectic_workspace(d::ConvexDissipationPotential, model_data
             catch err
                 if err isa MethodError
                     throw(ArgumentError(
-                        "ConvexDissipationPotential: gradient(X, z) must accept generic Number (dual) inputs for JVP differentiation; got MethodError on ForwardDiff.Dual ($T)"))
+                        "ConvexDissipationPotential: gradient(X, z) must accept generic Real or Number (ForwardDiff.Dual) inputs for JVP differentiation; got MethodError on ForwardDiff.Dual ($T)"))
                 end
                 rethrow()
             end
             if !(gd isa Tuple) || length(gd) != 2 ||
-               !(gd[1] isa Real) || gd[1] isa Bool ||
-               !(gd[2] isa Real) || gd[2] isa Bool
+               !_is_valid_relax_dual1(T, gd[1]) || !_is_valid_relax_dual1(T, gd[2])
                 throw(ArgumentError(
-                    "ConvexDissipationPotential: gradient(X, z) must return a 2-tuple of Real (not Bool) or dual scalars on dual inputs, got $(typeof(gd))"))
+                    "ConvexDissipationPotential: gradient(X, z) must return a 2-tuple of compatible non-Bool Real or ForwardDiff.Dual scalars on dual inputs, got $(typeof(gd))"))
             end
         end
     end

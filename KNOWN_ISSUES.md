@@ -1346,31 +1346,6 @@
 - **kind:** missing test
 - **found:** 2026-12-21 (ForwardDiff.Dual relaxation AD, critic review)
 
-### K118 · Setup-probe non-`Bool` return error strings still read `"Real (not Bool) or dual scalar"` and `"or hyperdual scalar"` although `ForwardDiff.Dual <: Real`
-
-- **location:** `src/models/metriplectic_relaxation.jl` `must return a Real (not Bool) or dual scalar on dual inputs, got $(typeof(val_d))`
-- **evidence:** The four setup-probe return checks in `_probe_sdc_fn` and
-  `_build_metriplectic_workspace` keep the pre-existing `"Real (not Bool) or dual scalar"` and
-  `"Real (not Bool) or hyperdual scalar"` wording anchored by
-  `test/models/metriplectic_relaxation.jl` and `test/models/metriplectic_convex_dissipation.jl`,
-  even though `ForwardDiff.Dual <: Real` makes `"or dual scalar"` redundant.
-- **kind:** docs
-- **found:** 2026-12-21 (ForwardDiff.Dual relaxation AD, critic review)
-
-### K119 · `StateDependentClosure` and `ConvexDissipationPotential` setup probes accept callbacks returning `ForwardDiff.Dual{Nothing, Bool, 1}` or a foreign-tag `ForwardDiff.Dual`, failing only at runtime
-
-- **location:** `src/models/metriplectic_relaxation.jl` `if !(val_d isa Real) || val_d isa Bool`
-- **evidence:** Because `ForwardDiff.Dual <: Real` and
-  `!(ForwardDiff.Dual{Nothing, Bool, 1} isa Bool)`, setup probes in `_probe_sdc_fn` and
-  `_build_metriplectic_workspace` accept callbacks returning
-  `ForwardDiff.Dual{Nothing, Bool, 1}(true, ForwardDiff.Partials((false,)))` or
-  `ForwardDiff.Dual{ForwardDiff.Tag{_OtherTagProbe, Float64}, Float64, 1}(1.0, ForwardDiff.Partials((0.0,)))`.
-  Calling `jvp!` on a `4×4` `p = 2` `MetriplecticMHDPotential` with either callback throws
-  `ForwardDiff.DualMismatchError` (`Cannot determine ordering of Dual tags Nothing and ForwardDiff.Tag{Magnetohydrodynamics._RelaxDual1, Float64}`
-  and `Cannot determine ordering of Dual tags ForwardDiff.Tag{Magnetohydrodynamics._RelaxDual1, Float64} and ForwardDiff.Tag{_OtherTagProbe, Float64}`).
-- **kind:** found late
-- **found:** 2026-12-21 (ForwardDiff.Dual relaxation AD, critic review)
-
 ### K120 · Direct calls to internal `_eval_potential_flux` with narrower `X::NTuple{2, R}` narrow wider fields of `z` via `convert(R, z.*)`
 
 - **location:** `src/models/metriplectic_relaxation.jl` `_relax_dual1(convert(R, z.R), z0)`
