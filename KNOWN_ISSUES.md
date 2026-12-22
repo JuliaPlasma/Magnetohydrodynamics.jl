@@ -997,23 +997,6 @@
 - **kind:** defect
 - **found:** #30
 
-### K85 · The non-finite check of `next_buf` in `step!` of `MetriplecticStrangSplitting` cannot be reached
-
-- **location:** `src/integrators/metriplectic_splitting.jl` `if !all(isfinite, cache.next_buf)`
-- **evidence:** `step!` reaches the check only after the second dissipative half-step returns
-  `SUCCESS`, and every `SUCCESS` of `_strang_diss_halfstep!`
-  (`src/integrators/metriplectic_splitting.jl` `function _strang_diss_halfstep!(`) leaves a finite
-  `u_out`. Without dissipation it copies `mid_buf`, which `_strang_rev_step!` checks before it
-  returns `SUCCESS`. With a solver it checks `u_out` after `project_constraints!`. With
-  `viscous_substep = true`, `_viscous_substep_core!`
-  (`src/integrators/metriplectic_splitting.jl` `function _viscous_substep_core!(`) checks the input
-  state, and each of its three `SUCCESS` returns writes only the checked input, the checked
-  `pw.tmp_ps`, zeros, or `x`, `pw.tmp_ps` and `w.tmp_f2`, which it checks before the write. The
-  layout of `MetriplecticMHDPotential` holds no other field (`FieldLayout{4, 3, 1}`). No fixture
-  reaches the branch, so no test covers its status.
-- **kind:** dead code
-- **found:** #32
-
 ### K87 · `MetriplecticMHDPotential`, `MetriplecticMHDClebsch` and `MetriplecticMHDAugmentedClebsch` cold constructors are not `@inferred`, because `bracket::Symbol` selects the bracket type
 
 - **location:** `src/models/metriplectic_mhd.jl`
@@ -1261,3 +1244,147 @@
 - **kind:** found late
 - **found:** 2026-12-20 (Dirichlet Poisson solve from PoissonSolvers, fix round 1; the user
   decides `Float64` factors for each `T` that is not `LinearAlgebra.BlasReal`)
+
+### K104 · No test covers the two reachable `a11`/`c1_1d` zero-fill guards of `_viscous_rayleigh_ritz_project!`
+
+- **location:** `src/integrators/metriplectic_splitting.jl`
+  `if !(isfinite(a11) && a11 > zero(T) && isfinite(b1))`
+- **evidence:** Removing `if !(isfinite(a11) && a11 > zero(T) && isfinite(b1))` or
+  `if !isfinite(c1_1d)` in `_viscous_rayleigh_ritz_project!` passes the existing splitting suite,
+  although both branches are reachable. On a 4×4 `p = 1` `MetriplecticMHDPotential` with
+  `eta = nextfloat(0.0)`, `m = nextfloat(0.0)`, `stilde = 2.45e-321`, `phi = 1.0`, and
+  `dt = nextfloat(0.0)`, `a11 == 0.0` and `b1 == 0.0`, so deleting the first guard yields
+  `c1_1d = 0.0 / 0.0 = NaN` and changes `viscous_substep!(...; rayleigh_ritz = true)` from
+  `(converged = true, status = SUCCESS, rayleigh_ritz_dim = 0)` to
+  `(converged = false, status = NONFINITE, rayleigh_ritz_dim = 1)`. Calling
+  `_viscous_rayleigh_ritz_project!` directly with `a11 ≈ 7.59e-299` and `b1 = 3.0e300` yields
+  `c1_1d = Inf`, which the second guard catches and converts to `rayleigh_ritz_dim = 0` with zero
+  `phi_out`.
+- **kind:** missing test
+- **found:** 2026-12-21 (splitting and positivity guard cleanup, pre-critic verification; tests
+  are kept byte-identical in that cleanup)
+
+### K105 · `_viscous_eval_heat_res!` forms `0 * Inf = NaN` in `lin_ssq` when a cell's `wi` underflows to zero with `rlog > half`
+
+- **location:** `src/integrators/metriplectic_splitting.jl` `glin_out[idx] = convert(T, Inf)`
+- **evidence:** When `qi > zero(T)` and `rlog > half`, `_viscous_eval_heat_res!` writes
+  `glin_out[idx] = convert(T, Inf)` and sets `lin_inf = true` only when `wi > zero(T)`. When
+  `q_load` spans extreme scales (such as `1.0e308` and `nextfloat(0.0)`),
+  `wi = ldexp(qi, -k_q) / q_norm_s` underflows to `zero(T)` at the small-load cell while another
+  cell sets `max_lin > zero(T)` with `lin_inf == false`. The `lin_ssq` loop at
+  `v = (wi * glin_out[idx]) / max_lin` then evaluates `0.0 * Inf = NaN`, poisoning `rn_lin_rel`.
+  Arithmetic reproduction confirmed `wi == 0.0` with `lin_inf == false`; an end-to-end
+  `viscous_substep!` witness has not been run.
+- **kind:** not verified
+- **found:** 2026-12-21 (splitting and positivity guard cleanup, pre-critic verification)
+
+### K109 · No test covers the zero-primal `floor`/`ceil` guard in `_dg_internal_energy_unchecked`, and `dg_internal_energy` returns `(NaN, NaN)` on zero-primal `ForwardDiff.Dual` inputs rather than throwing `ArgumentError`
+
+- **location:** `src/models/thermodynamics.jl`
+  `if (floor(m1) == zero(P) && ceil(m1) == zero(P)) ||`
+- **evidence:** Under `ForwardDiff 1.5.1`, `<` compares `(value, partials)` lexicographically, so
+  `ForwardDiff.Dual(zero(T), one(T)) > zero(Dual)` is `true` in `Float64` and `Float32` and passes
+  the `m1 > zero(R)` check in `_validate_dg_internal_energy_args` (`src/models/thermodynamics.jl`
+  `function _validate_dg_internal_energy_args(`) and `_dg_internal_energy_unchecked`
+  (`src/models/thermodynamics.jl` `@inline function _dg_internal_energy_unchecked(`). Removing the
+  `floor`/`ceil` zero-primal guard passes the existing test suite, whereas evaluating
+  `dg_internal_energy` or `ForwardDiff.gradient` at `m1 = zero(T)` or `m2 = zero(T)`
+  (`T in (Float64, Float32)`) enters `_dg_scale_shift` and throws
+  `DomainError(0.0, "Cannot be ±0.0.")` / `DomainError(0.0f0, "Cannot be ±0.0.")`. With the guard
+  present (matching commit `554a2ea`), `dg_internal_energy(ForwardDiff.Dual(zero(T), one(T)), ...)`
+  returns `(Dual(NaN, 0.0), Dual(NaN, 0.0))` and `ForwardDiff.gradient` returns `zeros(T, 5)`
+  (because `convert(R, NaN)` sets zero partials), whereas the `dg_internal_energy` docstring states
+  that non-positive `m1, m2` throw `ArgumentError`.
+- **kind:** missing test
+- **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1; tests are kept
+  byte-identical in that cleanup)
+
+### K110 · `Float16`-widened `LinearAlgebra.norm(Iterators.map(Float32, @view ...))` throws `MethodError` on empty (`nc == 0` / `n == 0`) views
+
+- **location:** `src/integrators/positivity_solvers.jl`
+  `convert(T, LinearAlgebra.norm(Iterators.map(Float32, @view res[1:nc]))) :`,
+  `convert(T, LinearAlgebra.norm(Iterators.map(Float32, @view F[1:(2 * n)]))) :`
+- **evidence:** On Julia 1.13.5, `Iterators.map(Float32, @view Float16[][1:0])` has `eltype === Any`,
+  so `LinearAlgebra.norm(Iterators.map(Float32, @view Float16[][1:0]))` throws
+  `MethodError: no method matching zero(::Type{Any})`. Public callers `logmean_heat_step!` and
+  `dual_mass_heat_step!` validate `n >= 1` and short-circuit `nc == 1`, so `nc == 0` and `n == 0`
+  are only reachable by direct calls to `_eval_logmean_heat_residual!` or `_dual_mh_eval!`.
+- **kind:** found late
+- **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1; form prescribed by
+  the `Float16` norm clause)
+
+### K111 · `_viscous_eval_heat_res!` computes `merit_log` via `LinearAlgebra.norm(rlog_out)` without widening `Float16` to `Float32`
+
+- **location:** `src/integrators/metriplectic_splitting.jl`
+  `merit_log = convert(T, LinearAlgebra.norm(rlog_out))`
+- **evidence:** On Julia 1.13.5, `LinearAlgebra.generic_norm2` squares `Float16` entries in
+  `Float16` before widening. On `rlog_out = fill(Float16(1e-3), 128)`,
+  `LinearAlgebra.norm(rlog_out)` returns `Float16(0.01139)` versus widened
+  `convert(Float16, LinearAlgebra.norm(Iterators.map(Float32, rlog_out))) == Float16(0.01132)` and
+  exact `convert(Float16, sqrt(128.0) * Float64(Float16(1e-3))) == Float16(0.01132)`.
+  `MetriplecticMHDPotential` constructs and `viscous_substep!` runs in `Float16` on
+  `[1, 2] × [-0.5, 0.5]`, so `merit_log` can lose precision on small `Float16` residuals.
+- **kind:** found late
+- **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1; form prescribed by
+  the `merit_log` clause)
+
+### K112 · `_logmean_borchardt` evaluates `(a + b) * half` when `a == b`, overflowing direct `floatmax(T)` calls and `ForwardDiff.Dual` huge partials
+
+- **location:** `src/models/thermodynamics.jl` `return (a + b) * half`
+- **evidence:** Inside `if a == b` of `_logmean_borchardt` (`src/models/thermodynamics.jl`
+  `@inline function _logmean_borchardt(`), `(a + b) * half` overflows before halving: direct calls
+  `_logmean_borchardt(floatmax(Float64), floatmax(Float64))` and
+  `_logmean_borchardt(floatmax(Float16), floatmax(Float16))` return `Inf` and `Inf16` (unreachable
+  through `logmean`, which gates `_logmean_borchardt` on `min(a, b) <= convert(P, 8) * floatmin(P)`
+  and returns `floatmax(Float64)` for `Float64` and `Float32(floatmax(Float16))` (`65504.0f0`) for
+  `Float16` via `_ATANHC_C_32` promotion), and direct
+  `_logmean_borchardt(ForwardDiff.Dual(8 * floatmin(Float64), 1e308), ForwardDiff.Dual(8 * floatmin(Float64), 1e308))`
+  returns `Dual{Nothing}(1.7800590868057611e-307, Inf)` (whereas `logmean` on that `Dual` skips
+  `_logmean_borchardt` under lexicographic `<=` and returns
+  `Dual{Nothing}(1.7800590868057611e-307, NaN)`; both are pre-existing on `554a2ea`, where
+  `big_thresh` checked primal magnitude only). Restoring overflow safety for direct
+  `_logmean_borchardt` calls without breaking subnormal inputs reachable through `logmean`
+  requires a magnitude guard rather than unconditional `a * half + b * half` (for
+  `a = nextfloat(zero(T))`, `(a + a) * half === a` whereas `a * half + a * half` underflows to
+  `zero(T)`, and for `a3 = 3 * a`, `a3 * half + a3 * half` rounds up by 1 ULP).
+- **kind:** found late
+- **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1; `(a + b) * half`
+  retained by the coincidence-derivative clause)
+
+### K113 · `dg_internal_energy` promotes `Float16` inputs to `Tuple{Float32, Float32}`
+
+- **location:** `src/models/thermodynamics.jl` `@inline function _dg_s_step_val(`
+- **evidence:** `_sinhc_val` (`src/models/thermodynamics.jl` `@inline function _sinhc_val(`)
+  evaluates `evalpoly(x2, _SINHC_C_32)` with `Float32` coefficients whenever
+  `eps(one(R)) >= 1e-10`, promoting `Float16` to `Float32`. Calling
+  `dg_internal_energy(Float16(1.0), Float16(0.5), Float16(1.3), Float16(0.7), Float16(1.0), Float16(5 / 3))`
+  therefore returns `Tuple{Float32, Float32}` instead of `Tuple{Float16, Float16}` (pre-existing on
+  `554a2ea`).
+- **kind:** found late
+- **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1)
+
+### K114 · `logmean_heat_step!` and `dual_mass_heat_step!` throw `MethodError` rather than `ArgumentError` on non-concrete `Vector{Real}` inputs
+
+- **location:** `src/integrators/positivity_solvers.jl` `function logmean_heat_step!(`,
+  `function dual_mass_heat_step!(`
+- **evidence:** `logmean_heat_step!` constrains `T_prev` and `dual_mass_heat_step!` constrains
+  `m_prev` with `where {T <: AbstractFloat}`, excluding `Real`. Calling
+  `logmean_heat_step!(Real[1.0, 2.0], Real[1.0, 2.0], Real[1.0, 1.0], [1.0 -1.0; -1.0 1.0], 0.1)` or
+  `dual_mass_heat_step!(Real[1.0, 2.0], Real[1.0, 2.0], Real[1.0, 2.0], Real[1.0, 2.0], [1.0 -1.0; -1.0 1.0], 0.1)`
+  therefore throws `MethodError` rather than reaching the `isconcretetype(T)` `ArgumentError` check
+  (pre-existing on `554a2ea`).
+- **kind:** found late
+- **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1)
+
+### K115 · `_mt4_alloc1`, `_mt4_alloc2`, `_mt4_alloc4`, and `_mt4_alloc6` take a single warm `@allocated` reading instead of `min_allocated`
+
+- **location:** `test/helpers/metriplectic_splitting.jl` `@noinline function _mt4_alloc1(`
+- **evidence:** `_mt4_alloc1`, `_mt4_alloc2`, `_mt4_alloc4`, and `_mt4_alloc6` in
+  `test/helpers/metriplectic_splitting.jl` perform one warm-up call and return a single `@allocated`
+  reading rather than taking the minimum of several warm readings (`min_allocated`), leaving the
+  warm-allocation checks in `test/integrators/metriplectic_splitting.jl` and
+  `test/integrators/metriplectic_splitting_strang.jl` sensitive to single-call runtime jitter
+  (pre-existing on `554a2ea`).
+- **kind:** missing test
+- **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1; tests are kept
+  byte-identical in that cleanup)

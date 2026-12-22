@@ -11,6 +11,21 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **Simplified internal norms, guards, and failure returns in the positivity solvers, splitting
+  integrator, and thermodynamics.**
+  - Replaced internal hand-rolled Euclidean norm, finiteness, max-magnitude, and `ldexp`-scaled
+    normalization helpers in `logmean_heat_step!`, `dual_mass_heat_step!`, and `viscous_substep!`
+    with `LinearAlgebra.norm` (widened to `Float32` for `Float16` in the positivity solvers),
+    `all(isfinite, ...)`, `maximum(abs, ...)`, and direct IEEE division while preserving 0-byte warm
+    allocations and `Float64`/`Float32`/`Float16`/subnormal behaviour.
+  - Removed strictly unreachable guards in the positivity solvers, `_viscous_substep_core!`,
+    `MetriplecticStrangSplitting` `step!` (closing K85), and `_logmean_borchardt`, and
+    factored the repeated failure `NamedTuple` literals of `logmean_heat_step!`,
+    `dual_mass_heat_step!`, and `_viscous_substep_core!` into `@inline` helpers with the same field
+    names and order.
+  - Exported names, documented signatures, return fields, error messages, and numerical behaviour
+    are unchanged.
+
 - **Trimmed redundant work in toroidal and metriplectic model tests and split `metriplectic_relaxation.jl`.**
   - Trimmed redundant step counts, mesh sizes, and dense-LU solves in `test/models/toroidal_mhd.jl`,
     `test/models/metriplectic_mhd.jl`, `test/models/metriplectic_velocity_mhd.jl`, and
