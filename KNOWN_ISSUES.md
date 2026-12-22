@@ -635,7 +635,7 @@
 
 - **location:** `src/models/metriplectic_relaxation.jl` `function Base.:/(a::_ScalarDual2{R}, b::_ScalarDual2{R})`
 - **evidence:** Replacing the scaled quotient path in `Base.:/(a::_ScalarDual2{R}, b::_ScalarDual2{R})`
-  with `return a * inv(b)` leaves all tests in `test/models/metriplectic_relaxation.jl` passing,
+  with `return a * inv(b)` leaves all tests in `test/models/metriplectic_convex_dissipation.jl` passing,
   because the test suite does not exercise an extreme-scale quotient `a / b` where `inv(b)`
   overflows or underflows intermediate derivatives while the direct scaled 5-term quotient remains
   finite.
@@ -647,7 +647,7 @@
 - **location:** `src/models/metriplectic_relaxation.jl` `function Base.:^(a::_ScalarDual2{R}, b::_ScalarDual2{R})`
 - **evidence:** Replacing `if iszero(m_a1a2)` with `if false` in the constant-exponent branch of
   `Base.:^(a::_ScalarDual2{R}, b::_ScalarDual2{R})` leaves all tests in
-  `test/models/metriplectic_relaxation.jl` passing, because no test exercises a constant-exponent
+  `test/models/metriplectic_convex_dissipation.jl` passing, because no test exercises a constant-exponent
   `_ScalarDual2` power `a^b` with `iszero(m_a1a2)` where the unguarded `m_p2` / `m_d2f` path
   differs from the early zero return.
 - **kind:** missing test

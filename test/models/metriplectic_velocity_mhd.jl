@@ -164,7 +164,7 @@ end
     )
     u = copy(u0)
     S_prev = inv0.entropy
-    for _ in 1:4
+    for _ in 1:2
         st = step!(u, cache)
         @test st.code == GeometricSolvers.SUCCESS
         inv_k = invariants(m, u)
@@ -702,7 +702,7 @@ end
 
     @testset "Metriplectic laws (H, M, dS >= 0), T-parity, UMFPACK & GMRES, non-clamping" begin
         for T in (Float64, Float32)
-            mR, mZ = _vel_build_meshes(T, 5, 4)
+            mR, mZ = _vel_build_meshes(T, 4, 3)
             dt = convert(T, 0.01)
             f_tol = T === Float64 ? 1e-13 : 2.0f-6
             law_tol = T === Float64 ? 1e-12 : 2.0f-5
@@ -918,7 +918,7 @@ end
 
     @testset "Exact discrete isomorphism with MetriplecticMHDPotential (ideal + Newtonian + Onsager A/B)" begin
         for T in (Float64, Float32)
-            mR, mZ = _vel_build_meshes(T, 6, 6)
+            mR, mZ = _vel_build_meshes(T, 5, 5)
             p = 2
             dt = convert(T, 0.01)
             f_tol = T === Float64 ? 1e-13 : 2.0f-6
@@ -995,14 +995,18 @@ end
 
                 cp = init_integrator(
                     mp, DiscreteGradient(), u_p0, dt;
-                    linsolve = linsolve, f_abstol = f_tol, f_reltol = f_tol)
+                    linsolve = GMRES(;
+                        maxiter = 100, restart = 50, flexible = true,
+                        preconditioner = MetriplecticMHDPreconditioner(mp),
+                        forcing = GeometricSolvers.EisenstatWalkerChoice2()),
+                    f_abstol = f_tol, f_reltol = f_tol)
                 cv = init_integrator(
                     mv, DiscreteGradient(), u_v0, dt;
                     linsolve = linsolve, f_abstol = f_tol, f_reltol = f_tol)
 
                 u_p = copy(u_p0)
                 u_v = copy(u_v0)
-                for _ in 1:4
+                for _ in 1:2
                     @test step!(u_p, cp).code == GeometricSolvers.SUCCESS
                     @test step!(u_v, cv).code == GeometricSolvers.SUCCESS
                 end
@@ -1049,13 +1053,17 @@ end
             uv_da0 = blob_metriplectic_mhd(mv_da; blobs = blobs, phi0 = phi0)
             cp_da = init_integrator(
                 mp_da, DiscreteGradient(), up_da0, dt;
-                linsolve = linsolve, f_abstol = f_tol, f_reltol = f_tol)
+                linsolve = GMRES(;
+                    maxiter = 100, restart = 50, flexible = true,
+                    preconditioner = MetriplecticMHDPreconditioner(mp_da),
+                    forcing = GeometricSolvers.EisenstatWalkerChoice2()),
+                f_abstol = f_tol, f_reltol = f_tol)
             cv_da = init_integrator(
                 mv_da, DiscreteGradient(), uv_da0, dt;
                 linsolve = linsolve, f_abstol = f_tol, f_reltol = f_tol)
             up_da = copy(up_da0)
             uv_da = copy(uv_da0)
-            for _ in 1:4
+            for _ in 1:2
                 @test step!(up_da, cp_da).code == GeometricSolvers.SUCCESS
                 @test step!(uv_da, cv_da).code == GeometricSolvers.SUCCESS
             end

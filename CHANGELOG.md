@@ -26,6 +26,19 @@ so that a compat-only bump can be told apart from an interface change.
   - Exported names, documented signatures, return fields, error messages, and numerical behaviour
     are unchanged.
 
+- **Trimmed redundant work in toroidal and metriplectic model tests and split `metriplectic_relaxation.jl`.**
+  - Trimmed redundant step counts, mesh sizes, and dense-LU solves in `test/models/toroidal_mhd.jl`,
+    `test/models/metriplectic_mhd.jl`, `test/models/metriplectic_velocity_mhd.jl`, and
+    `test/models/metriplectic_dissipation.jl` (replacing nested 2D `ForwardDiff` loops on separable
+    test functions with precomputed 1D derivatives, computing `opnorm(J)` column-wise via 1D
+    `ForwardDiff.derivative` helpers instead of chunked dense `ForwardDiff.jacobian`, and using
+    `MetriplecticMHDPreconditioner` FGMRES or colored `UMFPACKFactorization` where appropriate)
+    while keeping all mathematical assertions, `Float64`/`Float32` checks, and negative controls.
+  - Split `test/models/metriplectic_relaxation.jl` into `test/models/metriplectic_relaxation.jl`
+    and `test/models/metriplectic_convex_dissipation.jl` (with shared helpers in
+    `test/helpers/metriplectic_relaxation.jl`) so the `metriplectic` group schedules across four
+    parallel workers.
+
 - **Standardised `ExplicitImports` quality checks.** `test/quality/explicit_imports.jl` now runs
   `test_explicit_imports` on both `Magnetohydrodynamics` and its `MagnetohydrodynamicsCairoMakieExt`
   extension with named, owner-annotated ignore tuples for non-public qualified accesses instead of
