@@ -1201,7 +1201,7 @@
 - **found:** 2026-12-20 (Dirichlet Poisson solve from PoissonSolvers, fix round 1; the user
   decides `Float64` factors for each `T` that is not `LinearAlgebra.BlasReal`)
 
-### K110 · Allocation helpers in `test/models/metriplectic_relaxation.jl` take a single warm `@allocated` reading instead of `min_allocated(5, ...)`
+### K116 · Allocation helpers in `test/models/metriplectic_relaxation.jl` take a single warm `@allocated` reading instead of `min_allocated(5, ...)`
 
 - **location:** `test/models/metriplectic_relaxation.jl` `@noinline function _alloc1(`
 - **evidence:** `_alloc1` through `_alloc6` execute one warm-up call followed by a single
@@ -1210,7 +1210,7 @@
 - **kind:** missing test
 - **found:** 2026-12-21 (ForwardDiff.Dual relaxation AD, critic review)
 
-### K111 · `Float32` JET relaxation hot-path tests skip custom `ConvexDissipationPotential(_jet_pot)`
+### K117 · `Float32` JET relaxation hot-path tests skip custom `ConvexDissipationPotential(_jet_pot)`
 
 - **location:** `test/quality/jet.jl` `@testset "JET report_opt on MetriplecticMHDPotential relaxation dissipation hot paths"`
 - **evidence:** Both the isolated `ops` branch and the Dirichlet `cdp_ops = if T === Float64`
@@ -1219,7 +1219,7 @@
 - **kind:** missing test
 - **found:** 2026-12-21 (ForwardDiff.Dual relaxation AD, critic review)
 
-### K112 · Setup-probe non-`Bool` return error strings still read `"Real (not Bool) or dual scalar"` and `"or hyperdual scalar"` although `ForwardDiff.Dual <: Real`
+### K118 · Setup-probe non-`Bool` return error strings still read `"Real (not Bool) or dual scalar"` and `"or hyperdual scalar"` although `ForwardDiff.Dual <: Real`
 
 - **location:** `src/models/metriplectic_relaxation.jl` `must return a Real (not Bool) or dual scalar on dual inputs, got $(typeof(val_d))`
 - **evidence:** The four setup-probe return checks in `_probe_sdc_fn` and
@@ -1230,7 +1230,7 @@
 - **kind:** docs
 - **found:** 2026-12-21 (ForwardDiff.Dual relaxation AD, critic review)
 
-### K113 · `StateDependentClosure` and `ConvexDissipationPotential` setup probes accept callbacks returning `ForwardDiff.Dual{Nothing, Bool, 1}` or a foreign-tag `ForwardDiff.Dual`, failing only at runtime
+### K119 · `StateDependentClosure` and `ConvexDissipationPotential` setup probes accept callbacks returning `ForwardDiff.Dual{Nothing, Bool, 1}` or a foreign-tag `ForwardDiff.Dual`, failing only at runtime
 
 - **location:** `src/models/metriplectic_relaxation.jl` `if !(val_d isa Real) || val_d isa Bool`
 - **evidence:** Because `ForwardDiff.Dual <: Real` and
@@ -1243,3 +1243,14 @@
   and `Cannot determine ordering of Dual tags ForwardDiff.Tag{Magnetohydrodynamics._RelaxDual1, Float64} and ForwardDiff.Tag{_OtherTagProbe, Float64}`).
 - **kind:** found late
 - **found:** 2026-12-21 (ForwardDiff.Dual relaxation AD, critic review)
+
+### K120 · Direct calls to internal `_eval_potential_flux` with narrower `X::NTuple{2, R}` narrow wider fields of `z` via `convert(R, z.*)`
+
+- **location:** `src/models/metriplectic_relaxation.jl` `_relax_dual1(convert(R, z.R), z0)`
+- **evidence:** `_eval_potential_flux(d::ConvexDissipationPotential{P, Nothing}, X::NTuple{2, R}, z)`
+  converts every field of `z` to `R = typeof(X[1])`, so a direct call with `X::NTuple{2, Float32}`
+  and a wider `Float64(1e40)` field in `z` narrows that field to `Float32` (`Inf32`), matching the
+  pre-existing `_ScalarDual{R}(z.*, z0)` conversion on base `554a2ea`. The sole `src/` caller
+  `_eval_cdp_residual!` passes `z_loc` already in precision `R`.
+- **kind:** found late
+- **found:** 2026-12-22 (ForwardDiff.Dual relaxation AD, verify-2 critic review)
