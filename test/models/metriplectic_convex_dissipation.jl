@@ -189,64 +189,8 @@ function _test_cdp_validation(::Type{T}) where {T <: AbstractFloat}
     # _SOLFluxLimiter hostile, non-power-of-2, subnormal, floatmax, Inf/NaN, and Dual checks
     _test_sol_limiter_extremes(T)
 
-    # Scalar dual/hyperdual NaN propagation, IEEE hypot, scaled inv/div/sqrt/cbrt/log/pow/abs2
-    SD = Magnetohydrodynamics._ScalarDual
-    SD2 = Magnetohydrodynamics._ScalarDual2
-    d1 = SD{T}(one(T), convert(T, 2))
-    @_check max(d1, convert(T, 0.5)) === d1
-    @_check min(d1, convert(T, 0.5)) === SD{T}(convert(T, 0.5), zero(T))
-    @_check max(convert(T, 0.5), d1) === d1
-    @_check min(convert(T, 0.5), d1) === SD{T}(convert(T, 0.5), zero(T))
-    @_check sqrt(SD{T}(zero(T), zero(T))) === SD{T}(zero(T), zero(T))
-    @_check SD{T}(zero(T), zero(T))^convert(T, 0.5) === SD{T}(zero(T), zero(T))
-    @_check isnan(abs(SD{T}(T(NaN), one(T))).val)
-    @_check isnan(min(SD{T}(T(NaN), one(T)), one(T)).val)
-    @_check isnan(max(SD{T}(T(NaN), one(T)), one(T)).val)
-    @_check isnan(min(one(T), SD{T}(T(NaN), one(T))).val)
-    @_check isnan(max(one(T), SD{T}(T(NaN), one(T))).val)
-    @_check isfinite(inv(SD{T}(floatmin(T), zero(T))).deriv)
-    p0_sd = SD{T}(zero(T), zero(T))^SD{T}(one(T), one(T))
-    @_check iszero(p0_sd.val) && iszero(p0_sd.deriv)
-    h_sd = hypot(SD{T}(convert(T, 3), one(T)), convert(T, 4))
-    @_check isapprox(h_sd.val, convert(T, 5); rtol = convert(T, 8) * eps(T))
-    @_check isapprox(h_sd.deriv, convert(T, 0.6); rtol = convert(T, 8) * eps(T))
-    h_in_sd = hypot(SD{T}(T(Inf), zero(T)), SD{T}(T(NaN), one(T)))
-    @_check h_in_sd.val == T(Inf) && iszero(h_in_sd.deriv)
-    @_check hypot(SD{T}(T(NaN), one(T)), SD{T}(-T(Inf), convert(T, 2))).val == T(Inf)
-    @_check isnan(hypot(SD{T}(one(T), zero(T)), SD{T}(T(NaN), one(T))).val)
-    @_check isnan(hypot(SD{T}(T(NaN), one(T)), SD{T}(one(T), zero(T))).val)
-
-    d2 = SD2{T}(one(T), convert(T, 2), convert(T, 3), convert(T, 4))
-    @_check max(d2, convert(T, 0.5)) === d2
-    @_check min(d2, convert(T, 0.5)) === SD2{T}(convert(T, 0.5), zero(T), zero(T), zero(T))
-    @_check sqrt(SD2{T}(zero(T), zero(T), zero(T), zero(T))) ===
-            SD2{T}(zero(T), zero(T), zero(T), zero(T))
-    @_check isnan(abs(SD2{T}(T(NaN), one(T), one(T), zero(T))).val)
-    @_check isnan(min(SD2{T}(T(NaN), one(T), one(T), zero(T)), one(T)).val)
-    @_check isnan(max(SD2{T}(T(NaN), one(T), one(T), zero(T)), one(T)).val)
-    @_check isfinite(inv(SD2{T}(floatmin(T), zero(T), zero(T), zero(T))).d12)
-    @_check isfinite(log(SD2{T}(floatmin(T), zero(T), zero(T), zero(T))).d12)
-    x_sm = T === Float32 ? 1.0f-15 : 1.0e-110
-    q_sm = SD2{T}(x_sm, one(T), zero(T), zero(T)) / SD2{T}(x_sm, zero(T), zero(T), zero(T))
-    @_check isfinite(q_sm.d12) && iszero(q_sm.d12)
-    h0_sd2 = hypot(
-        SD2{T}(zero(T), one(T), one(T), zero(T)), SD2{T}(zero(T), zero(T), zero(T), zero(T)))
-    @_check isfinite(h0_sd2.d1) && isfinite(h0_sd2.d2) && isfinite(h0_sd2.d12)
-    x_hi = T === Float32 ? 1.0f20 : 1.0e160
-    h_hi = hypot(
-        SD2{T}(x_hi, one(T), one(T), zero(T)), SD2{T}(zero(T), zero(T), zero(T), zero(T)))
-    @_check isfinite(h_hi.val) && h_hi.val == x_hi && h_hi.d1 == one(T) &&
-            h_hi.d2 == one(T) && iszero(h_hi.d12)
-    h_in_sd2 = hypot(
-        SD2{T}(T(Inf), zero(T), zero(T), zero(T)),
-        SD2{T}(T(NaN), one(T), one(T), zero(T)))
-    @_check h_in_sd2.val == T(Inf) && iszero(h_in_sd2.d1) && iszero(h_in_sd2.d2) &&
-            iszero(h_in_sd2.d12)
-    @_check isnan(hypot(
-        SD2{T}(one(T), zero(T), zero(T), zero(T)),
-        SD2{T}(T(NaN), one(T), one(T), zero(T))).val)
-
-    _test_scalardual_extremes(T, mR, mZ)
+    # Custom potential end-to-end edge checks, SOL cross-term checks, and setup guards
+    _test_cdp_custom_and_sol_guards(T, mR, mZ)
 
     # End-to-end NaN propagation in custom ConvexDissipationPotential using abs(z.varpi)
     mod_abs_ad = _make_model(
@@ -631,349 +575,13 @@ function _test_sol_limiter_extremes(::Type{T}) where {T <: AbstractFloat}
     return nothing
 end
 
-function _test_scalardual_extremes(::Type{T}, mR, mZ) where {T <: AbstractFloat}
+function _test_cdp_custom_and_sol_guards(::Type{T}, mR, mZ) where {T <: AbstractFloat}
     MHD = Magnetohydrodynamics
-    SD = MHD._ScalarDual
-    SD2 = MHD._ScalarDual2
+    fmax = floatmax(T)
+    eps_fm = eps(T)
+    e2_fm = -(eps_fm * eps_fm)
 
-    # 1. Base.:^ zero-base, constant b in {0, 1, 2}, variable b, n < 0, and extreme a^b
-    p0_sd_0 = SD{T}(zero(T), one(T))^zero(T)
-    @_check p0_sd_0.val == one(T) && iszero(p0_sd_0.deriv)
-    pnan_sd_0 = SD{T}(T(NaN), one(T))^zero(T)
-    @_check pnan_sd_0.val == one(T) && iszero(pnan_sd_0.deriv)
-    p0_sd_1 = SD{T}(zero(T), convert(T, 2))^one(T)
-    @_check iszero(p0_sd_1.val) && p0_sd_1.deriv == convert(T, 2)
-    p0_sd_2 = SD{T}(zero(T), convert(T, 3))^convert(T, 2)
-    @_check iszero(p0_sd_2.val) && iszero(p0_sd_2.deriv)
-    p_0_11 = SD{T}(zero(T), one(T))^SD{T}(one(T), one(T))
-    @_check iszero(p_0_11.val) && p_0_11.deriv == one(T)
-    p_0_01 = SD{T}(zero(T), zero(T))^SD{T}(zero(T), one(T))
-    @_check p_0_01.val == one(T) && p_0_01.deriv == -T(Inf)
-    p_0_m1 = SD{T}(zero(T), one(T))^SD{T}(-one(T), zero(T))
-    @_check p_0_m1.val == T(Inf) && p_0_m1.deriv == -T(Inf)
-
-    a0 = SD2{T}(zero(T), one(T), one(T), zero(T))
-    p2_0 = a0^zero(T)
-    @_check p2_0.val == one(T) && iszero(p2_0.d1) && iszero(p2_0.d2) && iszero(p2_0.d12)
-    p2_nan0 = SD2{T}(T(NaN), one(T), one(T), zero(T))^zero(T)
-    @_check p2_nan0.val == one(T) && iszero(p2_nan0.d1) && iszero(p2_nan0.d2) &&
-            iszero(p2_nan0.d12)
-    p2_1 = a0^SD2{T}(one(T), zero(T), zero(T), zero(T))
-    @_check iszero(p2_1.val) && p2_1.d1 == one(T) && p2_1.d2 == one(T) && iszero(p2_1.d12)
-    p2_inf1 = SD2{T}(one(T), T(Inf), one(T), zero(T))^one(T)
-    @_check p2_inf1.val == one(T) && p2_inf1.d1 == T(Inf) && p2_inf1.d2 == one(T) &&
-            iszero(p2_inf1.d12)
-    p2_2 = a0^convert(T, 2)
-    @_check iszero(p2_2.val) && iszero(p2_2.d1) && iszero(p2_2.d2) &&
-            p2_2.d12 == convert(T, 2)
-    p2_v2 = SD2{T}(zero(T), one(T), zero(T), zero(T))^SD2{T}(convert(T, 2), zero(T), one(T), zero(T))
-    @_check iszero(p2_v2.val) && iszero(p2_v2.d1) && iszero(p2_v2.d2) && iszero(p2_v2.d12)
-    p2_v2b = SD2{T}(zero(T), one(T), one(T), zero(T))^SD2{T}(convert(T, 2), zero(T), one(T), zero(T))
-    @_check iszero(p2_v2b.val) && iszero(p2_v2b.d1) && iszero(p2_v2b.d2) &&
-            p2_v2b.d12 == convert(T, 2)
-    p2_v3 = SD2{T}(zero(T), one(T), one(T), zero(T))^SD2{T}(convert(T, 3), one(T), one(T), zero(T))
-    @_check iszero(p2_v3.val) && iszero(p2_v3.d1) && iszero(p2_v3.d2) && iszero(p2_v3.d12)
-    p2_v05 = SD2{T}(zero(T), zero(T), zero(T), zero(T)) ^
-             SD2{T}(convert(T, 0.5), one(T), one(T), zero(T))
-    @_check iszero(p2_v05.val) && iszero(p2_v05.d1) && iszero(p2_v05.d2) &&
-            iszero(p2_v05.d12)
-
-    # Integer n < 0 at runtime (avoids negative power overflow in a^(n-1))
-    x_neg = T === Float32 ? 1.0f-15 : 1.0e-110
-    for n_neg in (-1, -2)
-        pn_sd0 = SD{T}(x_neg, zero(T))^n_neg
-        @_check isfinite(pn_sd0.val) && iszero(pn_sd0.deriv)
-        pn_sd = SD{T}(x_neg, x_neg)^n_neg
-        @_check isfinite(pn_sd.val) && isfinite(pn_sd.deriv)
-        @_check isapprox(
-            pn_sd.deriv, convert(T, n_neg) * pn_sd.val; rtol = convert(T, 16) * eps(T))
-        pn_sd2 = SD2{T}(x_neg, x_neg, x_neg, zero(T))^n_neg
-        @_check isfinite(pn_sd2.val) && isfinite(pn_sd2.d1) && isfinite(pn_sd2.d2) &&
-                isfinite(pn_sd2.d12)
-        @_check isapprox(
-            pn_sd2.d1, convert(T, n_neg) * pn_sd2.val; rtol = convert(T, 16) * eps(T))
-        @_check isapprox(
-            pn_sd2.d12, convert(T, n_neg * (n_neg - 1)) * pn_sd2.val;
-            rtol = convert(T, 16) * eps(T))
-    end
-    x_n3 = T === Float32 ? 1.0f-10 : 1.0e-80
-    n3 = -3
-    pn3 = SD2{T}(x_n3, x_n3, x_n3, zero(T))^n3
-    @_check isapprox(pn3.val, x_n3^(-3); rtol = convert(T, 16) * eps(T))
-    @_check isapprox(pn3.d12, convert(T, 12) * x_n3^(-3); rtol = convert(T, 32) * eps(T))
-
-    # Extreme positive-base power: SD2(1f-27, 1f-27, 1f-27, 0)^0.5 (and Float64 twin)
-    x_p05 = T === Float32 ? 1.0f-27 : 1.0e-220
-    p_p05 = SD2{T}(x_p05, x_p05, x_p05, zero(T))^convert(T, 0.5)
-    s_p05 = sqrt(SD2{T}(x_p05, x_p05, x_p05, zero(T)))
-    @_check isfinite(p_p05.d12) &&
-            isapprox(p_p05.d12, s_p05.d12; rtol = convert(T, 16) * eps(T))
-    @_check isfinite(s_p05.d12) &&
-            isapprox(s_p05.d12, convert(T, -0.25) * sqrt(x_p05); rtol = convert(T, 16) *
-                                                                        eps(T))
-
-    # General bivariate a^b vs exact BigFloat analytic partials (non-power-of-2)
-    av, a1, a2, a12 = convert(T, 2.3), convert(T, 0.7), convert(T, -1.1), convert(T, 0.4)
-    bv, b1, b2, b12 = convert(T, 1.7), convert(T, -0.5), convert(T, 0.9), convert(T, 0.2)
-    p_ab = SD2{T}(av, a1, a2, a12)^SD2{T}(bv, b1, b2, b12)
-    Ab, A1b, A2b, A12b = big(av), big(a1), big(a2), big(a12)
-    Bb, B1b, B2b, B12b = big(bv), big(b1), big(b2), big(b12)
-    pb_ref = Ab^Bb
-    lAb = log(Ab)
-    fab_a = Bb * Ab^(Bb - big(1))
-    fab_b = pb_ref * lAb
-    fab_aa = Bb * (Bb - big(1)) * Ab^(Bb - big(2))
-    fab_ab = Ab^(Bb - big(1)) * (big(1) + Bb * lAb)
-    fab_bb = pb_ref * lAb^2
-    d1_ref = T(fab_a * A1b + fab_b * B1b)
-    d2_ref = T(fab_a * A2b + fab_b * B2b)
-    d12_ref = T(
-        fab_a * A12b + fab_b * B12b + fab_aa * A1b * A2b +
-        fab_ab * (A1b * B2b + A2b * B1b) + fab_bb * B1b * B2b)
-    @_check isapprox(p_ab.val, T(pb_ref); rtol = convert(T, 8) * eps(T))
-    @_check isapprox(p_ab.d1, d1_ref; rtol = convert(T, 16) * eps(T))
-    @_check isapprox(p_ab.d2, d2_ref; rtol = convert(T, 16) * eps(T))
-    @_check isapprox(p_ab.d12, d12_ref; rtol = convert(T, 16) * eps(T))
-
-    # 2. Scaled / and inv without intermediate q * b.deriv or iv^3 overflow
-    hi1, lo1, d_b = T === Float32 ? (1.0f30, 1.0f10, 1.0f20) : (1.0e200, 1.0e100, 1.0e150)
-    q_sd = SD{T}(hi1, lo1) / SD{T}(lo1, d_b)
-    @_check isfinite(q_sd.val) && isfinite(q_sd.deriv)
-    @_check isapprox(q_sd.deriv, -(hi1 / lo1) * (d_b / lo1); rtol = convert(T, 16) * eps(T))
-    q_sd2 = SD2{T}(hi1, zero(T), zero(T), zero(T)) / SD2{T}(lo1, d_b, zero(T), zero(T))
-    @_check isfinite(q_sd2.val) && isfinite(q_sd2.d1) && iszero(q_sd2.d2) &&
-            iszero(q_sd2.d12)
-    @_check isapprox(q_sd2.d1, -(hi1 / lo1) * (d_b / lo1); rtol = convert(T, 16) * eps(T))
-
-    x_inv = T === Float32 ? 1.0f-20 : 1.0e-160
-    x_inv_d = T === Float32 ? 1.0f-30 : 1.0e-240
-    iv2 = inv(SD2{T}(x_inv, x_inv_d, x_inv_d, zero(T)))
-    @_check isfinite(iv2.d12) &&
-            isapprox(iv2.d12, convert(T, 2); rtol = convert(T, 16) * eps(T))
-    a0_i, ad_i = T === Float32 ? (1.0f15, 1.0f37) : (1.0e100, 1.0e270)
-    iv2_hi = inv(SD2{T}(a0_i, ad_i, ad_i, zero(T)))
-    @_check isfinite(iv2_hi.d12) &&
-            isapprox(iv2_hi.d12, T(big(2) * big(ad_i)^2 / big(a0_i)^3); rtol = convert(T, 16) *
-                                                                               eps(T))
-    iv1 = inv(SD{T}(x_inv, x_inv_d))
-    @_check isfinite(iv1.deriv) &&
-            isapprox(iv1.deriv, -T(big(x_inv_d) / big(x_inv)^2); rtol = convert(T, 16) *
-                                                                        eps(T))
-
-    # 3. Scaled sqrt, cbrt, log, log1p, hypot, abs2 at extreme scales
-    x_fm = convert(T, 0.7) * floatmax(T)
-    s_hi = sqrt(SD2{T}(x_fm, x_fm, x_fm, zero(T)))
-    @_check isfinite(s_hi.d12) &&
-            isapprox(s_hi.d12, convert(T, -0.25) * sqrt(x_fm); rtol = convert(T, 16) *
-                                                                      eps(T))
-    x_cb = T === Float32 ? 1.0f-25 : 1.0e-190
-    c_sm = cbrt(SD2{T}(x_cb, x_cb, x_cb, zero(T)))
-    @_check isfinite(c_sm.d12) &&
-            isapprox(c_sm.d12, convert(T, -2) / convert(T, 9) * cbrt(x_cb); rtol = convert(T, 16) *
-                                                                                   eps(T))
-    x_lg, d1_lg, d2_lg = T === Float32 ? (1.0f-25, 1.0f20, 1.0f-35) :
-                         (1.0e-200, 1.0e150, 1.0e-250)
-    lg_ex = log(SD2{T}(x_lg, d1_lg, d2_lg, zero(T)))
-    @_check isfinite(lg_ex.d12) &&
-            isapprox(lg_ex.d12, -T(big(d1_lg) * big(d2_lg) / big(x_lg)^2); rtol = convert(T, 16) *
-                                                                                  eps(T))
-    lp_ex = log1p(SD2{T}(convert(T, 3.1e-8), convert(T, 0.7), convert(T, -0.3), zero(T)))
-    @_check isfinite(lp_ex.d12)
-
-    h_sm, hd1, hd2 = T === Float32 ? (1.0f-30, 1.0f10, 1.0f-30) :
-                     (1.0e-200, 1.0e150, 1.0e-200)
-    h_asym = hypot(SD2{T}(h_sm, zero(T), zero(T), zero(T)), SD2{T}(h_sm, hd1, hd2, zero(T)))
-    @_check isfinite(h_asym.val) && isfinite(h_asym.d1) && isfinite(h_asym.d2) &&
-            isfinite(h_asym.d12)
-    @_check isapprox(
-        h_asym.d12, convert(T, 0.5) * hd1 / sqrt(convert(T, 2)); rtol = convert(T, 16) *
-                                                                        eps(T))
-
-    ab_sd = abs2(SD{T}(x_fm, convert(T, 1e-10)))
-    @_check isfinite(ab_sd.deriv) &&
-            isapprox(ab_sd.deriv, convert(T, 2e-10) * x_fm; rtol = convert(T, 16) * eps(T))
-    @_check iszero(abs2(SD{T}(T(Inf), zero(T))).deriv)
-    ab_sd2 = abs2(SD2{T}(x_fm, convert(T, 1e-10), convert(T, 1e-10), zero(T)))
-    @_check isfinite(ab_sd2.d1) && isfinite(ab_sd2.d2) && isfinite(ab_sd2.d12)
-    ab_inf2 = abs2(SD2{T}(T(Inf), zero(T), zero(T), zero(T)))
-    @_check iszero(ab_inf2.d1) && iszero(ab_inf2.d2) && iszero(ab_inf2.d12)
-
-    # 3b. Hostile-scale sweep (subnormal, floatmin, 1e+-8 non-power-of-2, 0.8*floatmax)
-    for xv in (
-        nextfloat(zero(T)), floatmin(T),
-        convert(T, 3.1e-8), convert(T, 3.1e8), convert(T, 0.8) * floatmax(T)
-    )
-        yv = convert(T, 4.7e-8)
-        sd_x = SD{T}(xv, xv)
-        sd2_x = SD2{T}(xv, xv, xv, zero(T))
-        @_check isfinite(sqrt(sd_x).val) && isfinite(sqrt(sd_x).deriv)
-        @_check isfinite(sqrt(sd2_x).val) && isfinite(sqrt(sd2_x).d12)
-        @_check isfinite(cbrt(sd_x).val) && isfinite(cbrt(sd_x).deriv)
-        @_check isfinite(cbrt(sd2_x).val) && isfinite(cbrt(sd2_x).d12)
-        @_check isfinite(log(sd_x).val) &&
-                isapprox(log(sd_x).deriv, one(T); rtol = convert(T, 16) * eps(T))
-        @_check isfinite(log(sd2_x).val) &&
-                isapprox(log(sd2_x).d12, -one(T); rtol = convert(T, 16) * eps(T))
-        q_xx = sd2_x / SD2{T}(xv, zero(T), zero(T), zero(T))
-        @_check isapprox(q_xx.val, one(T); rtol = convert(T, 8) * eps(T)) &&
-                isapprox(q_xx.d1, one(T); rtol = convert(T, 8) * eps(T)) && iszero(q_xx.d12)
-        h_xy = hypot(sd2_x, SD2{T}(yv, zero(T), yv, zero(T)))
-        @_check isfinite(h_xy.val) && isfinite(h_xy.d1) && isfinite(h_xy.d2) &&
-                isfinite(h_xy.d12)
-    end
-
-    # 3c. Extreme |a|/|b| ratio in _ScalarDual/_ScalarDual2 hypot and single-Inf tangents
-    hr_sm, hr_hi, hr_da, hr_exp = T === Float32 ?
-                                  (1.0f-30, 1.0f30, 1.0f35, 1.0f-25) :
-                                  (1.0e-200, 1.0e200, 1.0e250, 1.0e-150)
-    for sgn in (one(T), -one(T))
-        hs1 = hypot(SD{T}(sgn * hr_sm, hr_da), SD{T}(hr_hi, zero(T)))
-        @_check hs1.val == hr_hi &&
-                isapprox(hs1.deriv, sgn * hr_exp; rtol = convert(T, 8) * eps(T))
-        hs1_sw = hypot(SD{T}(hr_hi, zero(T)), SD{T}(sgn * hr_sm, hr_da))
-        @_check hs1_sw.val == hr_hi &&
-                isapprox(hs1_sw.deriv, sgn * hr_exp; rtol = convert(T, 8) * eps(T))
-        hs2 = hypot(
-            SD2{T}(sgn * hr_sm, hr_da, zero(T), hr_da),
-            SD2{T}(hr_hi, zero(T), zero(T), zero(T)))
-        @_check hs2.val == hr_hi &&
-                isapprox(hs2.d1, sgn * hr_exp; rtol = convert(T, 8) * eps(T)) &&
-                iszero(hs2.d2) &&
-                isapprox(hs2.d12, sgn * hr_exp; rtol = convert(T, 8) * eps(T))
-        hs2_sw = hypot(
-            SD2{T}(hr_hi, zero(T), zero(T), zero(T)),
-            SD2{T}(sgn * hr_sm, hr_da, zero(T), hr_da))
-        @_check hs2_sw.val == hr_hi &&
-                isapprox(hs2_sw.d1, sgn * hr_exp; rtol = convert(T, 8) * eps(T)) &&
-                iszero(hs2_sw.d2) &&
-                isapprox(hs2_sw.d12, sgn * hr_exp; rtol = convert(T, 8) * eps(T))
-    end
-    h_inf_nan1 = hypot(
-        SD2{T}(T(Inf), one(T), zero(T), zero(T)),
-        SD2{T}(T(NaN), T(NaN), T(Inf), zero(T)))
-    @_check h_inf_nan1.val == T(Inf) && h_inf_nan1.d1 == one(T) &&
-            iszero(h_inf_nan1.d2) && iszero(h_inf_nan1.d12)
-    h_inf_nan2 = hypot(
-        SD2{T}(T(NaN), T(NaN), T(Inf), zero(T)),
-        SD2{T}(-T(Inf), one(T), convert(T, 2), convert(T, 3)))
-    @_check h_inf_nan2.val == T(Inf) && h_inf_nan2.d1 == -one(T) &&
-            h_inf_nan2.d2 == -convert(T, 2) && h_inf_nan2.d12 == -convert(T, 3)
-    h_both_inf = hypot(
-        SD2{T}(T(Inf), one(T), zero(T), zero(T)),
-        SD2{T}(-T(Inf), zero(T), one(T), zero(T)))
-    @_check h_both_inf.val == T(Inf) &&
-            isapprox(h_both_inf.d1, inv(sqrt(convert(T, 2))); rtol = convert(T, 8) *
-                                                                     eps(T)) &&
-            isapprox(h_both_inf.d2, -inv(sqrt(convert(T, 2))); rtol = convert(T, 8) *
-                                                                      eps(T)) &&
-            iszero(h_both_inf.d12)
-    h_0inf = hypot(SD{T}(zero(T), T(Inf)), SD{T}(one(T), zero(T)))
-    @_check h_0inf.val == one(T) && iszero(h_0inf.deriv)
-    @_check isnan(hypot(SD{T}(zero(T), T(NaN)), SD{T}(one(T), zero(T))).deriv)
-
-    # 3d. 0 * Inf zero-tangent guards and NaN propagation in /, inv, ^
-    q1_inf = SD{T}(one(T), zero(T)) / SD{T}(T(Inf), one(T))
-    @_check iszero(q1_inf.val) && iszero(q1_inf.deriv)
-    q2_inf = SD2{T}(one(T), zero(T), zero(T), zero(T)) /
-             SD2{T}(T(Inf), one(T), one(T), zero(T))
-    @_check iszero(q2_inf.val) && iszero(q2_inf.d1) && iszero(q2_inf.d2) &&
-            iszero(q2_inf.d12)
-    iv2_inf = inv(SD2{T}(T(Inf), zero(T), one(T), zero(T)))
-    @_check iszero(iv2_inf.val) && iszero(iv2_inf.d1) && iszero(iv2_inf.d2) &&
-            iszero(iv2_inf.d12)
-    @_check isnan((SD{T}(T(NaN), zero(T)) / SD{T}(one(T), one(T))).deriv)
-    @_check isnan((SD2{T}(T(NaN), zero(T), zero(T), zero(T)) /
-                   SD2{T}(one(T), one(T), zero(T), zero(T))).d1)
-    @_check isnan(inv(SD2{T}(one(T), T(NaN), zero(T), zero(T))).d12)
-    @_check isnan((SD2{T}(one(T), T(NaN), zero(T), zero(T))^convert(T, 3)).d12)
-
-    # 3e. Base.:^ p1 halving fallback (underflow & overflow), 0^b scaled products,
-    #     clamped Int128 exponents, and direct n < 0 (including typemin(Int))
-    px_sm, pd_sd, p_sd_exp, pd_sd2, p_sd2_exp = T === Float32 ?
-                                                (1.0f-30, 1.0f35, 3.0f-25, 1.0f20, 6.0f10) :
-                                                (
-        1.0e-200, 1.0e250, 3.0e-150, 1.0e150, 6.0e100)
-    p_uf_sd = SD{T}(px_sm, pd_sd)^convert(T, 3)
-    @_check isapprox(p_uf_sd.deriv, p_sd_exp; rtol = convert(T, 16) * eps(T))
-    p_uf_sd_neg = SD{T}(-px_sm, pd_sd)^convert(T, 3)
-    @_check isapprox(p_uf_sd_neg.deriv, p_sd_exp; rtol = convert(T, 16) * eps(T))
-    px_neg4, pd_neg4, p_neg4_exp = T === Float32 ?
-                                   (-1.0f-20, 1.0f30, -4.0f-30) :
-                                   (-1.0e-120, 1.0e200, -4.0e-160)
-    p_uf_neg4 = SD{T}(px_neg4, pd_neg4)^convert(T, 4)
-    @_check isapprox(p_uf_neg4.deriv, p_neg4_exp; rtol = convert(T, 16) * eps(T))
-    p_uf_sd2 = SD2{T}(px_sm, pd_sd2, pd_sd2, zero(T))^convert(T, 3)
-    @_check isapprox(p_uf_sd2.d12, p_sd2_exp; rtol = convert(T, 16) * eps(T))
-    p_uf_sd2_var = SD2{T}(px_sm, pd_sd2, pd_sd2, zero(T))^SD2{T}(
-        convert(T, 3), zero(T), one(T), zero(T))
-    @_check isapprox(p_uf_sd2_var.d12, p_sd2_exp; rtol = convert(T, 16) * eps(T))
-
-    px_ov, pd_tiny, p_ov_d1 = T === Float32 ?
-                              (1.0f30, 1.0f-25, 2.5f20) :
-                              (1.0e220, 1.0e-180, 2.5e150)
-    p_ov_zero = SD2{T}(px_ov, one(T), zero(T), zero(T))^convert(T, 2.5)
-    @_check p_ov_zero.val == T(Inf) && p_ov_zero.d1 == T(Inf) &&
-            iszero(p_ov_zero.d2) && iszero(p_ov_zero.d12)
-    p_ov_fin = SD2{T}(px_ov, pd_tiny, zero(T), zero(T))^convert(T, 2.5)
-    @_check p_ov_fin.val == T(Inf) &&
-            isapprox(p_ov_fin.d1, p_ov_d1; rtol = convert(T, 16) * eps(T)) &&
-            iszero(p_ov_fin.d2) && iszero(p_ov_fin.d12)
-    p_inf_i = SD2{T}(T(Inf), one(T), zero(T), zero(T))^3
-    @_check p_inf_i.val == T(Inf) && p_inf_i.d1 == T(Inf) &&
-            iszero(p_inf_i.d2) && iszero(p_inf_i.d12)
-    p_inf_f = SD2{T}(T(Inf), one(T), zero(T), zero(T))^convert(T, 3)
-    @_check p_inf_f.val == T(Inf) && p_inf_f.d1 == T(Inf) &&
-            iszero(p_inf_f.d2) && iszero(p_inf_f.d12)
-    p_inf_both = SD2{T}(T(Inf), one(T), one(T), zero(T))^convert(T, 3)
-    @_check p_inf_both.val == T(Inf) && p_inf_both.d1 == T(Inf) &&
-            p_inf_both.d2 == T(Inf) && p_inf_both.d12 == T(Inf)
-
-    sm_0b = T === Float32 ? 1.0f-25 : 1.0e-180
-    p_z_c = SD2{T}(zero(T), sm_0b, sm_0b, zero(T))^convert(T, 1.5)
-    @_check p_z_c.d12 == T(Inf)
-    p_z_v = SD2{T}(zero(T), sm_0b, sm_0b, zero(T))^SD2{T}(
-        convert(T, 1.5), zero(T), one(T), zero(T))
-    @_check p_z_v.d12 == T(Inf)
-    p_z_ab = SD2{T}(zero(T), sm_0b, zero(T), zero(T))^SD2{T}(
-        convert(T, 0.5), zero(T), sm_0b, zero(T))
-    @_check p_z_ab.d12 == -T(Inf)
-    p_z_bb = SD2{T}(zero(T), zero(T), zero(T), zero(T))^SD2{T}(
-        -one(T), sm_0b, sm_0b, zero(T))
-    @_check p_z_bb.d12 == T(Inf)
-
-    p_tm1 = SD{T}(convert(T, 2), one(T))^typemax(Int)
-    @_check p_tm1.val == T(Inf) && p_tm1.deriv == T(Inf)
-    p_tm0 = SD{T}(convert(T, 0.5), one(T))^typemax(Int)
-    @_check iszero(p_tm0.val) && iszero(p_tm0.deriv)
-    p_tm2 = SD2{T}(convert(T, 2), one(T), one(T), zero(T))^typemax(Int)
-    @_check p_tm2.val == T(Inf) && p_tm2.d1 == T(Inf) &&
-            p_tm2.d2 == T(Inf) && p_tm2.d12 == T(Inf)
-    p_tm2_z = SD2{T}(convert(T, 2), one(T), zero(T), zero(T))^typemax(Int)
-    @_check p_tm2_z.val == T(Inf) && p_tm2_z.d1 == T(Inf) &&
-            iszero(p_tm2_z.d2) && iszero(p_tm2_z.d12)
-
-    p_tmin1 = SD{T}(convert(T, 2), one(T))^typemin(Int)
-    @_check iszero(p_tmin1.val) && iszero(p_tmin1.deriv)
-    p_tmin1h = SD{T}(convert(T, 0.5), one(T))^typemin(Int)
-    @_check p_tmin1h.val == T(Inf) && p_tmin1h.deriv == -T(Inf)
-    p_tmin2 = SD2{T}(convert(T, 2), one(T), one(T), zero(T))^typemin(Int)
-    @_check iszero(p_tmin2.val) && iszero(p_tmin2.d1) &&
-            iszero(p_tmin2.d2) && iszero(p_tmin2.d12)
-    p_tmin2h = SD2{T}(convert(T, 0.5), one(T), one(T), zero(T))^typemin(Int)
-    @_check p_tmin2h.val == T(Inf) && p_tmin2h.d1 == -T(Inf) &&
-            p_tmin2h.d2 == -T(Inf) && p_tmin2h.d12 == T(Inf)
-
-    a_neg, da_neg, exp_m2, exp_m3 = T === Float32 ?
-                                    (1.0f10, 1.0f35, 6.0f30, 1.2f21) :
-                                    (1.0e50, 1.0e250, 6.0e300, 1.2e251)
-    sd2_neg = SD2{T}(a_neg, da_neg, da_neg, zero(T))
-    for (n_neg, exp_d12) in ((-2, exp_m2), (-3, exp_m3))
-        pn_neg = sd2_neg^n_neg
-        @_check isfinite(pn_neg.d12) &&
-                isapprox(pn_neg.d12, exp_d12; rtol = convert(T, 16) * eps(T))
-    end
-
-    # 4. End-to-end ConvexDissipationPotential with X[1]^one(T) at equilibrium (X = 0)
+    # 1. End-to-end ConvexDissipationPotential with X[1]^one(T) at equilibrium (X = 0)
     mod_x1 = _make_model(
         mR, mZ, 2;
         dissipation = ConvexDissipationPotential(_TestCustomPot(:pow1, convert(T, 0.01), zero(T))))
@@ -990,20 +598,7 @@ function _test_scalardual_extremes(::Type{T}, mR, mZ) where {T <: AbstractFloat}
         one(T), zero(T), one(T), zero(T))
     @_check isfinite(djr_p1s) && isfinite(djz_p1s)
 
-    # 5. _ScalarDual2 fma fused primal + end-to-end custom potential fused cancellation
-    fmax = floatmax(T)
-    fma_sd2 = fma(
-        SD2{T}(fmax, zero(T), zero(T), zero(T)),
-        SD2{T}(convert(T, 2), one(T), zero(T), zero(T)),
-        SD2{T}(-fmax, zero(T), zero(T), zero(T)))
-    @_check fma_sd2.val == fmax && fma_sd2.d1 == fmax &&
-            iszero(fma_sd2.d2) && iszero(fma_sd2.d12)
-    fma_all = fma(
-        SD2{T}(convert(T, 3), convert(T, 2), convert(T, 5), convert(T, 7)),
-        SD2{T}(convert(T, 4), convert(T, 11), convert(T, 13), convert(T, 17)),
-        SD2{T}(convert(T, 19), convert(T, 23), convert(T, 29), convert(T, 31)))
-    @_check fma_all.val == convert(T, 31) && fma_all.d1 == convert(T, 64) &&
-            fma_all.d2 == convert(T, 88) && fma_all.d12 == convert(T, 191)
+    # 2. End-to-end custom potential fused FMA cancellation (:fma_cancel, :fma_abs2, :fma_cancel_e)
     cdp_fma = ConvexDissipationPotential(_TestCustomPot(:fma_cancel, zero(T), zero(T)))
     z_pt_fma = (;
         R = convert(T, 10.0), Z = zero(T), m = convert(T, 100.0),
@@ -1024,42 +619,6 @@ function _test_scalardual_extremes(::Type{T}, mR, mZ) where {T <: AbstractFloat}
             isapprox(dJR_fj, convert(T, 1.4); rtol = convert(T, 8) * eps(T)) &&
             isapprox(dJZ_fj, -convert(T, 0.6); rtol = convert(T, 8) * eps(T))
 
-    # Scaled _ScalarDual / _ScalarDual2 fma derivative accumulation avoids premature overflow
-    fma_sd1_a = fma(
-        SD{T}(fmax, zero(T)),
-        SD{T}(convert(T, 0.5625), convert(T, 1.5)),
-        SD{T}(-convert(T, 0.28125) * fmax, -convert(T, 0.75) * fmax))
-    @_check isfinite(fma_sd1_a.val) && isfinite(fma_sd1_a.deriv) &&
-            isapprox(fma_sd1_a.deriv, convert(T, 0.75) * fmax; rtol = convert(T, 8) *
-                                                                      eps(T))
-    fma_sd1_b = fma(
-        SD{T}(convert(T, 0.5625), convert(T, 1.5)),
-        SD{T}(fmax, zero(T)),
-        SD{T}(-convert(T, 0.28125) * fmax, -convert(T, 0.75) * fmax))
-    @_check isfinite(fma_sd1_b.val) && isfinite(fma_sd1_b.deriv) &&
-            isapprox(fma_sd1_b.deriv, convert(T, 0.75) * fmax; rtol = convert(T, 8) *
-                                                                      eps(T))
-    fma_sd2_d12 = fma(
-        SD2{T}(fmax, zero(T), zero(T), zero(T)),
-        SD2{T}(convert(T, 0.0625), convert(T, 0.5), convert(T, 0.5), convert(T, 2)),
-        SD2{T}(-convert(T, 0.03125) * fmax, -convert(T, 0.25) * fmax,
-            -convert(T, 0.25) * fmax, -fmax))
-    @_check isfinite(fma_sd2_d12.val) && isfinite(fma_sd2_d12.d1) &&
-            isfinite(fma_sd2_d12.d2) && isfinite(fma_sd2_d12.d12) &&
-            isapprox(fma_sd2_d12.d12, fmax; rtol = convert(T, 8) * eps(T))
-    fma_sd2_sw = fma(
-        SD2{T}(convert(T, 0.0625), convert(T, 0.5), convert(T, 0.5), convert(T, 2)),
-        SD2{T}(fmax, zero(T), zero(T), zero(T)),
-        SD2{T}(-convert(T, 0.03125) * fmax, -convert(T, 0.25) * fmax,
-            -convert(T, 0.25) * fmax, -fmax))
-    @_check isfinite(fma_sd2_sw.d12) &&
-            isapprox(fma_sd2_sw.d12, fmax; rtol = convert(T, 8) * eps(T))
-    fma_sd2_cross = fma(
-        SD2{T}(zero(T), fmax, fmax, zero(T)),
-        SD2{T}(zero(T), one(T), one(T), zero(T)),
-        SD2{T}(zero(T), zero(T), zero(T), -fmax))
-    @_check isfinite(fma_sd2_cross.d12) &&
-            isapprox(fma_sd2_cross.d12, fmax; rtol = convert(T, 8) * eps(T))
     cdp_fma2 = ConvexDissipationPotential(_TestCustomPot(:fma_abs2, zero(T), zero(T)))
     JR_fa75, JZ_fa75 = MHD._eval_potential_flux(
         cdp_fma2, (convert(T, 0.75), zero(T)), z_pt_fma)
@@ -1075,45 +634,7 @@ function _test_scalardual_extremes(::Type{T}, mR, mZ) where {T <: AbstractFloat}
             iszero(dJZ_fa25) &&
             isapprox(JR_fa25, convert(T, 0.25); rtol = convert(T, 8) * eps(T)) &&
             isapprox(dJR_fa25, one(T); rtol = convert(T, 8) * eps(T))
-    # Exact FMA cancellation of (1 + eps) * (1 - eps) - 1 == -eps^2 in both argument orders
-    eps_fm = eps(T)
-    e2_fm = -(eps_fm * eps_fm)
-    f1_a = fma(
-        SD{T}(one(T) + eps_fm, zero(T)),
-        SD{T}(one(T) - eps_fm, one(T) - eps_fm),
-        SD{T}(-one(T), -one(T)))
-    f1_b = fma(
-        SD{T}(one(T) - eps_fm, one(T) - eps_fm),
-        SD{T}(one(T) + eps_fm, zero(T)),
-        SD{T}(-one(T), -one(T)))
-    @_check f1_a.deriv == e2_fm && f1_b.deriv == e2_fm
-    f2_a = fma(
-        SD2{T}(one(T) + eps_fm, zero(T), zero(T), zero(T)),
-        SD2{T}(one(T) - eps_fm, one(T) - eps_fm, one(T) - eps_fm, one(T) - eps_fm),
-        SD2{T}(-one(T), -one(T), -one(T), -one(T)))
-    f2_b = fma(
-        SD2{T}(one(T) - eps_fm, one(T) - eps_fm, one(T) - eps_fm, one(T) - eps_fm),
-        SD2{T}(one(T) + eps_fm, zero(T), zero(T), zero(T)),
-        SD2{T}(-one(T), -one(T), -one(T), -one(T)))
-    @_check f2_a.d1 == e2_fm && f2_a.d2 == e2_fm && f2_a.d12 == e2_fm &&
-            f2_b.d1 == e2_fm && f2_b.d2 == e2_fm && f2_b.d12 == e2_fm
-    # Symmetric cancellation with large cancelling products + small c, tiny b2, and two-varying multiplicands
-    scale_fm = T === Float64 ? convert(T, 1.0e20) : convert(T, 1.0e10)
-    r_cancel1 = fma(
-        SD{T}(convert(T, 2), scale_fm),
-        SD{T}(convert(T, 2), -scale_fm),
-        SD{T}(zero(T), one(T)))
-    @_check r_cancel1.deriv == one(T)
-    r_cancel2 = fma(
-        SD2{T}(zero(T), one(T), zero(T), scale_fm),
-        SD2{T}(convert(T, 2), zero(T), -convert(T, 2) * scale_fm, zero(T)),
-        SD2{T}(zero(T), zero(T), zero(T), one(T)))
-    @_check r_cancel2.d12 == one(T)
-    r_cancel3 = fma(
-        SD2{T}(convert(T, 2), zero(T), zero(T), scale_fm),
-        SD2{T}(convert(T, 2), zero(T), zero(T), -scale_fm),
-        SD2{T}(zero(T), zero(T), zero(T), one(T)))
-    @_check r_cancel3.d12 == one(T)
+
     cdp_fma_e = ConvexDissipationPotential(_TestCustomPot(:fma_cancel_e, zero(T), zero(T)))
     _, _, dJR_fe, dJZ_fe = MHD._eval_potential_flux_jvp(
         cdp_fma_e, zero(T), zero(T), zero(T), one(T),
@@ -1121,67 +642,8 @@ function _test_scalardual_extremes(::Type{T}, mR, mZ) where {T <: AbstractFloat}
         zero(T), zero(T), zero(T), zero(T), zero(T), zero(T),
         one(T), zero(T), one(T), zero(T))
     @_check isapprox(dJR_fe, e2_fm; rtol = convert(T, 8) * eps_fm) && iszero(dJZ_fe)
-    # Exact scaled TwoProd + Shewchuk expansion edge cases (tiny b2, fmax cancellation, diff == prec+1, top-down compress, signed zero, Inf/NaN)
-    tiny_b2 = ldexp(one(T), -110)
-    r_tiny_b2 = MHD._sd_fma_3_sc(
-        one(T) - eps_fm, one(T) + eps_fm, one(T) - eps_fm, tiny_b2, -one(T))
-    ref_tiny_b2 = T(big(one(T) - eps_fm) * big(one(T) + eps_fm) +
-                    big(one(T) - eps_fm) * big(tiny_b2) - big(one(T)))
-    @_check isapprox(r_tiny_b2, ref_tiny_b2; rtol = convert(T, 8) * eps_fm, atol = zero(T))
-    @_check MHD._sd_fma_3_sc(fmax, one(T), convert(T, 0.5), one(T), -fmax) ==
-            convert(T, 0.5)
-    @_check MHD._sd_fma_3_sc(convert(T, 0.5), one(T), fmax, one(T), -fmax) ==
-            convert(T, 0.5)
-    @_check MHD._sd_fma_3_sc(fmax, one(T), floatmin(T), one(T), -fmax) == floatmin(T)
-    @_check MHD._sd_fma_3_sc(fmax, fmax, -fmax, fmax, one(T)) == one(T)
-    @_check MHD._sd_fma_3_sc(
-        one(T), one(T), -convert(T, 0.75), ldexp(one(T), -precision(T)), zero(T)) ==
-            prevfloat(one(T))
-    @_check MHD._sd_fma_3_sc(
-        one(T), one(T), eps_fm / convert(T, 2), one(T), -one(T)) ==
-            eps_fm / convert(T, 2)
-    p2_td = ldexp(one(T), precision(T)) + convert(T, 2)
-    @_check MHD._sd_fma_3_sc(
-        one(T) - eps_fm, -(one(T) - eps_fm / convert(T, 2)),
-        one(T) - eps_fm, -p2_td, p2_td) == one(T) + convert(T, 3) * eps_fm
-    @_check MHD._sd_fma_3_sc(
-        eps_fm / convert(T, 4), one(T), -(one(T) - eps_fm / convert(T, 2)), one(T),
-        one(T)) == convert(T, 0.75) * eps_fm
-    ref_fmax_e2 = T(big(one(T) + eps_fm) * big(fmax * (one(T) - eps_fm)) - big(fmax))
-    @_check isapprox(
-        MHD._sd_fma_5_sc(zero(T), zero(T), one(T) + eps_fm, fmax * (one(T) - eps_fm),
-            zero(T), zero(T), zero(T), zero(T), -fmax),
-        ref_fmax_e2; rtol = convert(T, 8) * eps_fm, atol = zero(T))
-    m_zneg, _ = MHD._sd_fma_sc(
-        MHD._sd_sc(-zero(T))..., MHD._sd_sc(one(T))..., MHD._sd_sc(-zero(T))...)
-    m_zpos, _ = MHD._sd_fma_sc(
-        MHD._sd_sc(-zero(T))..., MHD._sd_sc(one(T))..., MHD._sd_sc(zero(T))...)
-    @_check iszero(m_zneg) && signbit(m_zneg) && iszero(m_zpos) && !signbit(m_zpos)
-    @_check isnan(MHD._sd_fma_3_sc(T(Inf), zero(T), one(T), one(T), zero(T))) &&
-            MHD._sd_fma_3_sc(T(Inf), one(T), one(T), one(T), zero(T)) == T(Inf) &&
-            isnan(MHD._sd_fma_3_sc(T(Inf), one(T), -T(Inf), one(T), zero(T)))
 
-    # 6. _ScalarDual2 sqrt/cbrt/log/log1p inactive direction guard (Inf*0 -> 0, NaN propagates)
-    for x_inf in (
-        SD2{T}(one(T), T(Inf), zero(T), zero(T)),
-        SD2{T}(one(T), zero(T), T(Inf), zero(T))
-    )
-        for fn in (sqrt, cbrt, log, log1p)
-            r_inf = fn(x_inf)
-            @_check iszero(r_inf.d12)
-        end
-    end
-    for x_nan in (
-        SD2{T}(one(T), T(NaN), zero(T), zero(T)),
-        SD2{T}(one(T), zero(T), T(NaN), zero(T))
-    )
-        for fn in (sqrt, cbrt, log, log1p)
-            r_nan = fn(x_nan)
-            @_check isnan(r_nan.d12)
-        end
-    end
-
-    # 7. SOL flux limiter cross-term cancellation before unit-vector normalization
+    # 3. SOL flux limiter cross-term cancellation before unit-vector normalization
     kappa_rad = T === Float64 ? 1.0e20 : 1.0f12
     lim_rad = MHD._SOLFluxLimiter{T}(kappa_rad, one(T))
     XR_r, XZ_r = one(T), convert(T, 14)
@@ -1261,22 +723,126 @@ function _test_scalardual_extremes(::Type{T}, mR, mZ) where {T <: AbstractFloat}
                 isapprox(ForwardDiff.value(dJZ_du), dJZ_sc; rtol = convert(T, 16) * eps(T))
     end
 
-    # 8. Custom potential / gradient dual-signature setup guards and constant callbacks
+    # 4. Custom potential / gradient dual-signature setup guards and constant callbacks
     _check_throws(
-        r"^ArgumentError: ConvexDissipationPotential: potential\(X, z\) must accept generic Number \(dual\)",
+        r"^ArgumentError: ConvexDissipationPotential: potential\(X, z\) must accept generic Real or Number \(ForwardDiff\.Dual\).*ForwardDiff\.Dual",
         () -> _make_model(
             mR, mZ, 2; dissipation = ConvexDissipationPotential(_TestConcretePot{T}())))
     _check_throws(
-        r"^ArgumentError: ConvexDissipationPotential: potential\(X, z\) must accept generic Number \(hyperdual\)",
+        r"^ArgumentError: ConvexDissipationPotential: potential\(X, z\) must accept generic Real or Number \(nested ForwardDiff\.Dual\).*nested ForwardDiff\.Dual",
         () -> _make_model(
             mR, mZ, 2; dissipation = ConvexDissipationPotential(_TestDualOnlyPot{T}())))
     _check_throws(
-        r"^ArgumentError: ConvexDissipationPotential: gradient\(X, z\) must accept generic Number \(dual\)",
+        r"^ArgumentError: ConvexDissipationPotential: gradient\(X, z\) must accept generic Real or Number \(ForwardDiff\.Dual\).*ForwardDiff\.Dual",
         () -> _make_model(
             mR, mZ, 2;
             dissipation = ConvexDissipationPotential(
                 _TestCustomPot(:quartic, convert(T, 0.01), convert(T, 0.02));
                 gradient = _TestConcreteGrad{T}())))
+    re_pot_d1 = r"^ArgumentError: ConvexDissipationPotential: potential\(X, z\) must return a compatible non-Bool Real or ForwardDiff\.Dual scalar on dual inputs"
+    re_pot_d2 = r"^ArgumentError: ConvexDissipationPotential: potential\(X, z\) must return a compatible non-Bool Real or nested ForwardDiff\.Dual scalar on nested dual inputs"
+    re_grad_d1 = r"^ArgumentError: ConvexDissipationPotential: gradient\(X, z\) must return a 2-tuple of compatible non-Bool Real or ForwardDiff\.Dual scalars on dual inputs"
+    _check_throws(
+        re_pot_d1,
+        () -> _make_model(
+            mR, mZ, 2; dissipation = ConvexDissipationPotential(_TestBoolDualPot{T}())))
+    _check_throws(
+        re_pot_d2,
+        () -> _make_model(
+            mR, mZ, 2; dissipation = ConvexDissipationPotential(_TestBoolHDualPot{T}())))
+    _check_throws(
+        re_grad_d1,
+        () -> _make_model(
+            mR, mZ, 2;
+            dissipation = ConvexDissipationPotential(
+                _TestCustomPot(:quartic, convert(T, 0.01), convert(T, 0.02));
+                gradient = _TestBoolDualGrad{T}(false))))
+    _check_throws(
+        re_grad_d1,
+        () -> _make_model(
+            mR, mZ, 2;
+            dissipation = ConvexDissipationPotential(
+                _TestCustomPot(:quartic, convert(T, 0.01), convert(T, 0.02));
+                gradient = _TestBoolDualGrad{T}(true))))
+
+    # Incompatible ForwardDiff.Dual outputs rejected at setup on potential (1st/2nd order) and gradient (both components)
+    T1_cdp = MHD._relax_dual1_tag(T)
+    T2_cdp = MHD._relax_dual2_tag(T)
+    FT_cdp = typeof(ForwardDiff.Tag(_TestCustomPot, T))
+    bad_duals_d1 = (
+        ForwardDiff.Dual(zero(T), zero(T)),
+        ForwardDiff.Dual(true, false),
+        ForwardDiff.Dual{FT_cdp, T, 1}(zero(T), ForwardDiff.Partials((zero(T),))),
+        ForwardDiff.Dual{T1_cdp, Bool, 1}(true, ForwardDiff.Partials((false,))),
+        ForwardDiff.Dual{T1_cdp, T, 0}(zero(T), ForwardDiff.Partials{0, T}(()))
+    )
+    quartic_pot = _TestCustomPot(:quartic, convert(T, 0.01), convert(T, 0.02))
+    for bad_d in bad_duals_d1
+        _check_throws(
+            re_pot_d1,
+            () -> _make_model(
+                mR, mZ, 2;
+                dissipation = ConvexDissipationPotential(
+                    (X, z) -> X[1] isa ForwardDiff.Dual ? bad_d : zero(T))))
+        _check_throws(
+            re_grad_d1,
+            () -> _make_model(
+                mR, mZ, 2;
+                dissipation = ConvexDissipationPotential(
+                    quartic_pot;
+                    gradient = (X, z) -> X[1] isa ForwardDiff.Dual ? (bad_d, zero(T)) :
+                                         (zero(T), zero(T)))))
+        _check_throws(
+            re_grad_d1,
+            () -> _make_model(
+                mR, mZ, 2;
+                dissipation = ConvexDissipationPotential(
+                    quartic_pot;
+                    gradient = (X, z) -> X[1] isa ForwardDiff.Dual ? (zero(T), bad_d) :
+                                         (zero(T), zero(T)))))
+    end
+    d1_bool = ForwardDiff.Dual{T1_cdp, Bool, 1}(true, ForwardDiff.Partials((false,)))
+    d1_z0 = ForwardDiff.Dual{T1_cdp, T, 0}(zero(T), ForwardDiff.Partials{0, T}(()))
+    d2_plain = ForwardDiff.Dual{T2_cdp, T, 1}(zero(T), ForwardDiff.Partials((zero(T),)))
+    bad_duals_d2 = (
+        ForwardDiff.Dual(zero(T), zero(T)),
+        ForwardDiff.Dual(true, false),
+        ForwardDiff.Dual{FT_cdp, T, 1}(zero(T), ForwardDiff.Partials((zero(T),))),
+        ForwardDiff.Dual{T2_cdp, Bool, 1}(true, ForwardDiff.Partials((false,))),
+        ForwardDiff.Dual{T2_cdp, typeof(d1_bool), 1}(d1_bool, ForwardDiff.Partials((d1_bool,))),
+        ForwardDiff.Dual{T2_cdp, T, 0}(zero(T), ForwardDiff.Partials{0, T}(())),
+        ForwardDiff.Dual{T2_cdp, typeof(d1_z0), 1}(d1_z0, ForwardDiff.Partials((d1_z0,))),
+        ForwardDiff.Dual{T1_cdp, typeof(d2_plain), 1}(d2_plain, ForwardDiff.Partials((d2_plain,)))
+    )
+    for bad_h in bad_duals_d2
+        _check_throws(
+            re_pot_d2,
+            () -> _make_model(
+                mR, mZ, 2;
+                dissipation = ConvexDissipationPotential(
+                    (X, z) -> X[1] isa ForwardDiff.Dual &&
+                              ForwardDiff.value(X[1]) isa ForwardDiff.Dual ? bad_h :
+                              zero(T))))
+    end
+    # Direct _eval_potential_flux with outer ForwardDiff.Dual X and plain T z converts z fields to R
+    d_mix = ConvexDissipationPotential(
+        (X, z) -> (z.R + z.Z + z.m + z.stilde + z.varpi + z.phi + z.n + z.T) *
+                  (convert(T, 0.5) * X[1] * X[1] + convert(T, 0.3) * X[2] * X[2]))
+    z_mix = MHD._cdp_state_tuple(
+        convert(T, 10.0), convert(T, 0.25), convert(T, 1.5), convert(T, 0.5),
+        convert(T, 0.1), convert(T, 0.2), convert(T, 0.4), convert(T, 2.0))
+    c_mix = convert(T, 10.0 + 0.25 + 1.5 + 0.5 + 0.1 + 0.2 + 0.4 + 2.0)
+    d_jR_m = ForwardDiff.derivative(
+        s -> MHD._eval_potential_flux(
+            d_mix, (convert(T, 1.5) + s, convert(T, -0.5) + convert(T, 2.0) * s), z_mix)[1],
+        zero(T))
+    d_jZ_m = ForwardDiff.derivative(
+        s -> MHD._eval_potential_flux(
+            d_mix, (convert(T, 1.5) + s, convert(T, -0.5) + convert(T, 2.0) * s), z_mix)[2],
+        zero(T))
+    @_check isapprox(d_jR_m, c_mix; rtol = convert(T, 8) * eps(T))
+    @_check isapprox(d_jZ_m, convert(T, 0.6) * c_mix * convert(T, 2.0);
+        rtol = convert(T, 8) * eps(T))
     # Concrete potential paired with generic analytic gradient is valid (dual inputs only reach gradient)
     m_cg = _make_model(
         mR, mZ, 2;
@@ -1363,6 +929,7 @@ end
     @_check iszero(rates_cust.dM_scale)
     @_check rates_cust.dS > zero(T)
 
+    _check_forwarddiff_jvp(model_cust, u, u_step, v, dt)
     _check_forwarddiff_jvp(model_cust_g, u, u_step, v, dt)
     jvp_tol = convert(T, 8) * eps(T)
     r_ad = Vector{T}(undef, state_length(model_cust))
@@ -1415,6 +982,34 @@ function _test_cdp_laws(::Type{T}) where {T <: AbstractFloat}
         gradient = _TestCustomGrad(convert(T, 0.015), convert(T, 0.04)))
     model_cust_g = _make_model(mR, mZ, 2; dissipation = custom_pot_g)
     _test_cdp_custom_concrete(model_cust, model_cust_g, model_ideal, u, u_step, v, dt)
+
+    # ::Real-annotated custom potential (with and without explicit gradient) & atan/asin math
+    real_pot = ConvexDissipationPotential(
+        _TestRealPot(convert(T, 0.015), convert(T, 0.04)))
+    real_pot_g = ConvexDissipationPotential(
+        _TestRealPot(convert(T, 0.015), convert(T, 0.04));
+        gradient = _TestRealGrad(convert(T, 0.015), convert(T, 0.04)))
+    m_real_pot = _make_model(mR, mZ, 2; dissipation = real_pot)
+    m_real_pot_g = _make_model(mR, mZ, 2; dissipation = real_pot_g)
+    _check_forwarddiff_jvp(m_real_pot, u, u_step, v, dt)
+    _check_forwarddiff_jvp(m_real_pot_g, u, u_step, v, dt)
+
+    math_pot = ConvexDissipationPotential(
+        _TestCustomPot(:atan_asin, convert(T, 0.01), convert(T, 0.015)))
+    @_check iszero(math_pot((zero(T), zero(T)), z_check))
+    m_math_pot = _make_model(mR, mZ, 2; dissipation = math_pot)
+    rd_math = _diss_tendency(m_math_pot, model_ideal, u)
+    rates_math = _tendency_rates(m_math_pot, u, rd_math)
+    @_check abs(rates_math.dH) <= tol * rates_math.dH_scale
+    @_check iszero(rates_math.dM_scale)
+    @_check rates_math.dS > zero(T)
+    _check_forwarddiff_jvp(m_math_pot, u, u_step, v, dt)
+
+    nested_pot = ConvexDissipationPotential(
+        _TestCustomPot(:nested_fd, convert(T, 0.015), convert(T, 0.02)))
+    @_check iszero(nested_pot((zero(T), zero(T)), z_check))
+    m_nested_pot = _make_model(mR, mZ, 2; dissipation = nested_pot)
+    _check_forwarddiff_jvp(m_nested_pot, u, u_step, v, dt)
 
     # MUST-FAIL CONTROL: linear functional Xi*(X) = -c . X violates dS/dt >= 0
     lay = model_ideal.layout
