@@ -1342,8 +1342,11 @@
   returns `Dual{Nothing}(1.7800590868057611e-307, Inf)` (whereas `logmean` on that `Dual` skips
   `_logmean_borchardt` under lexicographic `<=` and returns
   `Dual{Nothing}(1.7800590868057611e-307, NaN)`; both are pre-existing on `554a2ea`, where
-  `big_thresh` checked primal magnitude only). Replacing `(a + b) * half` with `a * half + b * half`
-  avoids both direct `_logmean_borchardt` overflows.
+  `big_thresh` checked primal magnitude only). Restoring overflow safety for direct
+  `_logmean_borchardt` calls without breaking subnormal inputs reachable through `logmean`
+  requires a magnitude guard rather than unconditional `a * half + b * half` (for
+  `a = nextfloat(zero(T))`, `(a + a) * half === a` whereas `a * half + a * half` underflows to
+  `zero(T)`, and for `a3 = 3 * a`, `a3 * half + a3 * half` rounds up by 1 ULP).
 - **kind:** found late
 - **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1; `(a + b) * half`
   retained by the coincidence-derivative clause)
