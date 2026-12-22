@@ -9,6 +9,8 @@ using GeometricBase
 using GeometricSolvers
 using Magnetohydrodynamics
 
+include("../helpers/allocations.jl")
+
 struct _IdealOffsetVec{T} <: AbstractVector{T}
     data::Vector{T}
 end
@@ -16,33 +18,6 @@ Base.size(v::_IdealOffsetVec) = size(v.data)
 Base.axes(v::_IdealOffsetVec) = (0:(length(v.data) - 1),)
 Base.getindex(v::_IdealOffsetVec, i::Int) = v.data[i + 1]
 Base.setindex!(v::_IdealOffsetVec, x, i::Int) = (v.data[i + 1] = x)
-
-_ideal_alloc_ctrl(f::F, x::X) where {F, X} = (f(x); @allocated f(x))
-
-function _ideal_alloc_mass!(out::O, model::M, u::U) where {O, M, U}
-    mass_apply!(out, model, u)
-    return @allocated mass_apply!(out, model, u)
-end
-
-function _ideal_alloc_residual!(out::O, model::M, u::U) where {O, M, U}
-    residual!(out, model, u)
-    return @allocated residual!(out, model, u)
-end
-
-function _ideal_alloc_jvp!(out::O, model::M, u::U, v::V) where {O, M, U, V}
-    jvp!(out, model, u, v)
-    return @allocated jvp!(out, model, u, v)
-end
-
-function _ideal_alloc_project!(u::U, model::M) where {U, M}
-    project_constraints!(u, model)
-    return @allocated project_constraints!(u, model)
-end
-
-function _ideal_alloc_pc!(z::Z, pc::P, r::R) where {Z, P, R}
-    GeometricSolvers.apply_preconditioner!(z, pc, r)
-    return @allocated GeometricSolvers.apply_preconditioner!(z, pc, r)
-end
 
 struct _IdealJVPTag end
 
@@ -586,11 +561,11 @@ end
 
                 # Guarded against --check-bounds=yes (skipped where a run forces --check-bounds=yes)
                 if Base.JLOptions().check_bounds != 1
-                    @test _ideal_alloc_ctrl(collect, u) > 0
-                    @test _ideal_alloc_mass!(out, m, u) == 0
-                    @test _ideal_alloc_residual!(out, m, u) == 0
-                    @test _ideal_alloc_jvp!(out, m, u, v) == 0
-                    @test _ideal_alloc_project!(u, m) == 0
+                    @test min_allocated(collect, u) > 0
+                    @test min_allocated(mass_apply!, out, m, u) == 0
+                    @test min_allocated(residual!, out, m, u) == 0
+                    @test min_allocated(jvp!, out, m, u, v) == 0
+                    @test min_allocated(project_constraints!, u, m) == 0
                 end
             end
         end
@@ -1115,8 +1090,10 @@ end
             r_sub = @view R_mat[:, 2]
             GeometricSolvers.refresh!(pc_a, u_a, c)
             if Base.JLOptions().check_bounds != 1
-                @test _ideal_alloc_pc!(z_a, pc_a, r_a) == 0
-                @test _ideal_alloc_pc!(z_a, pc_a, r_sub) == 0
+                @test min_allocated(GeometricSolvers.apply_preconditioner!, z_a, pc_a, r_a) ==
+                      0
+                @test min_allocated(
+                    GeometricSolvers.apply_preconditioner!, z_a, pc_a, r_sub) == 0
             end
         end
 

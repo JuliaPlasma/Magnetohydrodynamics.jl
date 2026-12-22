@@ -8,6 +8,8 @@ using SimpleSplines
 using SparseArrays
 using Test
 
+include("../helpers/allocations.jl")
+
 struct _ToroidalOffsetVec{T} <: AbstractVector{T}
     data::Vector{T}
 end
@@ -15,11 +17,6 @@ Base.size(v::_ToroidalOffsetVec) = (length(v.data),)
 Base.axes(v::_ToroidalOffsetVec) = (0:(length(v.data) - 1),)
 Base.getindex(v::_ToroidalOffsetVec, i::Int) = v.data[i + 1]
 Base.setindex!(v::_ToroidalOffsetVec, x, i::Int) = (v.data[i + 1] = x)
-
-@noinline function _toroidal_allocations(f::F, args...) where {F}
-    f(args...)
-    return @allocated f(args...)
-end
 
 struct _ToroidalJVPTag end
 
@@ -475,7 +472,7 @@ end
 @testset "ToroidalMHDPotential hot-path 0-byte allocations" begin
     # Skipped where a run forces --check-bounds=yes.
     if Base.JLOptions().check_bounds != 1
-        @test _toroidal_allocations(collect, ones(Float64, 4)) > 0
+        @test min_allocated(collect, ones(Float64, 4)) > 0
         for T in (Float64, Float32)
             for graded in (false, true)
                 mR, mZ = _make_toroidal_meshes(T, 6, 5; graded = graded)
@@ -487,14 +484,14 @@ end
                 out = similar(u)
                 dt = convert(T, 0.05)
 
-                @test _toroidal_allocations(mass_apply!, out, m, u) == 0
-                @test _toroidal_allocations(residual!, out, m, u) == 0
-                @test _toroidal_allocations(jvp!, out, m, u, v) == 0
-                @test _toroidal_allocations(
+                @test min_allocated(mass_apply!, out, m, u) == 0
+                @test min_allocated(residual!, out, m, u) == 0
+                @test min_allocated(jvp!, out, m, u, v) == 0
+                @test min_allocated(
                     Magnetohydrodynamics.dg_residual!, out, m, u, u2, dt) == 0
-                @test _toroidal_allocations(
+                @test min_allocated(
                     Magnetohydrodynamics.dg_jvp!, out, m, u, u2, v, dt) == 0
-                @test _toroidal_allocations(project_constraints!, u2, m) == 0
+                @test min_allocated(project_constraints!, u2, m) == 0
             end
         end
     end
@@ -867,13 +864,12 @@ end
             # 0-byte apply_preconditioner! on Vector and SubArray
             # Skipped where a run forces --check-bounds=yes.
             if Base.JLOptions().check_bounds != 1
-                @test _toroidal_allocations(GeometricSolvers.apply_preconditioner!, z, pc, r) ==
-                      0
+                @test min_allocated(GeometricSolvers.apply_preconditioner!, z, pc, r) == 0
                 Rmat = randn(rng, T, n, 3)
                 Zmat = similar(Rmat)
                 r_sub = @view Rmat[:, 2]
                 z_sub = @view Zmat[:, 2]
-                @test _toroidal_allocations(
+                @test min_allocated(
                     GeometricSolvers.apply_preconditioner!, z_sub, pc, r_sub) == 0
             end
 
@@ -1476,7 +1472,7 @@ end
 @testset "ToroidalMHDClebsch hot-path 0-byte allocations" begin
     # Skipped where a run forces --check-bounds=yes.
     if Base.JLOptions().check_bounds != 1
-        @test _toroidal_allocations(collect, ones(Float64, 4)) > 0
+        @test min_allocated(collect, ones(Float64, 4)) > 0
         for T in (Float64, Float32)
             for graded in (false, true)
                 mR, mZ = _make_toroidal_meshes(T, 6, 5; graded = graded)
@@ -1489,15 +1485,15 @@ end
                 out = similar(u)
                 dt = convert(T, 0.05)
 
-                @test _toroidal_allocations(mass_apply!, out, m, u) == 0
-                @test _toroidal_allocations(residual!, out, m, u) == 0
-                @test _toroidal_allocations(jvp!, out, m, u, v) == 0
-                @test _toroidal_allocations(
+                @test min_allocated(mass_apply!, out, m, u) == 0
+                @test min_allocated(residual!, out, m, u) == 0
+                @test min_allocated(jvp!, out, m, u, v) == 0
+                @test min_allocated(
                     Magnetohydrodynamics.dg_residual!, out, m, u, u2, dt) == 0
-                @test _toroidal_allocations(
+                @test min_allocated(
                     Magnetohydrodynamics.dg_jvp!, out, m, u, u2, v, dt) == 0
-                @test _toroidal_allocations(project_constraints!, u2, m) == 0
-                @test _toroidal_allocations(invariants, m, u) == 0
+                @test min_allocated(project_constraints!, u2, m) == 0
+                @test min_allocated(invariants, m, u) == 0
             end
         end
     end
@@ -2153,13 +2149,12 @@ end
             # 0-byte apply_preconditioner! on Vector and SubArray
             # Skipped where a run forces --check-bounds=yes.
             if Base.JLOptions().check_bounds != 1
-                @test _toroidal_allocations(GeometricSolvers.apply_preconditioner!, z, pc, r) ==
-                      0
+                @test min_allocated(GeometricSolvers.apply_preconditioner!, z, pc, r) == 0
                 Rmat = randn(rng, T, n, 3)
                 Zmat = similar(Rmat)
                 r_sub = @view Rmat[:, 2]
                 z_sub = @view Zmat[:, 2]
-                @test _toroidal_allocations(
+                @test min_allocated(
                     GeometricSolvers.apply_preconditioner!, z_sub, pc, r_sub) == 0
             end
 

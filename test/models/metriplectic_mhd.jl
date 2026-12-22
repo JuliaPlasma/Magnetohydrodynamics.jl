@@ -155,37 +155,7 @@ function Magnetohydrodynamics._verify_jvp(m::_CorruptedJVPModel, u::Vector{T}, a
     Magnetohydrodynamics._verify_metriplectic_jvp(m, m.inner, u, atol, rtol)
 end
 
-@noinline function _alloc1(f::F, a::A) where {F, A}
-    f(a)
-    return @allocated f(a)
-end
-
-@noinline function _alloc2(f::F, a::A, b::B) where {F, A, B}
-    f(a, b)
-    return @allocated f(a, b)
-end
-
-@noinline function _alloc3(f::F, a::A, b::B, c::C) where {F, A, B, C}
-    f(a, b, c)
-    return @allocated f(a, b, c)
-end
-
-@noinline function _alloc4(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D}
-    f(a, b, c, d)
-    return @allocated f(a, b, c, d)
-end
-
-@noinline function _alloc5(f::F, a::A, b::B, c::C, d::D, e::E) where {F, A, B, C, D, E}
-    f(a, b, c, d, e)
-    return @allocated f(a, b, c, d, e)
-end
-
-@noinline function _alloc6(
-        f::F, a::A, b::B, c::C, d::D, e::E, g::G
-) where {F, A, B, C, D, E, G}
-    f(a, b, c, d, e, g)
-    return @allocated f(a, b, c, d, e, g)
-end
+include("../helpers/allocations.jl")
 
 function _make_meshes(::Type{T}, nR::Int, nZ::Int; graded::Bool = false) where {T}
     domR = convert(T, 9.5) .. convert(T, 10.5)
@@ -330,16 +300,16 @@ end
     if p == 2 && wall_bc === :isolated &&
        Base.JLOptions().check_bounds != 1
         out = similar(u1)
-        @test _alloc1(collect, u1) > 0
-        @test _alloc3(mass_apply!, out, model, u1) == 0
-        @test _alloc3(residual!, out, model, u1) == 0
-        @test _alloc4(jvp!, out, model, u1, v) == 0
-        @test _alloc5(Magnetohydrodynamics.dg_residual!,
+        @test min_allocated(collect, u1) > 0
+        @test min_allocated(mass_apply!, out, model, u1) == 0
+        @test min_allocated(residual!, out, model, u1) == 0
+        @test min_allocated(jvp!, out, model, u1, v) == 0
+        @test min_allocated(Magnetohydrodynamics.dg_residual!,
             out, model, u1, u2, dt) == 0
-        @test _alloc6(
+        @test min_allocated(
             Magnetohydrodynamics.dg_jvp!, out, model, u1, u2, v, dt) ==
               0
-        @test _alloc3(time_reversal!, out, model, u1) == 0
+        @test min_allocated(time_reversal!, out, model, u1) == 0
         if !graded
             pc_a = MetriplecticMHDPreconditioner(model)
             ls_a = GeometricSolvers.GMRES(;
@@ -351,7 +321,7 @@ end
                 linsolve = ls_a,
                 f_abstol = T === Float64 ? 1e-13 : 2.0f-6)
             u_a = copy(u1)
-            @test _alloc2(step!, u_a, c_a) == 0
+            @test min_allocated(step!, u_a, c_a) == 0
         end
     end
     return nothing
@@ -1771,8 +1741,9 @@ end
             r_sub = @view V[:, 2]
             z_sub = @view V[:, 1]
             if Base.JLOptions().check_bounds != 1
-                @test _alloc3(GeometricSolvers.apply_preconditioner!, z1, pc, r1) == 0
-                @test _alloc3(GeometricSolvers.apply_preconditioner!, z_sub, pc, r_sub) == 0
+                @test min_allocated(GeometricSolvers.apply_preconditioner!, z1, pc, r1) == 0
+                @test min_allocated(GeometricSolvers.apply_preconditioner!, z_sub, pc, r_sub) ==
+                      0
             end
 
             # 5-arg refresh! distinguishes DiscreteGradient (m_x) from ImplicitMidpoint (m_mid) when u_prev != x

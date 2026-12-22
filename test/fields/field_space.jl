@@ -3,6 +3,8 @@ using Random
 using SimpleSplines
 using Magnetohydrodynamics
 
+include("../helpers/allocations.jl")
+
 struct ZeroBasedMatrix{T} <: AbstractMatrix{T}
     data::Matrix{T}
 end
@@ -18,12 +20,6 @@ Base.size(v::ZeroBasedVector) = size(v.data)
 Base.axes(v::ZeroBasedVector) = (0:(length(v.data) - 1),)
 Base.getindex(v::ZeroBasedVector, i::Int) = v.data[i + 1]
 Base.setindex!(v::ZeroBasedVector, val, i::Int) = (v.data[i + 1] = val)
-
-@noinline _allocations_1(f::F, a::A) where {F, A} = (f(a); @allocated f(a))
-@noinline function _allocations_view(u::U, layout::L, name::Symbol) where {U, L}
-    field_view(u, layout, name)
-    return @allocated field_view(u, layout, name)
-end
 
 @noinline function _check_layout_config(
         @nospecialize(dyn), @nospecialize(alg), ::Type{T}
@@ -80,10 +76,10 @@ end
     end
 
     # Zero-allocation behind concrete function barrier (skipped where a run forces --check-bounds=yes).
-    @test _allocations_1(collect, u) > 0
+    @test min_allocated(collect, u) > 0
     if Base.JLOptions().check_bounds != 1
         for name in all_names
-            @test _allocations_view(u, layout, name) == 0
+            @test min_allocated(field_view, u, layout, name) == 0
         end
     end
 

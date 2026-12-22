@@ -1375,16 +1375,3 @@
   (pre-existing on `554a2ea`).
 - **kind:** found late
 - **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1)
-
-### K115 · `_mt4_alloc1`, `_mt4_alloc2`, `_mt4_alloc4`, and `_mt4_alloc6` take a single warm `@allocated` reading instead of `min_allocated`
-
-- **location:** `test/helpers/metriplectic_splitting.jl` `@noinline function _mt4_alloc1(`
-- **evidence:** `_mt4_alloc1`, `_mt4_alloc2`, `_mt4_alloc4`, and `_mt4_alloc6` in
-  `test/helpers/metriplectic_splitting.jl` perform one warm-up call and return a single `@allocated`
-  reading rather than taking the minimum of several warm readings (`min_allocated`), leaving the
-  warm-allocation checks in `test/integrators/metriplectic_splitting.jl` and
-  `test/integrators/metriplectic_splitting_strang.jl` sensitive to single-call runtime jitter
-  (pre-existing on `554a2ea`).
-- **kind:** missing test
-- **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1; tests are kept
-  byte-identical in that cleanup)

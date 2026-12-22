@@ -65,26 +65,7 @@ function Magnetohydrodynamics.jvp!(Jv, m::ScaledJVPModel, u, v)
     return Jv
 end
 
-@noinline _alloc_collect(a) = (collect(a); @allocated collect(a))
-@noinline _alloc_field_space(model::M) where {M} = (
-    field_space(model); @allocated field_space(model))
-@noinline _alloc_eltype(model::M) where {M} = (eltype(model); @allocated eltype(model))
-@noinline function _alloc_mass!(out::O, model::M, u::U) where {O, M, U}
-    mass_apply!(out, model, u)
-    return @allocated mass_apply!(out, model, u)
-end
-@noinline function _alloc_residual!(out::O, model::M, u::U) where {O, M, U}
-    residual!(out, model, u)
-    return @allocated residual!(out, model, u)
-end
-@noinline function _alloc_jvp!(out::O, model::M, u::U, v::V) where {O, M, U, V}
-    jvp!(out, model, u, v)
-    return @allocated jvp!(out, model, u, v)
-end
-@noinline function _alloc_project!(u::U, model::M) where {U, M}
-    project_constraints!(u, model)
-    return @allocated project_constraints!(u, model)
-end
+include("../helpers/allocations.jl")
 
 # ForwardDiff helper for :reduced residual, applying PoissonSolvers linear solves
 # separately to primal and partial parts while preserving the ForwardDiff.Tag.
@@ -1339,8 +1320,8 @@ end
     rng = MersenneTwister(202606)
 
     # Allocating control verifies the barrier observes allocations
-    @test _alloc_collect(ones(Float64, 16)) > 0
-    @test _alloc_collect(ones(Float32, 16)) > 0
+    @test min_allocated(collect, ones(Float64, 16)) > 0
+    @test min_allocated(collect, ones(Float32, 16)) > 0
 
     if Base.JLOptions().check_bounds != 1
         for T in (Float64, Float32)
@@ -1358,12 +1339,12 @@ end
                 out = zeros(T, n)
                 project_constraints!(u, m)
 
-                @test _alloc_field_space(m) == 0
-                @test _alloc_eltype(m) == 0
-                @test _alloc_mass!(out, m, u) == 0
-                @test _alloc_residual!(out, m, u) == 0
-                @test _alloc_jvp!(out, m, u, v) == 0
-                @test _alloc_project!(u, m) == 0
+                @test min_allocated(field_space, m) == 0
+                @test min_allocated(eltype, m) == 0
+                @test min_allocated(mass_apply!, out, m, u) == 0
+                @test min_allocated(residual!, out, m, u) == 0
+                @test min_allocated(jvp!, out, m, u, v) == 0
+                @test min_allocated(project_constraints!, u, m) == 0
             end
         end
     end

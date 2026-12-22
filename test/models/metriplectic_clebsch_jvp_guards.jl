@@ -185,6 +185,13 @@ end
         @test warm_code === GeometricSolvers.SUCCESS
         @test meas_code === GeometricSolvers.SUCCESS
         @test step_bytes == 0
+        if T === Float64 && model isa MetriplecticMHDClebsch
+            u_nf = copy(u_pc)
+            u_nf[1] = NaN
+            _, nf_warm, nf_meas = _mt6_alloc_step(u_nf, cache_pc)
+            @test nf_warm === GeometricSolvers.NONFINITE
+            @test nf_meas === GeometricSolvers.NONFINITE
+        end
         @test _mt6_alloc2(invariants, model, u) == 0
     end
     return nothing

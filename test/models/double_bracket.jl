@@ -174,15 +174,7 @@ function Magnetohydrodynamics.jvp!(
     return jv
 end
 
-_db_alloc_collect(a) = (collect(a); @allocated collect(a))
-function _db_alloc_residual!(out::O, model::M, u::U) where {O, M, U}
-    residual!(out, model, u)
-    return @allocated residual!(out, model, u)
-end
-function _db_alloc_jvp!(out::O, model::M, u::U, v::V) where {O, M, U, V}
-    jvp!(out, model, u, v)
-    return @allocated jvp!(out, model, u, v)
-end
+include("../helpers/allocations.jl")
 
 # Shared per-precision spline spaces (uniform/graded x periodic/dirichlet plus RawBracket space)
 # reused across testsets to keep monomorphizations and compile time compact.
@@ -905,9 +897,9 @@ end
                         v = randn(rng, T, n)
                         out = Vector{T}(undef, n)
 
-                        @test _db_alloc_collect(u) > 0
-                        @test _db_alloc_residual!(out, m, u) == 0
-                        @test _db_alloc_jvp!(out, m, u, v) == 0
+                        @test min_allocated(collect, u) > 0
+                        @test min_allocated(residual!, out, m, u) == 0
+                        @test min_allocated(jvp!, out, m, u, v) == 0
                     end
                 end
             end

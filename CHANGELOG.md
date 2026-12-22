@@ -11,6 +11,16 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **Robust warm-allocation checks across the test suite.**
+  - Added `min_allocated(n, f, args...; kw...)` (default `n = 5` warm readings after one warm-up
+    call) in `test/helpers/allocations.jl` and migrated 127 allocation assertions across 17
+    test files (including the shared `_mt4_alloc*` and `_mt6_alloc*` barriers in
+    `test/helpers/metriplectic_splitting.jl` and `test/helpers/metriplectic_clebsch.jl`, closing
+    K115) from single `@allocated` readings to the minimum of 5 warm readings.
+  - Preserved all existing `Base.JLOptions().check_bounds` guards and positive allocating controls;
+    stateful `step!` allocation checks take the minimum across 5 consecutive warm steps while
+    verifying every measured step succeeds in `_mt6_alloc_step`.
+
 - **Simplified internal norms, guards, and failure returns in the positivity solvers, splitting
   integrator, and thermodynamics.**
   - Replaced internal hand-rolled Euclidean norm, finiteness, max-magnitude, and `ldexp`-scaled
