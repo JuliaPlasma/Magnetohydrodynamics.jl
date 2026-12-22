@@ -168,6 +168,10 @@ end
         "$fn: state element type $gotT must match model element type $modelT"))
 end
 
+@noinline function _throw_model_input_eltype(fn::String, arg::String, gotT::Type)
+    throw(ArgumentError("$fn: $arg element type $gotT must be a non-Bool Real"))
+end
+
 @noinline function _throw_model_nonfinite(fn::String, field_desc::String)
     throw(ArgumentError("$fn: $field_desc contains non-finite entries"))
 end
@@ -189,15 +193,11 @@ end
         "$fn: output element type $outT cannot hold promoted element type $reqT without narrowing"))
 end
 
-@noinline function _throw_dg_eltype(fn::String, arg::String, gotT::Type)
-    throw(ArgumentError("$fn: $arg element type $gotT must be a non-Bool Real"))
-end
-
 @inline function _check_dg_vec(fn::String, arg::String, v::AbstractVector, n::Int)
     Base.has_offset_axes(v) && _throw_model_offset(fn, arg)
     length(v) == n || _throw_model_length(fn, arg, length(v), n)
     V = eltype(v)
-    (!(V <: Real) || V === Bool) && _throw_dg_eltype(fn, arg, V)
+    (!(V <: Real) || V === Bool) && _throw_model_input_eltype(fn, arg, V)
     return nothing
 end
 

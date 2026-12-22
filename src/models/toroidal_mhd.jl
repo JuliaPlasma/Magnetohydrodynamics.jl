@@ -591,10 +591,6 @@ _is_cubic_residual(::ToroidalMHDClebsch) = false
 # Vector and precision guards
 # ---------------------------------------------------------------------------
 
-@noinline function _throw_toroidal_input_eltype(fn::String, arg::String, gotT::Type)
-    throw(ArgumentError("$fn: $arg element type $gotT must be a non-Bool Real"))
-end
-
 @inline function _int_fits_float(::Type{I}, ::Type{F}) where {
         I <: Integer, F <: AbstractFloat}
     I === Bool && return false
@@ -627,7 +623,7 @@ end
     Base.has_offset_axes(v) && _throw_model_offset(fn, arg)
     length(v) == n || _throw_model_length(fn, arg, length(v), n)
     V = eltype(v)
-    (!(V <: Real) || V === Bool) && _throw_toroidal_input_eltype(fn, arg, V)
+    (!(V <: Real) || V === Bool) && _throw_model_input_eltype(fn, arg, V)
     return nothing
 end
 

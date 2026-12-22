@@ -4065,12 +4065,9 @@ function reinitialize_labels!(
     pi_b = field_view(u, lay, :pi_b)
 
     # Validate finiteness of all dynamical fields before staging.
-    for (fname, fview) in ((:m, m), (:stilde, stilde), (:a, a), (:b, b),
-        (:alpha, alpha), (:lambda, lambda), (:pi_a, pi_a), (:pi_b, pi_b))
-        @inbounds for idx in eachindex(fview)
-            isfinite(fview[idx]) || throw(ArgumentError(
-                "reinitialize_labels!: $fname contains non-finite entries"))
-        end
+    for (fname, fview) in (("m", m), ("stilde", stilde), ("a", a), ("b", b),
+        ("alpha", alpha), ("lambda", lambda), ("pi_a", pi_a), ("pi_b", pi_b))
+        _check_field_finite(fview, "reinitialize_labels!", fname)
     end
     w = model.work
     # Residual vorticity varpi_res = M_dir_mu^{-1} R_dir' (T_bar(a, pi_a) + T_bar(b, pi_b))
