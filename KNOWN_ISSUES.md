@@ -1335,12 +1335,15 @@
   `@inline function _logmean_borchardt(`), `(a + b) * half` overflows before halving: direct calls
   `_logmean_borchardt(floatmax(Float64), floatmax(Float64))` and
   `_logmean_borchardt(floatmax(Float16), floatmax(Float16))` return `Inf` and `Inf16` (unreachable
-  through `logmean`, which gates on `min(a, b) <= convert(P, 8) * floatmin(P)` and returns
-  `floatmax(T)`), and
+  through `logmean`, which gates `_logmean_borchardt` on `min(a, b) <= convert(P, 8) * floatmin(P)`
+  and returns `floatmax(Float64)` for `Float64` and `Float32(floatmax(Float16))` (`65504.0f0`) for
+  `Float16` via `_ATANHC_C_32` promotion), and direct
   `_logmean_borchardt(ForwardDiff.Dual(8 * floatmin(Float64), 1e308), ForwardDiff.Dual(8 * floatmin(Float64), 1e308))`
-  returns `Dual{Nothing}(1.7800590868057611e-307, Inf)` (pre-existing on `554a2ea`, where
+  returns `Dual{Nothing}(1.7800590868057611e-307, Inf)` (whereas `logmean` on that `Dual` skips
+  `_logmean_borchardt` under lexicographic `<=` and returns
+  `Dual{Nothing}(1.7800590868057611e-307, NaN)`; both are pre-existing on `554a2ea`, where
   `big_thresh` checked primal magnitude only). Replacing `(a + b) * half` with `a * half + b * half`
-  avoids both overflows.
+  avoids both direct `_logmean_borchardt` overflows.
 - **kind:** found late
 - **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1; `(a + b) * half`
   retained by the coincidence-derivative clause)
@@ -1361,8 +1364,8 @@
 
 - **location:** `src/integrators/positivity_solvers.jl` `function logmean_heat_step!(`,
   `function dual_mass_heat_step!(`
-- **evidence:** Both `logmean_heat_step!` and `dual_mass_heat_step!` constrain `T_prev` with
-  `where {T <: AbstractFloat}`, excluding `Real`. Calling
+- **evidence:** `logmean_heat_step!` constrains `T_prev` and `dual_mass_heat_step!` constrains
+  `m_prev` with `where {T <: AbstractFloat}`, excluding `Real`. Calling
   `logmean_heat_step!(Real[1.0, 2.0], Real[1.0, 2.0], Real[1.0, 1.0], [1.0 -1.0; -1.0 1.0], 0.1)` or
   `dual_mass_heat_step!(Real[1.0, 2.0], Real[1.0, 2.0], Real[1.0, 2.0], Real[1.0, 2.0], [1.0 -1.0; -1.0 1.0], 0.1)`
   therefore throws `MethodError` rather than reaching the `isconcretetype(T)` `ArgumentError` check

@@ -15,9 +15,9 @@ so that a compat-only bump can be told apart from an interface change.
   integrator, and thermodynamics.**
   - Replaced internal hand-rolled Euclidean norm, finiteness, max-magnitude, and `ldexp`-scaled
     normalization helpers in `logmean_heat_step!`, `dual_mass_heat_step!`, and `viscous_substep!`
-    with `LinearAlgebra.norm` (widened to `Float32` for `Float16`), `all(isfinite, ...)`,
-    `maximum(abs, ...)`, and direct IEEE division while preserving 0-byte warm allocations and
-    `Float64`/`Float32`/`Float16`/subnormal behaviour.
+    with `LinearAlgebra.norm` (widened to `Float32` for `Float16` in the positivity solvers),
+    `all(isfinite, ...)`, `maximum(abs, ...)`, and direct IEEE division while preserving 0-byte warm
+    allocations and `Float64`/`Float32`/`Float16`/subnormal behaviour.
   - Removed strictly unreachable guards in the positivity solvers, `_viscous_substep_core!`,
     `MetriplecticStrangSplitting` `step!` (closing K85), and `_logmean_borchardt`, and
     factored the repeated failure `NamedTuple` literals of `logmean_heat_step!`,
