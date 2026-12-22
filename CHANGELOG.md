@@ -11,6 +11,21 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **`StateDependentClosure` and `ConvexDissipationPotential` differentiate custom callbacks with
+  tagged `ForwardDiff.Dual`.** The internal `_ScalarDual` and `_ScalarDual2` types and their
+  dual-only scaled helpers in `src/models/metriplectic_relaxation.jl` are replaced by first-order
+  and nested second-order `ForwardDiff.Dual` using distinct `ForwardDiff.Tag` tags, and
+  `ForwardDiff` is promoted to a direct dependency in `Project.toml` (`[compat] ForwardDiff =
+  "1.4.7"`). User callbacks for `StateDependentClosure` and `ConvexDissipationPotential` may now use
+  `::Real` type annotations (as well as untyped and `::Number` signatures) and the full Julia math
+  library (such as `atan`, `asin`, and `sincos`), while concrete-float (`::Float64`/`::Float32`)
+  and first-order-only callbacks (when `gradient === nothing`) remain rejected at workspace setup
+  with `ArgumentError` messages naming `ForwardDiff.Dual`. Standard `ForwardDiff.Dual` edge
+  semantics replace the custom extreme-scale `(mantissa, exponent)` derivative scaling and
+  inactive-tangent overrides; `_SOLFluxLimiter` and its scaled arithmetic are unchanged (`K62`
+  stays open). Exported types, documented signatures, and zero-allocation warm hot paths are
+  unchanged. Closes `K59`, `K60`, `K61`, `K63`, and `K64` in `KNOWN_ISSUES.md`.
+
 - **Simplified internal norms, guards, and failure returns in the positivity solvers, splitting
   integrator, and thermodynamics.**
   - Replaced internal hand-rolled Euclidean norm, finiteness, max-magnitude, and `ldexp`-scaled

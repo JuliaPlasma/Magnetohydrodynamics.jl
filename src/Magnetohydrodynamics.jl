@@ -3,6 +3,7 @@ Structure-preserving magnetohydrodynamics models and solvers.
 """
 module Magnetohydrodynamics
 
+import ForwardDiff
 import GeometricBase: invariants, integrate!, reset!, h5save, h5load
 import GeometricSolvers
 import HDF5

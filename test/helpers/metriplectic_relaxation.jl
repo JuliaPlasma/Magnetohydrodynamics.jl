@@ -174,6 +174,16 @@ function (f::_TestSDCFn{T})(z) where {T}
         return f.c0
     elseif f.mode === :concrete_T
         return _test_concrete_scalar(z.T)
+    elseif f.mode === :real_typed
+        return f.c0 * (_test_real_scalar(z.T) + f.beta * z.phi)
+    elseif f.mode === :atan_asin
+        return f.c0 *
+               (convert(T, 3) + atan(z.T) +
+                asin(convert(T, 0.5) * tanh(z.phi + convert(T, 0.1) * z.varpi)))
+    elseif f.mode === :nested_fd
+        return f.c0 * (one(T) + ForwardDiff.derivative(t -> t * t * z.T, z.T))
+    elseif f.mode === :bool_dual
+        return z.T isa ForwardDiff.Dual ? true : f.c0
     else
         return true
     end
@@ -181,6 +191,7 @@ end
 
 _test_concrete_scalar(t::Float64) = t * t
 _test_concrete_scalar(t::Float32) = t * t
+_test_real_scalar(t::Real) = one(t) + oftype(t, 0.1) * t
 
 struct _TestConcretePot{T <: AbstractFloat} end
 function (::_TestConcretePot{T})(X::NTuple{2, T}, z) where {T}
@@ -189,8 +200,51 @@ end
 
 struct _TestDualOnlyPot{T <: AbstractFloat} end
 function (::_TestDualOnlyPot{T})(
-        X::NTuple{2, Union{T, Magnetohydrodynamics._ScalarDual{T}}}, z) where {T}
+        X::NTuple{2, Union{T, ForwardDiff.Dual{<:Any, T, 1}}}, z) where {T}
     return convert(T, 0.01) * (X[1] * X[1] + X[2] * X[2])
+end
+
+struct _TestRealPot{T <: AbstractFloat}
+    c1::T
+    c2::T
+end
+function (p::_TestRealPot{T})(X::NTuple{2, Real}, z) where {T}
+    x2 = X[1] * X[1] + X[2] * X[2]
+    t2 = z.T * z.T
+    return convert(T, 0.5) * p.c1 * t2 * x2 + convert(T, 0.25) * p.c2 * t2 * x2 * x2
+end
+
+struct _TestRealGrad{T <: AbstractFloat}
+    c1::T
+    c2::T
+end
+function (g::_TestRealGrad{T})(X::NTuple{2, Real}, z) where {T}
+    x2 = X[1] * X[1] + X[2] * X[2]
+    factor = (z.T * z.T) * (g.c1 + g.c2 * x2)
+    return (factor * X[1], factor * X[2])
+end
+
+struct _TestBoolDualPot{T <: AbstractFloat} end
+function (::_TestBoolDualPot{T})(X, z) where {T}
+    return X[1] isa ForwardDiff.Dual ? true : zero(T)
+end
+
+struct _TestBoolHDualPot{T <: AbstractFloat} end
+function (::_TestBoolHDualPot{T})(X, z) where {T}
+    return X[1] isa ForwardDiff.Dual && ForwardDiff.value(X[1]) isa ForwardDiff.Dual ?
+           true :
+           zero(T)
+end
+
+struct _TestBoolDualGrad{T <: AbstractFloat}
+    second::Bool
+end
+_TestBoolDualGrad{T}() where {T <: AbstractFloat} = _TestBoolDualGrad{T}(false)
+function (g::_TestBoolDualGrad{T})(X, z) where {T}
+    if X[1] isa ForwardDiff.Dual
+        return g.second ? (zero(T), true) : (true, zero(T))
+    end
+    return (zero(T), zero(T))
 end
 
 struct _TestConcreteGrad{T <: AbstractFloat} end
@@ -239,6 +293,14 @@ function (p::_TestCustomPot{T})(X, z) where {T}
     elseif p.mode === :fma_cancel_e
         e = eps(T)
         return fma((one(T) + e) * X[1], (one(T) - e) * X[2], -X[1] * X[2])
+    elseif p.mode === :atan_asin
+        hR = X[1] * atan(X[1]) - convert(T, 0.5) * log1p(X[1] * X[1])
+        hZ = X[2] * asin(convert(T, 0.5) * tanh(X[2]))
+        return p.c1 * (one(T) + atan(z.T)) * (hR + hZ) +
+               p.c2 * convert(T, 0.5) * (X[1] * X[1] + X[2] * X[2])
+    elseif p.mode === :nested_fd
+        return convert(T, 0.5) * p.c1 * ForwardDiff.derivative(t -> t * t * X[1], X[1]) +
+               convert(T, 0.5) * p.c2 * (X[2] * X[2])
     else
         return -(p.c1 * X[1] + p.c2 * X[2])
     end

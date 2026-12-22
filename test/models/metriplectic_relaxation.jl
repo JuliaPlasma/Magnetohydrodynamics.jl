@@ -561,14 +561,23 @@ function _test_sdc_validation(::Type{T}) where {T <: AbstractFloat}
             eta = _TestSDCFn(:eta, convert(T, 1e-4), -convert(T, 1e4)),
             zeta_b = zero_sdc, alpha = zero_sdc, symmetrize = true))
     u = _nontrivial_mt_state(model_ideal)
-    _check_residual_throws(
-        r"^ArgumentError: StateDependentClosure: eta\(z\) returned negative",
-        m_neg_rt, u)
+    re_neg_eta = r"^ArgumentError: StateDependentClosure: eta\(z\) returned negative"
+    _check_residual_throws(re_neg_eta, m_neg_rt, u)
+    jv_neg = similar(u)
+    v_neg = _det_perturbation(model_ideal, 408)
+    _check_throws(re_neg_eta, () -> jvp!(jv_neg, m_neg_rt, u, v_neg))
+    m_neg_rt_unsym = _make_model(
+        mR, mZ, 2;
+        dissipation = StateDependentClosure(
+            eta = _TestSDCFn(:eta, convert(T, 1e-4), -convert(T, 1e4)),
+            zeta_b = zero_sdc, alpha = zero_sdc, symmetrize = false))
+    _check_residual_throws(re_neg_eta, m_neg_rt_unsym, u)
+    _check_throws(re_neg_eta, () -> jvp!(jv_neg, m_neg_rt_unsym, u, v_neg))
 
     # Concrete-float-only callbacks rejected at setup; constant scalar callbacks remain valid
-    re_dual_eta = r"^ArgumentError: StateDependentClosure: eta\(z\) must accept generic Number \(dual\)"
-    re_dual_zb = r"^ArgumentError: StateDependentClosure: zeta_b\(z\) must accept generic Number \(dual\)"
-    re_dual_al = r"^ArgumentError: StateDependentClosure: alpha\(z\) must accept generic Number \(dual\)"
+    re_dual_eta = r"^ArgumentError: StateDependentClosure: eta\(z\) must accept generic Real or Number \(ForwardDiff\.Dual\).*ForwardDiff\.Dual"
+    re_dual_zb = r"^ArgumentError: StateDependentClosure: zeta_b\(z\) must accept generic Real or Number \(ForwardDiff\.Dual\).*ForwardDiff\.Dual"
+    re_dual_al = r"^ArgumentError: StateDependentClosure: alpha\(z\) must accept generic Real or Number \(ForwardDiff\.Dual\).*ForwardDiff\.Dual"
     conc_fn = _TestSDCFn(:concrete_T, one(T), zero(T))
     _check_throws(
         re_dual_eta,
@@ -582,6 +591,53 @@ function _test_sdc_validation(::Type{T}) where {T <: AbstractFloat}
         re_dual_al,
         () -> _make_model(
             mR, mZ, 2; dissipation = StateDependentClosure(alpha = conc_fn)))
+    re_ret_eta = r"^ArgumentError: StateDependentClosure: eta\(z\) must return a compatible non-Bool Real or ForwardDiff\.Dual scalar on dual inputs"
+    re_ret_zb = r"^ArgumentError: StateDependentClosure: zeta_b\(z\) must return a compatible non-Bool Real or ForwardDiff\.Dual scalar on dual inputs"
+    re_ret_al = r"^ArgumentError: StateDependentClosure: alpha\(z\) must return a compatible non-Bool Real or ForwardDiff\.Dual scalar on dual inputs"
+    _check_throws(
+        re_ret_eta,
+        () -> _make_model(
+            mR, mZ, 2;
+            dissipation = StateDependentClosure(
+                eta = _TestSDCFn(:bool_dual, convert(T, 1e-4), zero(T)))))
+    _check_throws(
+        re_ret_zb,
+        () -> _make_model(
+            mR, mZ, 2;
+            dissipation = StateDependentClosure(
+                zeta_b = _TestSDCFn(:bool_dual, convert(T, 1e-4), zero(T)))))
+    _check_throws(
+        re_ret_al,
+        () -> _make_model(
+            mR, mZ, 2;
+            dissipation = StateDependentClosure(
+                alpha = _TestSDCFn(:bool_dual, convert(T, 1e-4), zero(T)))))
+
+    # Incompatible ForwardDiff.Dual outputs (untagged, foreign tag, Bool-valued, zero-chunk) rejected at setup
+    MHD = Magnetohydrodynamics
+    T1_sdc = MHD._relax_dual1_tag(T)
+    FT_sdc = typeof(ForwardDiff.Tag(_TestSDCFn, T))
+    bad_duals_sdc = (
+        ForwardDiff.Dual(convert(T, 1e-4), zero(T)),
+        ForwardDiff.Dual(true, false),
+        ForwardDiff.Dual{FT_sdc, T, 1}(convert(T, 1e-4), ForwardDiff.Partials((zero(T),))),
+        ForwardDiff.Dual{T1_sdc, Bool, 1}(true, ForwardDiff.Partials((false,))),
+        ForwardDiff.Dual{T1_sdc, T, 0}(convert(T, 1e-4), ForwardDiff.Partials{0, T}(()))
+    )
+    for bad_d in bad_duals_sdc
+        bad_fn = z -> z.T isa ForwardDiff.Dual ? bad_d : convert(T, 1e-4)
+        _check_throws(
+            re_ret_eta,
+            () -> _make_model(mR, mZ, 2; dissipation = StateDependentClosure(eta = bad_fn)))
+        _check_throws(
+            re_ret_zb,
+            () -> _make_model(
+                mR, mZ, 2; dissipation = StateDependentClosure(zeta_b = bad_fn)))
+        _check_throws(
+            re_ret_al,
+            () -> _make_model(
+                mR, mZ, 2; dissipation = StateDependentClosure(alpha = bad_fn)))
+    end
 
     m_const_sdc = _make_model(
         mR, mZ, 2;
@@ -596,19 +652,18 @@ function _test_sdc_validation(::Type{T}) where {T <: AbstractFloat}
     @_check all(isfinite, jv_const)
 
     # Overflow-safe and subnormal-preserving T-symmetrization mean
-    MHD = Magnetohydrodynamics
-    SD = MHD._ScalarDual{T}
+    mkd = MHD._relax_dual1
     z_sym = MHD._sdc_state_tuple(
         convert(T, 10), zero(T), convert(T, 100), zero(T), zero(T), zero(T),
         one(T), one(T), zero(T), zero(T), zero(T), zero(T), zero(T), zero(T))
     z_sym_d = MHD._sdc_state_tuple(
-        SD(convert(T, 10), zero(T)), SD(zero(T), zero(T)),
-        SD(convert(T, 100), zero(T)), SD(zero(T), zero(T)),
-        SD(zero(T), zero(T)), SD(zero(T), zero(T)),
-        SD(one(T), zero(T)), SD(floatmax(T), floatmax(T)),
-        SD(zero(T), zero(T)), SD(zero(T), zero(T)),
-        SD(zero(T), zero(T)), SD(zero(T), zero(T)),
-        SD(zero(T), zero(T)), SD(zero(T), zero(T)))
+        mkd(convert(T, 10), zero(T)), mkd(zero(T), zero(T)),
+        mkd(convert(T, 100), zero(T)), mkd(zero(T), zero(T)),
+        mkd(zero(T), zero(T)), mkd(zero(T), zero(T)),
+        mkd(one(T), zero(T)), mkd(floatmax(T), floatmax(T)),
+        mkd(zero(T), zero(T)), mkd(zero(T), zero(T)),
+        mkd(zero(T), zero(T)), mkd(zero(T), zero(T)),
+        mkd(zero(T), zero(T)), mkd(zero(T), zero(T)))
     fmax = floatmax(T)
     subn = nextfloat(zero(T))
     @_check MHD._eval_sdc_coeff(
@@ -618,13 +673,13 @@ function _test_sdc_validation(::Type{T}) where {T <: AbstractFloat}
     val_fm, der_fm = MHD._eval_sdc_coeff_dual(_sdc_get_T, "eta", z_sym_d, true, T)
     @_check val_fm == fmax && der_fm == fmax
     z_sub_d = MHD._sdc_state_tuple(
-        SD(convert(T, 10), zero(T)), SD(zero(T), zero(T)),
-        SD(convert(T, 100), zero(T)), SD(zero(T), zero(T)),
-        SD(zero(T), zero(T)), SD(zero(T), zero(T)),
-        SD(one(T), zero(T)), SD(subn, subn),
-        SD(zero(T), zero(T)), SD(zero(T), zero(T)),
-        SD(zero(T), zero(T)), SD(zero(T), zero(T)),
-        SD(zero(T), zero(T)), SD(zero(T), zero(T)))
+        mkd(convert(T, 10), zero(T)), mkd(zero(T), zero(T)),
+        mkd(convert(T, 100), zero(T)), mkd(zero(T), zero(T)),
+        mkd(zero(T), zero(T)), mkd(zero(T), zero(T)),
+        mkd(one(T), zero(T)), mkd(subn, subn),
+        mkd(zero(T), zero(T)), mkd(zero(T), zero(T)),
+        mkd(zero(T), zero(T)), mkd(zero(T), zero(T)),
+        mkd(zero(T), zero(T)), mkd(zero(T), zero(T)))
     val_sub, der_sub = MHD._eval_sdc_coeff_dual(_sdc_get_T, "eta", z_sub_d, true, T)
     @_check val_sub == subn && der_sub == subn
 end
@@ -673,7 +728,8 @@ end
     @_check inv1.entropy > inv0.entropy
 
     _check_forwarddiff_jvp(model_sym, u, u_step, v, dt)
-    return nothing
+    _check_forwarddiff_jvp(model_unsym, u, u_step, v, dt)
+    return u_step
 end
 
 function _test_sdc_laws(::Type{T}) where {T <: AbstractFloat}
@@ -697,7 +753,7 @@ function _test_sdc_laws(::Type{T}) where {T <: AbstractFloat}
     closure_unsym = StateDependentClosure(
         eta = eta_fn, zeta_b = zero_sdc, alpha = zero_sdc; symmetrize = false)
     model_unsym = _make_model(mR, mZ, 2; dissipation = closure_unsym)
-    _test_sdc_concrete(model_sym, model_unsym, model_ideal, u, v)
+    u_step = _test_sdc_concrete(model_sym, model_unsym, model_ideal, u, v)
 
     # zeta_b-only branch (eta === nothing, alpha === nothing) at p = 2 and p = 1
     zb_only_fn = _TestSDCFn(:zb, convert(T, 5e-3), convert(T, 10.0))
@@ -711,6 +767,32 @@ function _test_sdc_laws(::Type{T}) where {T <: AbstractFloat}
         m_zb_unsym = _make_model(mR, mZ, p_deg; dissipation = zb_unsym)
         _test_sdc_concrete(m_zb_sym, m_zb_unsym, m_id_p, u_p, v_p)
     end
+
+    # ::Real-annotated callbacks and standard math (atan, asin) match ForwardDiff JVP
+    dt_ext = convert(T, 0.01)
+    m_real_sdc = _make_model(
+        mR, mZ, 2;
+        dissipation = StateDependentClosure(
+            eta = _TestSDCFn(:real_typed, convert(T, 1e-4), convert(T, 2.0)),
+            zeta_b = _TestSDCFn(:real_typed, convert(T, 1e-4), convert(T, 1.5)),
+            alpha = _TestSDCFn(:real_typed, convert(T, 2e-6), convert(T, 0.5))))
+    _check_forwarddiff_jvp(m_real_sdc, u, u_step, v, dt_ext)
+
+    m_math_sdc = _make_model(
+        mR, mZ, 2;
+        dissipation = StateDependentClosure(
+            eta = _TestSDCFn(:atan_asin, convert(T, 1e-4), zero(T)),
+            zeta_b = _TestSDCFn(:atan_asin, convert(T, 1e-4), zero(T)),
+            alpha = _TestSDCFn(:atan_asin, convert(T, 2e-6), zero(T))))
+    _check_forwarddiff_jvp(m_math_sdc, u, u_step, v, dt_ext)
+
+    m_nested_sdc = _make_model(
+        mR, mZ, 2;
+        dissipation = StateDependentClosure(
+            eta = _TestSDCFn(:nested_fd, convert(T, 1e-4), zero(T)),
+            zeta_b = _TestSDCFn(:nested_fd, convert(T, 1e-4), zero(T)),
+            alpha = _TestSDCFn(:nested_fd, convert(T, 2e-6), zero(T))))
+    _check_forwarddiff_jvp(m_nested_sdc, u, u_step, v, dt_ext)
     return nothing
 end
 
