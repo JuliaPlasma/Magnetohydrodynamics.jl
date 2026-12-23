@@ -229,6 +229,16 @@ end
 
 include("../helpers/allocations.jl")
 
+@noinline function _rmhd_step_alloc_failed(code)
+    error("step! failed during allocation check: $code")
+end
+
+@inline function _rmhd_checked_step!(u, cache)
+    res = step!(u, cache)
+    res.code === GeometricSolvers.SUCCESS || _rmhd_step_alloc_failed(res.code)
+    return nothing
+end
+
 function _project_field(fs::FieldSpace{T}, f) where {T}
     return Matrix{T}(SimpleSplines.l2_projection(fs.quadrature, pt -> f(pt[1], pt[2])))
 end
@@ -997,7 +1007,7 @@ end
                         st = step!(u, cache)
                         @test st.code == GeometricSolvers.SUCCESS
                     end
-                    @test min_allocated(step!, u, cache) == 0
+                    @test min_allocated(_rmhd_checked_step!, u, cache) == 0
                 end
             end
         end

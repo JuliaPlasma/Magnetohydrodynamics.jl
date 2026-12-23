@@ -10,6 +10,16 @@ using Test
 
 include("../helpers/allocations.jl")
 
+@noinline function _mt2_step_alloc_failed(code)
+    error("step! failed during allocation check: $code")
+end
+
+@inline function _mt2_checked_step!(u, cache)
+    res = step!(u, cache)
+    res.code === GeometricSolvers.SUCCESS || _mt2_step_alloc_failed(res.code)
+    return nothing
+end
+
 function _mt2_meshes(::Type{T}, nR::Int, nZ::Int; graded::Bool = false) where {T}
     domR = convert(T, 9.5) .. convert(T, 10.5)
     domZ = convert(T, -0.5) .. convert(T, 0.5)
@@ -363,7 +373,8 @@ end
     return nothing
 end
 
-@noinline function _mt2_check_allocs(@nospecialize(mod_a), ::Type{T}) where {T}
+@noinline function _mt2_check_allocs(
+        @nospecialize(mod_a), ::Type{T}; expect_step_success::Bool = true) where {T}
     n_a = state_length(mod_a)
     u_a = _mt2_nontrivial_state(mod_a; seed = 151)
     u_a2 = copy(u_a)
@@ -402,7 +413,12 @@ end
         f_abstol = T === Float64 ? 1e-12 : 5.0f-6,
         f_reltol = T === Float64 ? 1e-12 : 5.0f-6)
     u_step = copy(u_a)
-    @test min_allocated(step!, u_step, cache_a) == 0
+    if expect_step_success
+        @test min_allocated(_mt2_checked_step!, u_step, cache_a) == 0
+    else
+        # K121: JorekViscosity(1e-6; order = 2) returns NONFINITE on this fixture.
+        @test min_allocated(step!, u_step, cache_a) == 0
+    end
     return nothing
 end
 
@@ -1711,7 +1727,9 @@ end
                             coupling = :type_b, cross_coupling = :fickian))
                 ]
                     mod_a = MetriplecticMHDPotential(mR_a, mZ_a, 2; dissipation = diss)
-                    _mt2_check_allocs(mod_a, T)
+                    _mt2_check_allocs(
+                        mod_a, T;
+                        expect_step_success = !(diss isa JorekViscosity && diss.order == 2))
                 end
             end
         end

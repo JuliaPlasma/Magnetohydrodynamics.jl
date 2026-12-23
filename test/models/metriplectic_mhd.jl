@@ -157,6 +157,16 @@ end
 
 include("../helpers/allocations.jl")
 
+@noinline function _mt1_step_alloc_failed(code)
+    error("step! failed during allocation check: $code")
+end
+
+@inline function _mt1_checked_step!(u, cache)
+    res = step!(u, cache)
+    res.code === GeometricSolvers.SUCCESS || _mt1_step_alloc_failed(res.code)
+    return nothing
+end
+
 function _make_meshes(::Type{T}, nR::Int, nZ::Int; graded::Bool = false) where {T}
     domR = convert(T, 9.5) .. convert(T, 10.5)
     domZ = convert(T, -0.5) .. convert(T, 0.5)
@@ -321,7 +331,7 @@ end
                 linsolve = ls_a,
                 f_abstol = T === Float64 ? 1e-13 : 2.0f-6)
             u_a = copy(u1)
-            @test min_allocated(step!, u_a, c_a) == 0
+            @test min_allocated(_mt1_checked_step!, u_a, c_a) == 0
         end
     end
     return nothing

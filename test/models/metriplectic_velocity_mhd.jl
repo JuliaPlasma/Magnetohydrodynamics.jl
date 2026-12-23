@@ -10,6 +10,16 @@ using Test
 
 include("../helpers/allocations.jl")
 
+@noinline function _vel_step_alloc_failed(code)
+    error("step! failed during allocation check: $code")
+end
+
+@inline function _vel_checked_step!(u, cache)
+    res = step!(u, cache)
+    res.code === GeometricSolvers.SUCCESS || _vel_step_alloc_failed(res.code)
+    return nothing
+end
+
 struct _VelOffsetVec{T} <: AbstractVector{T}
     data::Vector{T}
 end
@@ -291,7 +301,7 @@ end
             u_step = copy(u1)
             st1 = step!(u_step, cache)
             @test st1.code == GeometricSolvers.SUCCESS
-            @test min_allocated(step!, u_step, cache) == 0
+            @test min_allocated(_vel_checked_step!, u_step, cache) == 0
         end
     end
     return nothing

@@ -9,6 +9,16 @@ using Test
 
 include("../helpers/allocations.jl")
 
+@noinline function _dg_step_alloc_failed(code)
+    error("step! failed during allocation check: $code")
+end
+
+@inline function _dg_checked_step!(u, cache)
+    res = step!(u, cache)
+    res.code === GeometricSolvers.SUCCESS || _dg_step_alloc_failed(res.code)
+    return nothing
+end
+
 struct _DGOffsetVec{T} <: AbstractVector{T}
     data::Vector{T}
 end
@@ -212,7 +222,7 @@ end
             c = init_integrator(m, DiscreteGradient(), u, T(0.02))
             st = step!(u, c)
             @test st.code == GeometricSolvers.SUCCESS
-            bytes = min_allocated(step!, u, c)
+            bytes = min_allocated(_dg_checked_step!, u, c)
             @test bytes == 0
         end
     end
