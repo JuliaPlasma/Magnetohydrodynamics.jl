@@ -382,20 +382,6 @@
 - **kind:** found late
 - **found:** 2026-12-06 (`ToroidalMHDDissipation` `verify_structure` clause)
 
-### K41 · `_build_toroidal_dissipation_workspace` checks `inv_R_q`/`inv_R3_q` redundantly before the `M_R_r3`/`K_R_r3` guard
-
-- **location:** `src/models/toroidal_dissipation.jl` `all(x -> isfinite(x) && x > zero(T), inv_R_q) &&`
-- **evidence:** The `inv_R_q`/`inv_R3_q` positivity and finiteness guard at
-  `src/models/toroidal_dissipation.jl` `all(x -> isfinite(x) && x > zero(T), inv_R_q) &&` is
-  redundant with the `M_R_r3`/`K_R_r3` guard at `src/models/toroidal_dissipation.jl`
-  `if !(all(isfinite, M_R_r3.nzval) && all(isfinite, K_R_r3.nzval) &&`:
-  `R ∈ [1.0f-13, 2.0f-13]` trips both guards,
-  whereas `1.0f10 .. 2.0f10`, `1.0f-12 .. 2.0f-12`, `1.0e80 .. 2.0e80`, and
-  `1.0e-90 .. 2.0e-90` trip only the `M_R_r3`/`K_R_r3` guard, so deleting the first guard
-  still passes all `R^3` overflow and underflow tests.
-- **kind:** dead code
-- **found:** 2026-12-06 (`ToroidalMHDDissipation` domain-guard clause)
-
 ### K42 · `_project_toroidal_blobs_positive!` allocates four load matrices unconditionally and inherits `FieldSpace.lift` ringing on extreme coarse high-degree aspect ratios
 
 - **location:** `src/models/toroidal_mhd.jl` `function _project_toroidal_blobs_positive!(`
@@ -617,42 +603,6 @@
 - **kind:** found late
 - **found:** 2026-12-09 (`leray_project!` idempotency and extreme density-contrast clause)
 
-### K59 · Literal negative integer powers on `_ScalarDual`/`_ScalarDual2` lower via `Base.literal_pow` to `inv(a)^k`, overflowing intermediate `inv(a).d12`
-
-- **location:** `src/models/metriplectic_relaxation.jl` `function Base.:^(a::_ScalarDual2{R}, n::Integer)`
-- **evidence:** Evaluating `SD2{Float32}(1.0f10, 1.0f35, 1.0f35, 0.0f0)^(-2)` with a literal
-  exponent lowers to `Base.literal_pow(^, a, Val(-2)) = inv(a)^2`, overflowing `inv(a).d12` to
-  `Inf32` (matching `ForwardDiff.Dual`), whereas binding a runtime integer exponent (`n = -2; a^n`)
-  dispatches to `Base.:^(a, n::Integer)` and returns the finite scaled value `6.0f30` (and `1.2f21`
-  for `n = -3`). Custom-potential authors should bind an integer exponent variable (`n = -2; a^n`)
-  instead of writing literal negative powers such as `a^(-2)` to avoid mixed-tangent overflow
-  during `jvp!` and `dg_jvp!`; overloading non-public `Base.literal_pow` is disallowed by
-  `ExplicitImports.check_all_qualified_accesses_are_public`.
-- **kind:** defect
-- **found:** 2026-12-08 (`ConvexDissipationPotential` custom-AD clause)
-
-### K60 · `_ScalarDual2` division `/` tests do not isolate direct scaled quotient from `a * inv(b)`
-
-- **location:** `src/models/metriplectic_relaxation.jl` `function Base.:/(a::_ScalarDual2{R}, b::_ScalarDual2{R})`
-- **evidence:** Replacing the scaled quotient path in `Base.:/(a::_ScalarDual2{R}, b::_ScalarDual2{R})`
-  with `return a * inv(b)` leaves all tests in `test/models/metriplectic_convex_dissipation.jl` passing,
-  because the test suite does not exercise an extreme-scale quotient `a / b` where `inv(b)`
-  overflows or underflows intermediate derivatives while the direct scaled 5-term quotient remains
-  finite.
-- **kind:** missing test
-- **found:** 2026-12-09 (`ConvexDissipationPotential` custom-AD clause)
-
-### K61 · `_ScalarDual2` constant-exponent power `^` tests do not catch dropping the `iszero(m_a1a2)` guard
-
-- **location:** `src/models/metriplectic_relaxation.jl` `function Base.:^(a::_ScalarDual2{R}, b::_ScalarDual2{R})`
-- **evidence:** Replacing `if iszero(m_a1a2)` with `if false` in the constant-exponent branch of
-  `Base.:^(a::_ScalarDual2{R}, b::_ScalarDual2{R})` leaves all tests in
-  `test/models/metriplectic_convex_dissipation.jl` passing, because no test exercises a constant-exponent
-  `_ScalarDual2` power `a^b` with `iszero(m_a1a2)` where the unguarded `m_p2` / `m_d2f` path
-  differs from the early zero return.
-- **kind:** missing test
-- **found:** 2026-12-09 (`ConvexDissipationPotential` custom-AD clause)
-
 ### K62 · `_sol_dual_eval` overflows `ForwardDiff.Dual` partials in `Tv` when forming unscaled `beta * XR` and `beta * XZ` at extreme `Tv` or `kappa`
 
 - **location:** `src/models/metriplectic_relaxation.jl` `beta = (kappa * sqrtT) / (alpha_fs * nv)`
@@ -664,31 +614,6 @@
   at `Float64` `Tv = ldexp(1.0, -450)`, `kappa = 1.0`, `nv = 1.0`.
 - **kind:** found late
 - **found:** 2026-12-10 (`ConvexDissipationPotential` SOL flux-limiter JVP clause)
-
-### K63 · `Base.muladd` on `_ScalarDual` and `_ScalarDual2` computes unscaled derivative combinations that overflow to `Inf` on `floatmax` cancellation inputs
-
-- **location:** `src/models/metriplectic_relaxation.jl` `return _ScalarDual{R}(muladd(a.val, b.val, c.val),`
-- **evidence:** Unlike `Base.fma`, `Base.muladd` on `_ScalarDual` and `_ScalarDual2` evaluates
-  `a.deriv * b.val + a.val * b.deriv + c.deriv` and the corresponding 5-term `d12` expression in
-  plain `R` arithmetic without `(mantissa, exponent)` scaling. Calling
-  `muladd(_ScalarDual{Float64}(floatmax(Float64), 0.0), _ScalarDual{Float64}(0.5625, 1.5), _ScalarDual{Float64}(-0.75 * floatmax(Float64), 0.0))`
-  and the analogous `_ScalarDual2` `floatmax` cancellation input therefore overflows the derivative
-  component to `Inf`.
-- **kind:** found late
-- **found:** 2026-12-10 (`ConvexDissipationPotential` custom-AD clause)
-
-### K64 · Non-`AbstractFloat` fallback of `Base.fma` on `_ScalarDual` and `_ScalarDual2` computes derivative sums without `fma`, losing exact cancellation under `ForwardDiff.Dual`
-
-- **location:** `src/models/metriplectic_relaxation.jl` `fma(a.val, b.val, c.val), a.deriv * b.val + a.val * b.deriv + c.deriv)`
-- **evidence:** When `R` is not an `AbstractFloat` (for example `R === ForwardDiff.Dual` when
-  differentiating `residual!` with `ForwardDiff`), the fallback branch of `Base.fma` on
-  `_ScalarDual{R}` and `_ScalarDual2{R}` evaluates `a.deriv * b.val + a.val * b.deriv + c.deriv`
-  (and the analogous `d1`, `d2`, and `d12` sums) without `fma` or scaled expansion summation.
-  Differentiating a custom `ConvexDissipationPotential` that relies on exact FMA cancellation
-  (such as `(1 + eps(T)) * (1 - eps(T)) - 1 == -eps(T)^2`) through `ForwardDiff.Dual` therefore
-  loses exact `-eps(T)^2` cancellation in the derivative components.
-- **kind:** found late
-- **found:** 2026-12-10 (`ConvexDissipationPotential` custom-AD clause)
 
 ### K65 · `MetriplecticMHDPotential` `_verify_metriplectic_jvp` finite-difference `fd_scale` overflows to `Inf` on near-`floatmin` and extreme low-density / high-potential states
 
@@ -1278,6 +1203,53 @@
 - **kind:** not verified
 - **found:** 2026-12-21 (splitting and positivity guard cleanup, pre-critic verification)
 
+### K106 · `test/models/toroidal_dissipation.jl` does not test the `inv_R_q`/`inv_R3_q` overflow guard on non-uniform `GeneralMesh` domains
+
+- **location:** `test/models/toroidal_dissipation.jl` `for Rdom32 in (1.0f10 .. 2.0f10, 1.0f-12 .. 2.0f-12, 1.0f-13 .. 2.0f-13)`
+- **evidence:** The extreme-`R` domain-guard test loop exercises only `UniformMesh` domains, on
+  which the later `M_R_r3`/`K_R_r3` guard also rejects every overflowing `R` range. Deleting the
+  `inv_R_q`/`inv_R3_q` guard at `src/models/toroidal_dissipation.jl`
+  `all(x -> isfinite(x) && x > zero(T), inv_R_q) &&` therefore leaves
+  `test/models/toroidal_dissipation.jl` green, while accepting non-uniform
+  `SimpleSplines.GeneralMesh` radial meshes with a tiny inner cell and a unit outer cell
+  (`Float64[1e-104, 1e-103, 1.0]`, `Float64[1e-103, 2e-103, 1.0]`,
+  `Float32[1f-14, 1f-13, 1f0]`, `Float32[1f-13, 2f-13, 1f0]`) where `M_R_r3` and `K_R_r3` stay
+  finite and strictly positive while `inv_R3_q` overflows to `Inf` and `residual!` produces
+  `NaN`/`Inf`.
+- **kind:** missing test
+- **found:** 2026-12-21 (shared model validators and finiteness guards, critic review; S12 keeps
+  `test/` unchanged)
+
+### K107 · `_compute_particle_diffusion!` overflows `two * m_q[i, j] * inv_r3` on non-uniform `GeneralMesh` where `inv_R3_q` stays finite
+
+- **location:** `src/models/toroidal_dissipation.jl` `nR = mR_q[i, j] * inv_r2 - two * m_q[i, j] * inv_r3`
+- **evidence:** On `Float64` `SimpleSplines.GeneralMesh([1e-103, 1e-102, 1.0])` with
+  `UniformMesh(2, -0.5 .. 0.5)`, `p = 2`, `gamma = 1.1`, `n_bg = 1.0`, `T_bg = 1.0`, and
+  `ToroidalMHDDissipation(1e-3, 1e-3, 1e-3)`, `ToroidalMHDPotential` accepts the domain because
+  `all(x -> isfinite(x) && x > 0.0, m.diss_work.inv_R3_q) === true` with
+  `maximum(m.diss_work.inv_R3_q) = 1.223539084914955e308`, yet `residual!` on
+  `(m = 1.0, sigma = 1.0, zeta = 0.0, phi = 0.0)` returns `4 NaN` and `4 Inf` entries because
+  `two * m_q[i, j] * inv_r3` in `src/models/toroidal_dissipation.jl`
+  `function _compute_particle_diffusion!(` overflows `Float64`.
+- **kind:** found late
+- **found:** 2026-12-21 (shared model validators and finiteness guards, critic review)
+
+### K108 · `LinearAlgebra.norm` in `_verify_jvp` loses accuracy in the subnormal-square band on Julia 1.13.5
+
+- **location:** `src/models/abstract_model.jl` `u_norm = convert(T, LinearAlgebra.norm(u))`
+- **evidence:** `src/models/abstract_model.jl` `function _verify_jvp(` calls `LinearAlgebra.norm`
+  directly on state and block vectors, avoiding overflow/underflow to `Inf`/`0` but losing
+  accuracy in the subnormal-square band (`1e-23..1e-20` in `Float32`, `1e-161..1e-155` in
+  `Float64`) because `LinearAlgebra.norm` on Julia `1.13.5` does not rescale there. Measured on
+  Julia `1.13.5` against `um * LinearAlgebra.norm(v ./ um)`:
+  `norm(Float32[3f-23, 4f-23]) = 5.293956f-23` vs `4.9999998f-23` (`+5.88%`),
+  `norm(fill(3f-23, 4)) = 7.486784f-23` vs `6.0f-23` (`+24.78%`),
+  `norm(Float64[3e-160, 4e-160]) = 4.999972167879245e-160` vs `5.0e-160` (`-5.57e-6`),
+  and `norm(fill(1e-161, 4)) = 1.9880958645724237e-161` vs `2.0e-161` (`-0.60%`).
+- **kind:** found late
+- **found:** 2026-12-21 (S12 §2/§3 prescribes direct `LinearAlgebra.norm` in `_verify_jvp`, critic
+  review)
+
 ### K109 · No test covers the zero-primal `floor`/`ceil` guard in `_dg_internal_energy_unchecked`, and `dg_internal_energy` returns `(NaN, NaN)` on zero-primal `ForwardDiff.Dual` inputs rather than throwing `ArgumentError`
 
 - **location:** `src/models/thermodynamics.jl`
@@ -1375,3 +1347,23 @@
   (pre-existing on `554a2ea`).
 - **kind:** found late
 - **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1)
+
+### K117 · `Float32` JET relaxation hot-path tests skip custom `ConvexDissipationPotential(_jet_pot)`
+
+- **location:** `test/quality/jet.jl` `@testset "JET report_opt on MetriplecticMHDPotential relaxation dissipation hot paths"`
+- **evidence:** Both the isolated `ops` branch and the Dirichlet `cdp_ops = if T === Float64`
+  branch include `ConvexDissipationPotential(_jet_pot)` only when `T === Float64`, omitting it in
+  the `Float32` `else` branches.
+- **kind:** missing test
+- **found:** 2026-12-21 (ForwardDiff.Dual relaxation AD, critic review)
+
+### K120 · Direct calls to internal `_eval_potential_flux` with narrower `X::NTuple{2, R}` narrow wider fields of `z` via `convert(R, z.*)`
+
+- **location:** `src/models/metriplectic_relaxation.jl` `_relax_dual1(convert(R, z.R), z0)`
+- **evidence:** `_eval_potential_flux(d::ConvexDissipationPotential{P, Nothing}, X::NTuple{2, R}, z)`
+  converts every field of `z` to `R = typeof(X[1])`, so a direct call with `X::NTuple{2, Float32}`
+  and a wider `Float64(1e40)` field in `z` narrows that field to `Float32` (`Inf32`), matching the
+  pre-existing `_ScalarDual{R}(z.*, z0)` conversion on base `554a2ea`. The sole `src/` caller
+  `_eval_cdp_residual!` passes `z_loc` already in precision `R`.
+- **kind:** found late
+- **found:** 2026-12-22 (ForwardDiff.Dual relaxation AD, verify-2 critic review)

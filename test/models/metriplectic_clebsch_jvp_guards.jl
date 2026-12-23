@@ -678,3 +678,73 @@ end
     end
     @test isempty(boxed)
 end
+
+mutable struct _MT6MockStepCache
+    calls::Int
+    fail_call::Int
+    fail_code::GeometricSolvers.ReturnCode
+    alloc_measured::Bool
+    sink::Base.RefValue{Vector{Float64}}
+end
+
+function Magnetohydrodynamics.step!(u::Vector{Float64}, c::_MT6MockStepCache)
+    c.calls += 1
+    if c.alloc_measured && c.calls > 1
+        c.sink[] = Vector{Float64}(undef, 64)
+    elseif !c.alloc_measured && c.calls == 1
+        c.sink[] = Vector{Float64}(undef, 64)
+    end
+    code = c.calls == c.fail_call ? c.fail_code : GeometricSolvers.SUCCESS
+    return (; code, iterations = 1)
+end
+
+@testset "_mt6_alloc_step helper guards and status capture" begin
+    u_mock = Float64[1.0, 2.0]
+
+    for bad_n in (0, -1)
+        c_bad = _MT6MockStepCache(0, 0, GeometricSolvers.SUCCESS, false, Ref(Float64[]))
+        @test_throws Regex("^ArgumentError: _mt6_alloc_step requires n >= 1, got $bad_n\$") _mt6_alloc_step(
+            u_mock, c_bad, bad_n)
+        @test c_bad.calls == 0
+    end
+
+    # Detects allocations across measured steps.
+    c_alloc = _MT6MockStepCache(0, 0, GeometricSolvers.SUCCESS, true, Ref(Float64[]))
+    b_alloc, wc_alloc, mc_alloc = _mt6_alloc_step(u_mock, c_alloc)
+    @test b_alloc > 0
+    @test wc_alloc === GeometricSolvers.SUCCESS
+    @test mc_alloc === GeometricSolvers.SUCCESS
+    @test c_alloc.calls == 6
+
+    # Excludes warm-up allocation and reports 0 bytes when measured steps do not allocate.
+    c_clean = _MT6MockStepCache(0, 0, GeometricSolvers.SUCCESS, false, Ref(Float64[]))
+    b_clean, wc_clean, mc_clean = _mt6_alloc_step(u_mock, c_clean)
+    @test b_clean == 0
+    @test wc_clean === GeometricSolvers.SUCCESS
+    @test mc_clean === GeometricSolvers.SUCCESS
+    @test c_clean.calls == 6
+
+    # Captures a non-SUCCESS code on a later measured step even when warm-up and trailing steps succeed.
+    c_mid_fail = _MT6MockStepCache(0, 4, GeometricSolvers.MAXITERS, false, Ref(Float64[]))
+    b_mid, wc_mid, mc_mid = _mt6_alloc_step(u_mock, c_mid_fail)
+    @test b_mid == 0
+    @test wc_mid === GeometricSolvers.SUCCESS
+    @test mc_mid === GeometricSolvers.MAXITERS
+    @test c_mid_fail.calls == 6
+
+    # Captures a non-SUCCESS code on the final measured step (call n + 1).
+    c_last_fail = _MT6MockStepCache(0, 6, GeometricSolvers.NONFINITE, false, Ref(Float64[]))
+    b_last, wc_last, mc_last = _mt6_alloc_step(u_mock, c_last_fail)
+    @test b_last == 0
+    @test wc_last === GeometricSolvers.SUCCESS
+    @test mc_last === GeometricSolvers.NONFINITE
+    @test c_last_fail.calls == 6
+
+    # Explicit n = 1 runs one warm-up step plus one measured step.
+    c_n1 = _MT6MockStepCache(0, 0, GeometricSolvers.SUCCESS, false, Ref(Float64[]))
+    b_n1, wc_n1, mc_n1 = _mt6_alloc_step(u_mock, c_n1, 1)
+    @test b_n1 == 0
+    @test wc_n1 === GeometricSolvers.SUCCESS
+    @test mc_n1 === GeometricSolvers.SUCCESS
+    @test c_n1.calls == 2
+end

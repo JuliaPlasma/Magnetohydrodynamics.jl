@@ -552,83 +552,6 @@ struct MetriplecticMHDPotential{
     diss_work::DW
 end
 
-function _validate_mt_degree(name::String, p)
-    if p isa Integer
-        if p isa Bool || p < 1 || p > typemax(Int)
-            throw(ArgumentError(
-                "$name: p must be a positive Integer or 2-tuple of positive Integers (not Bool), got $(repr(p))"))
-        end
-        pi = Int(p)
-        return (pi, pi)
-    elseif p isa Tuple && length(p) == 2
-        pR, pZ = p
-        if !(pR isa Integer) || pR isa Bool || pR < 1 || pR > typemax(Int) ||
-           !(pZ isa Integer) || pZ isa Bool || pZ < 1 || pZ > typemax(Int)
-            throw(ArgumentError(
-                "$name: p must be a positive Integer or 2-tuple of positive Integers (not Bool), got $(repr(p))"))
-        end
-        return (Int(pR), Int(pZ))
-    else
-        throw(ArgumentError(
-            "$name: p must be a positive Integer or 2-tuple of positive Integers (not Bool), got $(repr(p))"))
-    end
-end
-
-function _validate_mt_nq(name::String, nq, pR::Int, pZ::Int)
-    if nq === nothing
-        return (
-            max(pR, SimpleSplines.quadrature_order(pR)),
-            max(pZ, SimpleSplines.quadrature_order(pZ))
-        )
-    elseif nq isa Integer
-        if nq isa Bool || nq < 1 || nq > typemax(Int)
-            throw(ArgumentError(
-                "$name: nq must be nothing, a positive Integer, or a 2-tuple of positive Integers (not Bool), got $(repr(nq))"))
-        end
-        ni = Int(nq)
-        return (ni, ni)
-    elseif nq isa Tuple && length(nq) == 2
-        nR, nZ = nq
-        if !(nR isa Integer) || nR isa Bool || nR < 1 || nR > typemax(Int) ||
-           !(nZ isa Integer) || nZ isa Bool || nZ < 1 || nZ > typemax(Int)
-            throw(ArgumentError(
-                "$name: nq must be nothing, a positive Integer, or a 2-tuple of positive Integers (not Bool), got $(repr(nq))"))
-        end
-        return (Int(nR), Int(nZ))
-    else
-        throw(ArgumentError(
-            "$name: nq must be nothing, a positive Integer, or a 2-tuple of positive Integers (not Bool), got $(repr(nq))"))
-    end
-end
-
-function _validate_mt_pos_real(
-        model_name::String, arg_name::String, val, ::Type{T}
-) where {T}
-    if !(val isa Real) || val isa Bool || !isfinite(val) || val <= 0
-        throw(ArgumentError(
-            "$model_name: $arg_name must be a finite positive Real representable in $T (not Bool), got $(repr(val))"))
-    end
-    v = convert(T, val)
-    if !isfinite(v) || v <= zero(T)
-        throw(ArgumentError(
-            "$model_name: $arg_name must be a finite positive Real representable in $T (not Bool), got $(repr(val))"))
-    end
-    return v
-end
-
-function _validate_mt_gamma(model_name::String, val, ::Type{T}) where {T}
-    if !(val isa Real) || val isa Bool || !isfinite(val) || val <= 1
-        throw(ArgumentError(
-            "$model_name: gamma must be a finite Real > 1 representable in $T (not Bool), got $(repr(val))"))
-    end
-    g = convert(T, val)
-    if !isfinite(g) || g <= one(T) || !isfinite(inv(g - one(T)))
-        throw(ArgumentError(
-            "$model_name: gamma must be a finite Real > 1 representable in $T (not Bool), got $(repr(val))"))
-    end
-    return g
-end
-
 function MetriplecticMHDPotential(
         mR::SimpleSplines.Mesh{T},
         mZ::SimpleSplines.Mesh{T},
@@ -653,11 +576,11 @@ function MetriplecticMHDPotential(
         throw(ArgumentError("$model_name: mZ must have finite breakpoints"))
     end
 
-    pR, pZ = _validate_mt_degree(model_name, p)
-    gamma_T = _validate_mt_gamma(model_name, gamma, T)
-    n_bg_T = _validate_mt_pos_real(model_name, "n_bg", n_bg, T)
-    T_bg_T = _validate_mt_pos_real(model_name, "T_bg", T_bg, T)
-    nq_tuple = _validate_mt_nq(model_name, nq, pR, pZ)
+    pR, pZ = _validate_model_degree(model_name, p)
+    gamma_T = _validate_model_gamma(model_name, gamma, T)
+    n_bg_T = _validate_model_pos_real(model_name, "n_bg", n_bg, T)
+    T_bg_T = _validate_model_pos_real(model_name, "T_bg", T_bg, T)
+    nq_tuple = _validate_model_nq(model_name, nq, pR, pZ)
 
     if bracket !== :cyclic && bracket !== :raw
         throw(ArgumentError(
@@ -864,35 +787,8 @@ has_gauge(::MetriplecticMHDPotential) = false
 # Vector, aliasing, and lossless precision guards
 # ---------------------------------------------------------------------------
 
-@noinline function _throw_mt_offset(fn::String, arg::String)
-    throw(ArgumentError("$fn: $arg must use 1-based indexing"))
-end
-
-@noinline function _throw_mt_length(fn::String, arg::String, got::Int, expected::Int)
-    throw(DimensionMismatch("$fn: $arg has length $got, expected $expected"))
-end
-
-@noinline function _throw_mt_alias(fn::String, arg::String)
-    throw(ArgumentError("$fn: output aliases input $arg"))
-end
-
 @noinline function _throw_mt_input_eltype(fn::String, arg::String, gotT::Type)
     throw(ArgumentError("$fn: $arg element type $gotT must be a concrete non-Bool Real"))
-end
-
-@noinline function _throw_mt_narrow(fn::String, outT::Type, reqT::Type)
-    throw(ArgumentError(
-        "$fn: output element type $outT cannot hold element type $reqT without narrowing"))
-end
-
-@noinline function _throw_mt_precision(fn::String, arg::String, gotT::Type, modelT::Type)
-    throw(ArgumentError(
-        "$fn: $arg element type $gotT cannot be represented at model precision $modelT without narrowing"))
-end
-
-@noinline function _throw_mt_state_eltype(fn::String, gotT::Type, modelT::Type)
-    throw(ArgumentError(
-        "$fn: state element type $gotT must match model element type $modelT"))
 end
 
 @inline function _mt_can_store_without_narrowing(::Type{O}, ::Type{V}) where {O, V}
@@ -910,8 +806,8 @@ end
 end
 
 @inline function _check_mt_vec(fn::String, arg::String, v::AbstractVector, n::Int)
-    Base.has_offset_axes(v) && _throw_mt_offset(fn, arg)
-    length(v) == n || _throw_mt_length(fn, arg, length(v), n)
+    Base.has_offset_axes(v) && _throw_model_offset(fn, arg)
+    length(v) == n || _throw_model_length(fn, arg, length(v), n)
     V = eltype(v)
     (!isconcretetype(V) || !(V <: Real) || V === Bool) &&
         _throw_mt_input_eltype(fn, arg, V)
@@ -922,14 +818,14 @@ end
         fn::String, out_name::String, out::AbstractVector, n::Int, ::Type{T},
         ::Type{V1}, ::Type{V2} = V1, ::Type{V3} = V1, ::Type{V4} = V1
 ) where {T, V1, V2, V3, V4}
-    Base.has_offset_axes(out) && _throw_mt_offset(fn, out_name)
-    length(out) == n || _throw_mt_length(fn, out_name, length(out), n)
+    Base.has_offset_axes(out) && _throw_model_offset(fn, out_name)
+    length(out) == n || _throw_model_length(fn, out_name, length(out), n)
     O = eltype(out)
-    _mt_can_store_without_narrowing(O, T) || _throw_mt_narrow(fn, O, T)
-    _mt_can_store_without_narrowing(O, V1) || _throw_mt_narrow(fn, O, V1)
-    _mt_can_store_without_narrowing(O, V2) || _throw_mt_narrow(fn, O, V2)
-    _mt_can_store_without_narrowing(O, V3) || _throw_mt_narrow(fn, O, V3)
-    _mt_can_store_without_narrowing(O, V4) || _throw_mt_narrow(fn, O, V4)
+    _mt_can_store_without_narrowing(O, T) || _throw_model_narrow(fn, O, T)
+    _mt_can_store_without_narrowing(O, V1) || _throw_model_narrow(fn, O, V1)
+    _mt_can_store_without_narrowing(O, V2) || _throw_model_narrow(fn, O, V2)
+    _mt_can_store_without_narrowing(O, V3) || _throw_model_narrow(fn, O, V3)
+    _mt_can_store_without_narrowing(O, V4) || _throw_model_narrow(fn, O, V4)
     return nothing
 end
 
@@ -1124,7 +1020,7 @@ end
     n = state_length(model)
     _check_mt_vec("mass_apply!", "u", u, n)
     _check_mt_out("mass_apply!", "out", out, n, T, eltype(u))
-    _arrays_alias(out, u) && _throw_mt_alias("mass_apply!", "u")
+    _arrays_alias(out, u) && _throw_model_alias("mass_apply!", "u")
 
     R = _mt_work_eltype(T, eltype(out))
     w = _get_mt_scratch(model, R)
@@ -1200,7 +1096,7 @@ end
     n = state_length(model)
     _check_mt_vec("residual!", "u", u, n)
     _check_mt_out("residual!", "r", r, n, T, eltype(u))
-    _arrays_alias(r, u) && _throw_mt_alias("residual!", "u")
+    _arrays_alias(r, u) && _throw_model_alias("residual!", "u")
 
     R = _mt_work_eltype(T, eltype(r))
     w = _get_mt_scratch(model, R)
@@ -1314,8 +1210,8 @@ end
     _check_mt_vec("jvp!", "u", u, n)
     _check_mt_vec("jvp!", "v", v, n)
     _check_mt_out("jvp!", "Jv", Jv, n, T, eltype(u), eltype(v))
-    _arrays_alias(Jv, u) && _throw_mt_alias("jvp!", "u")
-    _arrays_alias(Jv, v) && _throw_mt_alias("jvp!", "v")
+    _arrays_alias(Jv, u) && _throw_model_alias("jvp!", "u")
+    _arrays_alias(Jv, v) && _throw_model_alias("jvp!", "v")
 
     R = _mt_work_eltype(T, eltype(Jv))
     w = _get_mt_scratch(model, R)
@@ -1452,8 +1348,8 @@ end
     _check_mt_vec("dg_residual!", "u_next", u_next, n)
     _check_dg_dt("dg_residual!", dt)
     _check_mt_out("dg_residual!", "F", F, n, T, eltype(u_prev), eltype(u_next), typeof(dt))
-    _arrays_alias(F, u_prev) && _throw_mt_alias("dg_residual!", "u_prev")
-    _arrays_alias(F, u_next) && _throw_mt_alias("dg_residual!", "u_next")
+    _arrays_alias(F, u_prev) && _throw_model_alias("dg_residual!", "u_prev")
+    _arrays_alias(F, u_next) && _throw_model_alias("dg_residual!", "u_next")
 
     R = _mt_work_eltype(T, eltype(F))
     w = _get_mt_scratch(model, R)
@@ -1610,9 +1506,9 @@ end
     _check_dg_dt("dg_jvp!", dt)
     _check_mt_out(
         "dg_jvp!", "Jv", Jv, n, T, eltype(u_prev), eltype(u_next), eltype(v), typeof(dt))
-    _arrays_alias(Jv, u_prev) && _throw_mt_alias("dg_jvp!", "u_prev")
-    _arrays_alias(Jv, u_next) && _throw_mt_alias("dg_jvp!", "u_next")
-    _arrays_alias(Jv, v) && _throw_mt_alias("dg_jvp!", "v")
+    _arrays_alias(Jv, u_prev) && _throw_model_alias("dg_jvp!", "u_prev")
+    _arrays_alias(Jv, u_next) && _throw_model_alias("dg_jvp!", "u_next")
+    _arrays_alias(Jv, v) && _throw_model_alias("dg_jvp!", "v")
 
     R = _mt_work_eltype(T, eltype(Jv))
     w = _get_mt_scratch(model, R)
@@ -1666,7 +1562,7 @@ function time_reversal!(
     n = state_length(model)
     _check_mt_vec("time_reversal!", "u", u, n)
     _check_mt_out("time_reversal!", "out", out, n, T, eltype(u))
-    _arrays_alias(out, u) && _throw_mt_alias("time_reversal!", "u")
+    _arrays_alias(out, u) && _throw_model_alias("time_reversal!", "u")
 
     lay = model.layout
     m_in = field_view(u, lay, :m)

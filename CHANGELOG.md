@@ -13,13 +13,47 @@ so that a compat-only bump can be told apart from an interface change.
 
 - **Robust warm-allocation checks across the test suite.**
   - Added `min_allocated(n, f, args...; kw...)` (default `n = 5` warm readings after one warm-up
-    call) in `test/helpers/allocations.jl` and migrated 127 allocation assertions across 17
-    test files (including the shared `_mt4_alloc*` and `_mt6_alloc*` barriers in
-    `test/helpers/metriplectic_splitting.jl` and `test/helpers/metriplectic_clebsch.jl`, closing
-    K115) from single `@allocated` readings to the minimum of 5 warm readings.
-  - Preserved all existing `Base.JLOptions().check_bounds` guards and positive allocating controls;
-    stateful `step!` allocation checks take the minimum across 5 consecutive warm steps while
-    verifying every measured step succeeds in `_mt6_alloc_step`.
+    call, rejecting `n < 1` with `ArgumentError`) in `test/helpers/allocations.jl` and migrated
+    138 allocation assertions across 19 test files (including the shared `_mt4_alloc*`,
+    `_mt6_alloc*`, and `_alloc1`..`_alloc6` barriers in `test/helpers/metriplectic_splitting.jl`,
+    `test/helpers/metriplectic_clebsch.jl`, and `test/helpers/metriplectic_relaxation.jl`, and
+    the sparse Jacobian fill checks in `test/integrators/sparse_jacobian_pattern.jl`, closing
+    `K115` and `K116` in `KNOWN_ISSUES.md`) to take the minimum of 5 warm readings.
+  - Preserved all existing `Base.JLOptions().check_bounds` and `code_coverage` guards and positive
+    allocating controls (adding a positive control in
+    `test/integrators/sparse_jacobian_pattern.jl`); stateful `step!` allocation checks take the
+    minimum across 5 consecutive warm steps while verifying every measured step succeeds in
+    `_mt6_alloc_step`.
+
+- **Shared model constructor validators, throw helpers, and finiteness guards.**
+  The toroidal and metriplectic model families share one set of constructor validators
+  (`_validate_model_degree`, `_validate_model_nq`, `_validate_model_pos_real`,
+  `_validate_model_gamma`) and seven `@noinline` vector and precision throw helpers in
+  `src/models/abstract_model.jl`, and `project_constraints!` across the toroidal, metriplectic,
+  and velocity models, together with `reinitialize_labels!`, share one `@inline`
+  `_check_field_finite` guard with a `@noinline` throw path. Removed the unreachable
+  `isfinite(rv)` throw in `_elliptic_pcg_pass!`, the duplicate pass-1 right-hand-side finiteness
+  scan between `_vel_pcg_solve!` and `_vel_pcg_pass!`, and five allocating `u ./ u_max` norm copies
+  in `_verify_jvp` (calling `LinearAlgebra.norm` directly); 171 net lines of source are removed.
+  `K41` (which claimed the `inv_R_q`/`inv_R3_q` guard in `_build_toroidal_dissipation_workspace`
+  was redundant) was disproven on non-uniform `GeneralMesh` domains and withdrawn from
+  `KNOWN_ISSUES.md` with the guard retained. Error messages, validation bounds, warm 0-byte
+  allocations, exported names, and documented signatures are unchanged.
+
+- **`StateDependentClosure` and `ConvexDissipationPotential` differentiate custom callbacks with
+  tagged `ForwardDiff.Dual`.** The internal `_ScalarDual` and `_ScalarDual2` types and their
+  dual-only scaled helpers in `src/models/metriplectic_relaxation.jl` are replaced by first-order
+  and nested second-order `ForwardDiff.Dual` using distinct `ForwardDiff.Tag` tags, and
+  `ForwardDiff` is promoted to a direct dependency in `Project.toml` (`[compat] ForwardDiff =
+  "1.4.7"`). User callbacks for `StateDependentClosure` and `ConvexDissipationPotential` may now use
+  `::Real` type annotations (as well as untyped and `::Number` signatures) and the full Julia math
+  library (such as `atan`, `asin`, and `sincos`), while concrete-float (`::Float64`/`::Float32`)
+  and first-order-only callbacks (when `gradient === nothing`) remain rejected at workspace setup
+  with `ArgumentError` messages naming `ForwardDiff.Dual`. Standard `ForwardDiff.Dual` edge
+  semantics replace the custom extreme-scale `(mantissa, exponent)` derivative scaling and
+  inactive-tangent overrides; `_SOLFluxLimiter` and its scaled arithmetic are unchanged (`K62`
+  stays open). Exported types, documented signatures, and zero-allocation warm hot paths are
+  unchanged. Closes `K59`, `K60`, `K61`, `K63`, and `K64` in `KNOWN_ISSUES.md`.
 
 - **Simplified internal norms, guards, and failure returns in the positivity solvers, splitting
   integrator, and thermodynamics.**

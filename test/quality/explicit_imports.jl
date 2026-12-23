@@ -4,12 +4,17 @@ using Magnetohydrodynamics
 using Test
 
 # Non-public qualified accesses in `Magnetohydrodynamics`:
-# `HDF5.H5DataStore` is required by `GeometricBase.h5save`/`h5load`, and
-# `SparseArrays.CHOLMOD` holds the `Factor` type of the `InertialMHD`
-# electron-inertia factorization.
+# `ForwardDiff` 1.x marks no symbols `public`, `HDF5.H5DataStore` is required by
+# `GeometricBase.h5save`/`h5load`, and `SparseArrays.CHOLMOD` holds the `Factor`
+# type of the `InertialMHD` electron-inertia factorization.
 const NON_PUBLIC_QUALIFIED = (
     :CHOLMOD,     # SparseArrays
-    :H5DataStore # HDF5
+    :Dual,        # ForwardDiff
+    :H5DataStore, # HDF5
+    :Partials,    # ForwardDiff
+    :Tag,         # ForwardDiff
+    :partials,    # ForwardDiff
+    :value        # ForwardDiff
 )
 
 # Internal plotting helpers of `Magnetohydrodynamics` accessed by its own

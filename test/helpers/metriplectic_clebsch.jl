@@ -12,6 +12,7 @@ include("clebsch_metric_bracket.jl")
 @noinline _mt6_alloc1(f::F, a::A) where {F, A} = min_allocated(f, a)
 @noinline _mt6_alloc2(f::F, a::A, b::B) where {F, A, B} = min_allocated(f, a, b)
 @noinline function _mt6_alloc_step(u::U, cache::C, n::Int = 5) where {U, C}
+    n >= 1 || throw(ArgumentError("_mt6_alloc_step requires n >= 1, got $n"))
     res_warm = step!(u, cache)
     res = res_warm
     bytes = typemax(Int)

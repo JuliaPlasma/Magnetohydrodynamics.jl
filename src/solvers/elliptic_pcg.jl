@@ -345,10 +345,7 @@ end
     if !use_phi
         fill!(x, zero(T))
         @inbounds for idx in eachindex(r, b)
-            rv = b[idx] / b_scale
-            isfinite(rv) || throw(ArgumentError(
-                "project_constraints!: elliptic right-hand side is non-finite"))
-            r[idx] = rv
+            r[idx] = b[idx] / b_scale
         end
     end
 

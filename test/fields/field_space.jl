@@ -396,3 +396,107 @@ end
             (a = fs1,), (g = fs_other,))
     end
 end
+
+mutable struct _MinAllocProbe
+    calls::Int
+    target_call::Int
+    mode::Symbol
+    last_kw_n::Int
+    sink::Base.RefValue{Vector{Float64}}
+end
+
+function _make_min_alloc_probe(mode::Symbol, target_call::Int = 0)
+    return _MinAllocProbe(0, target_call, mode, 0, Ref(Float64[]))
+end
+
+function (p::_MinAllocProbe)(; n::Int = 0, alloc::Bool = false)
+    p.calls += 1
+    p.last_kw_n = n
+    should_alloc = if p.mode === :always_alloc
+        true
+    elseif p.mode === :never_alloc
+        alloc
+    elseif p.mode === :alloc_except_at
+        p.calls != p.target_call
+    elseif p.mode === :alloc_only_at
+        p.calls == p.target_call
+    else
+        false
+    end
+    if should_alloc
+        p.sink[] = Vector{Float64}(undef, 64)
+    end
+    return p.calls
+end
+
+@testset "min_allocated" begin
+    # Positive controls: detects allocations on both Base and stateful probe callables.
+    @test min_allocated(collect, 1:8) > 0
+    p_pos = _make_min_alloc_probe(:always_alloc)
+    @test min_allocated(p_pos) > 0
+    @test p_pos.calls == 6
+
+    # Rejects n <= 0 before invoking the warm-up call.
+    for bad_n in (0, -1, typemin(Int))
+        p_bad = _make_min_alloc_probe(:never_alloc)
+        @test_throws Regex("^ArgumentError: min_allocated requires n >= 1, got $bad_n\$") min_allocated(
+            bad_n, p_bad)
+        @test p_bad.calls == 0
+    end
+
+    # Warm-up exclusion in both directions:
+    # (1) allocation on warm-up call 1 only is excluded from the minimum.
+    p_warm_only = _make_min_alloc_probe(:alloc_only_at, 1)
+    @test min_allocated(p_warm_only) == 0
+    @test p_warm_only.calls == 6
+    # (2) 0-byte warm-up call 1 cannot mask allocations on measured calls 2..6.
+    p_meas_all = _make_min_alloc_probe(:alloc_except_at, 1)
+    @test min_allocated(p_meas_all) > 0
+    @test p_meas_all.calls == 6
+
+    # Single allocation spike on first, middle, or final measured call is filtered out.
+    for spike_call in (2, 4, 6)
+        p_spike = _make_min_alloc_probe(:alloc_only_at, spike_call)
+        @test min_allocated(p_spike) == 0
+        @test p_spike.calls == 6
+    end
+
+    # Final measured reading (call n + 1) is included, and call n + 2 is not reached.
+    p_def_last = _make_min_alloc_probe(:alloc_except_at, 6)
+    @test min_allocated(p_def_last) == 0
+    @test p_def_last.calls == 6
+    p_def_past = _make_min_alloc_probe(:alloc_except_at, 7)
+    @test min_allocated(p_def_past) > 0
+    @test p_def_past.calls == 6
+
+    p_n3_last = _make_min_alloc_probe(:alloc_except_at, 4)
+    @test min_allocated(3, p_n3_last) == 0
+    @test p_n3_last.calls == 4
+    p_n3_past = _make_min_alloc_probe(:alloc_except_at, 5)
+    @test min_allocated(3, p_n3_past) > 0
+    @test p_n3_past.calls == 4
+
+    # Explicit n = 1 runs one warm-up call plus one measured call.
+    p_n1_warm = _make_min_alloc_probe(:alloc_only_at, 1)
+    @test min_allocated(1, p_n1_warm) == 0
+    @test p_n1_warm.calls == 2
+    p_n1_meas = _make_min_alloc_probe(:alloc_only_at, 2)
+    @test min_allocated(1, p_n1_meas) > 0
+    @test p_n1_meas.calls == 2
+
+    # Keyword forwarding, including a callee keyword named `n` and an allocating kwarg.
+    p_kw_def = _make_min_alloc_probe(:never_alloc)
+    @test min_allocated(p_kw_def; n = 17) == 0
+    @test p_kw_def.calls == 6
+    @test p_kw_def.last_kw_n == 17
+
+    p_kw_pos = _make_min_alloc_probe(:never_alloc)
+    @test min_allocated(3, p_kw_pos; n = 42) == 0
+    @test p_kw_pos.calls == 4
+    @test p_kw_pos.last_kw_n == 42
+
+    p_kw_alloc = _make_min_alloc_probe(:never_alloc)
+    @test min_allocated(p_kw_alloc; n = 9, alloc = true) > 0
+    @test p_kw_alloc.calls == 6
+    @test p_kw_alloc.last_kw_n == 9
+end
