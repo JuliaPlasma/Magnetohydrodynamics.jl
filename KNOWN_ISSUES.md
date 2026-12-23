@@ -1348,28 +1348,6 @@
 - **kind:** found late
 - **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1)
 
-### K115 · `_mt4_alloc1`, `_mt4_alloc2`, `_mt4_alloc4`, and `_mt4_alloc6` take a single warm `@allocated` reading instead of `min_allocated`
-
-- **location:** `test/helpers/metriplectic_splitting.jl` `@noinline function _mt4_alloc1(`
-- **evidence:** `_mt4_alloc1`, `_mt4_alloc2`, `_mt4_alloc4`, and `_mt4_alloc6` in
-  `test/helpers/metriplectic_splitting.jl` perform one warm-up call and return a single `@allocated`
-  reading rather than taking the minimum of several warm readings (`min_allocated`), leaving the
-  warm-allocation checks in `test/integrators/metriplectic_splitting.jl` and
-  `test/integrators/metriplectic_splitting_strang.jl` sensitive to single-call runtime jitter
-  (pre-existing on `554a2ea`).
-- **kind:** missing test
-- **found:** 2026-12-21 (splitting and positivity guard cleanup, critic round 1; tests are kept
-  byte-identical in that cleanup)
-
-### K116 · Allocation helpers in `test/helpers/metriplectic_relaxation.jl` take a single warm `@allocated` reading instead of `min_allocated(5, ...)`
-
-- **location:** `test/helpers/metriplectic_relaxation.jl` `@noinline function _alloc1(`
-- **evidence:** `_alloc1` through `_alloc6` execute one warm-up call followed by a single
-  `@allocated` call rather than taking the minimum of several warm readings through
-  `min_allocated`.
-- **kind:** missing test
-- **found:** 2026-12-21 (ForwardDiff.Dual relaxation AD, critic review)
-
 ### K117 · `Float32` JET relaxation hot-path tests skip custom `ConvexDissipationPotential(_jet_pot)`
 
 - **location:** `test/quality/jet.jl` `@testset "JET report_opt on MetriplecticMHDPotential relaxation dissipation hot paths"`
@@ -1389,3 +1367,19 @@
   `_eval_cdp_residual!` passes `z_loc` already in precision `R`.
 - **kind:** found late
 - **found:** 2026-12-22 (ForwardDiff.Dual relaxation AD, verify-2 critic review)
+
+### K121 · `JorekViscosity(1e-6; order = 2)` allocation fixture returns `NONFINITE` with zero state movement on `DiscreteGradient`
+
+- **location:** `test/models/metriplectic_dissipation.jl` `@noinline function _mt2_check_allocs(`
+- **evidence:** In `_mt2_check_allocs`, stepping `MetriplecticMHDPotential` with
+  `JorekViscosity(convert(T, 1e-6); order = 2)` (`test/models/metriplectic_dissipation.jl`
+  `expect_step_success = !(diss isa JorekViscosity && diss.order == 2))`) on `_mt2_meshes(T, 6, 5)`
+  (`p = 2`, `_mt2_nontrivial_state(mod_a; seed = 151)`, `dt = convert(T, 0.01)`,
+  `MetriplecticMHDPreconditioner` + `GMRES`, `f_abstol = f_reltol = 1e-12` in `Float64` /
+  `5.0f-6` in `Float32`) returns `GeometricSolvers.NONFINITE` with zero state movement on all 6
+  consecutive `step!` calls in both `Float64` and `Float32` (pre-existing on `984ce42`). The
+  allocation check therefore measures the `NONFINITE` early-return path (`0` bytes) rather than a
+  converging `step!` (whereas the other five dissipation operators in the same loop return
+  `GeometricSolvers.SUCCESS` on all 6 steps in both precisions).
+- **kind:** defect
+- **found:** #60

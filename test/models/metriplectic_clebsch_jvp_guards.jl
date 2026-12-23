@@ -185,6 +185,13 @@ end
         @test warm_code === GeometricSolvers.SUCCESS
         @test meas_code === GeometricSolvers.SUCCESS
         @test step_bytes == 0
+        if T === Float64 && model isa MetriplecticMHDClebsch
+            u_nf = copy(u_pc)
+            u_nf[1] = NaN
+            _, nf_warm, nf_meas = _mt6_alloc_step(u_nf, cache_pc)
+            @test nf_warm === GeometricSolvers.NONFINITE
+            @test nf_meas === GeometricSolvers.NONFINITE
+        end
         @test _mt6_alloc2(invariants, model, u) == 0
     end
     return nothing
@@ -670,4 +677,141 @@ end
         end
     end
     @test isempty(boxed)
+end
+
+mutable struct _MT6MockStepCache
+    calls::Int
+    fail_call::Int
+    fail_code::GeometricSolvers.ReturnCode
+    alloc_mode::Symbol
+    alloc_call::Int
+    sink::Base.RefValue{Vector{Float64}}
+end
+
+function _make_mt6_mock_cache(;
+        fail_call::Int = 0,
+        fail_code::GeometricSolvers.ReturnCode = GeometricSolvers.SUCCESS,
+        alloc_mode::Symbol = :never,
+        alloc_call::Int = 0
+)
+    return _MT6MockStepCache(
+        0, fail_call, fail_code, alloc_mode, alloc_call, Ref(Float64[]))
+end
+
+function Magnetohydrodynamics.step!(u::Vector{Float64}, c::_MT6MockStepCache)
+    c.calls += 1
+    do_alloc = if c.alloc_mode === :only_at
+        c.calls == c.alloc_call
+    elseif c.alloc_mode === :except_at
+        c.calls != c.alloc_call
+    else
+        false
+    end
+    if do_alloc
+        c.sink[] = Vector{Float64}(undef, 64)
+    end
+    code = c.calls == c.fail_call ? c.fail_code : GeometricSolvers.SUCCESS
+    return (; code, iterations = 1)
+end
+
+@testset "_mt6_alloc_step helper guards and status capture" begin
+    u_mock = Float64[1.0, 2.0]
+
+    for bad_n in (0, -1)
+        c_bad = _make_mt6_mock_cache()
+        @test_throws Regex("^ArgumentError: _mt6_alloc_step requires n >= 1, got $bad_n\$") _mt6_alloc_step(
+            u_mock, c_bad, bad_n)
+        @test c_bad.calls == 0
+    end
+
+    # Warm-up exclusion in both directions:
+    # (1) allocation on warm-up call 1 only is excluded from the minimum.
+    c_warm = _make_mt6_mock_cache(; alloc_mode = :only_at, alloc_call = 1)
+    b_warm, wc_warm, mc_warm = _mt6_alloc_step(u_mock, c_warm)
+    @test b_warm == 0
+    @test wc_warm === GeometricSolvers.SUCCESS
+    @test mc_warm === GeometricSolvers.SUCCESS
+    @test c_warm.calls == 6
+
+    # (2) 0-byte warm-up call 1 cannot mask allocations on measured calls 2..6.
+    c_alloc = _make_mt6_mock_cache(; alloc_mode = :except_at, alloc_call = 1)
+    b_alloc, wc_alloc, mc_alloc = _mt6_alloc_step(u_mock, c_alloc)
+    @test b_alloc > 0
+    @test wc_alloc === GeometricSolvers.SUCCESS
+    @test mc_alloc === GeometricSolvers.SUCCESS
+    @test c_alloc.calls == 6
+
+    # Single allocation spike on first, middle, or final measured call is filtered out.
+    for spike_call in (2, 4, 6)
+        c_spike = _make_mt6_mock_cache(; alloc_mode = :only_at, alloc_call = spike_call)
+        b_sp, wc_sp, mc_sp = _mt6_alloc_step(u_mock, c_spike)
+        @test b_sp == 0
+        @test wc_sp === GeometricSolvers.SUCCESS
+        @test mc_sp === GeometricSolvers.SUCCESS
+        @test c_spike.calls == 6
+    end
+
+    # Final measured reading (call n + 1) is included, and call n + 2 is not reached.
+    c_def_last = _make_mt6_mock_cache(; alloc_mode = :except_at, alloc_call = 6)
+    b_dl, wc_dl, mc_dl = _mt6_alloc_step(u_mock, c_def_last)
+    @test b_dl == 0
+    @test wc_dl === GeometricSolvers.SUCCESS
+    @test mc_dl === GeometricSolvers.SUCCESS
+    @test c_def_last.calls == 6
+
+    c_def_past = _make_mt6_mock_cache(; alloc_mode = :except_at, alloc_call = 7)
+    b_dp, wc_dp, mc_dp = _mt6_alloc_step(u_mock, c_def_past)
+    @test b_dp > 0
+    @test wc_dp === GeometricSolvers.SUCCESS
+    @test mc_dp === GeometricSolvers.SUCCESS
+    @test c_def_past.calls == 6
+
+    c_n3_last = _make_mt6_mock_cache(; alloc_mode = :except_at, alloc_call = 4)
+    b_3l, wc_3l, mc_3l = _mt6_alloc_step(u_mock, c_n3_last, 3)
+    @test b_3l == 0
+    @test wc_3l === GeometricSolvers.SUCCESS
+    @test mc_3l === GeometricSolvers.SUCCESS
+    @test c_n3_last.calls == 4
+
+    c_n3_past = _make_mt6_mock_cache(; alloc_mode = :except_at, alloc_call = 5)
+    b_3p, wc_3p, mc_3p = _mt6_alloc_step(u_mock, c_n3_past, 3)
+    @test b_3p > 0
+    @test wc_3p === GeometricSolvers.SUCCESS
+    @test mc_3p === GeometricSolvers.SUCCESS
+    @test c_n3_past.calls == 4
+
+    # Captures a non-SUCCESS code on a later measured step even when warm-up and trailing steps succeed.
+    c_mid_fail = _make_mt6_mock_cache(;
+        fail_call = 4, fail_code = GeometricSolvers.MAXITERS,
+        alloc_mode = :only_at, alloc_call = 1)
+    b_mid, wc_mid, mc_mid = _mt6_alloc_step(u_mock, c_mid_fail)
+    @test b_mid == 0
+    @test wc_mid === GeometricSolvers.SUCCESS
+    @test mc_mid === GeometricSolvers.MAXITERS
+    @test c_mid_fail.calls == 6
+
+    # Captures a non-SUCCESS code on the final measured step (call n + 1).
+    c_last_fail = _make_mt6_mock_cache(;
+        fail_call = 6, fail_code = GeometricSolvers.NONFINITE,
+        alloc_mode = :only_at, alloc_call = 1)
+    b_last, wc_last, mc_last = _mt6_alloc_step(u_mock, c_last_fail)
+    @test b_last == 0
+    @test wc_last === GeometricSolvers.SUCCESS
+    @test mc_last === GeometricSolvers.NONFINITE
+    @test c_last_fail.calls == 6
+
+    # Explicit n = 1 runs one warm-up step plus one measured step.
+    c_n1_warm = _make_mt6_mock_cache(; alloc_mode = :only_at, alloc_call = 1)
+    b_n1w, wc_n1w, mc_n1w = _mt6_alloc_step(u_mock, c_n1_warm, 1)
+    @test b_n1w == 0
+    @test wc_n1w === GeometricSolvers.SUCCESS
+    @test mc_n1w === GeometricSolvers.SUCCESS
+    @test c_n1_warm.calls == 2
+
+    c_n1_meas = _make_mt6_mock_cache(; alloc_mode = :only_at, alloc_call = 2)
+    b_n1m, wc_n1m, mc_n1m = _mt6_alloc_step(u_mock, c_n1_meas, 1)
+    @test b_n1m > 0
+    @test wc_n1m === GeometricSolvers.SUCCESS
+    @test mc_n1m === GeometricSolvers.SUCCESS
+    @test c_n1_meas.calls == 2
 end

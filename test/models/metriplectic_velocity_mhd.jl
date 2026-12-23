@@ -8,6 +8,18 @@ using SimpleSplines
 using SparseArrays
 using Test
 
+include("../helpers/allocations.jl")
+
+@noinline function _vel_step_alloc_failed(code)
+    error("step! failed during allocation check: $code")
+end
+
+@inline function _vel_checked_step!(u, cache)
+    res = step!(u, cache)
+    res.code === GeometricSolvers.SUCCESS || _vel_step_alloc_failed(res.code)
+    return nothing
+end
+
 struct _VelOffsetVec{T} <: AbstractVector{T}
     data::Vector{T}
 end
@@ -17,25 +29,6 @@ Base.getindex(v::_VelOffsetVec, i::Int) = v.data[i + 1]
 Base.setindex!(v::_VelOffsetVec, x, i::Int) = (v.data[i + 1] = x)
 
 const _VEL_ALLOC_ENABLED = Base.JLOptions().check_bounds != 1
-
-@noinline _vel_alloc(f::F, a::A) where {F, A} = (f(a); @allocated f(a))
-@noinline _vel_alloc(f::F, a::A, b::B) where {F, A, B} = (f(a, b); @allocated f(a, b))
-@noinline _vel_alloc(f::F, a::A, b::B, c::C) where {F, A, B, C} = (
-    f(a, b, c); @allocated f(a, b, c))
-@noinline function _vel_alloc(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D}
-    f(a, b, c, d)
-    return @allocated f(a, b, c, d)
-end
-@noinline function _vel_alloc(f::F, a::A, b::B, c::C, d::D, e::E) where {F, A, B, C, D, E}
-    f(a, b, c, d, e)
-    return @allocated f(a, b, c, d, e)
-end
-@noinline function _vel_alloc(
-        f::F, a::A, b::B, c::C, d::D, e::E, g::G
-) where {F, A, B, C, D, E, G}
-    f(a, b, c, d, e, g)
-    return @allocated f(a, b, c, d, e, g)
-end
 
 function _vel_build_meshes(::Type{T}, nR::Int = 5, nZ::Int = 4; graded::Bool = false) where {T}
     R_dom = convert(T, 9.5) .. convert(T, 10.5)
@@ -285,17 +278,17 @@ end
 
     if _VEL_ALLOC_ENABLED
         # Skipped where a run forces --check-bounds=yes
-        @test _vel_alloc(mass_apply!, out, m, u1) == 0
-        @test _vel_alloc(residual!, out, m, u1) == 0
-        @test _vel_alloc(jvp!, out, m, u1, v) == 0
-        @test _vel_alloc(
+        @test min_allocated(mass_apply!, out, m, u1) == 0
+        @test min_allocated(residual!, out, m, u1) == 0
+        @test min_allocated(jvp!, out, m, u1, v) == 0
+        @test min_allocated(
             Magnetohydrodynamics.dg_residual!, out, m, u1, u2, dt) == 0
-        @test _vel_alloc(
+        @test min_allocated(
             Magnetohydrodynamics.dg_jvp!, out, m, u1, u2, v, dt) == 0
-        @test _vel_alloc(time_reversal!, out, m, u1) == 0
-        @test _vel_alloc(leray_project!, w_out, m, n_mat, w_in) == 0
-        @test _vel_alloc(leray_project!, w_out, m, n_vec, w_in) == 0
-        @test _vel_alloc(project_constraints!, u2, m) == 0
+        @test min_allocated(time_reversal!, out, m, u1) == 0
+        @test min_allocated(leray_project!, w_out, m, n_mat, w_in) == 0
+        @test min_allocated(leray_project!, w_out, m, n_vec, w_in) == 0
+        @test min_allocated(project_constraints!, u2, m) == 0
 
         # Warm DiscreteGradient GMRES step allocates 0 bytes
         if nR == 4
@@ -308,7 +301,7 @@ end
             u_step = copy(u1)
             st1 = step!(u_step, cache)
             @test st1.code == GeometricSolvers.SUCCESS
-            @test _vel_alloc(step!, u_step, cache) == 0
+            @test min_allocated(_vel_checked_step!, u_step, cache) == 0
         end
     end
     return nothing
@@ -1279,8 +1272,8 @@ end
     end
 
     @testset "Zero-allocation hot paths under --check-bounds=auto" begin
-        # Positive control: _vel_alloc detects a real allocation
-        @test _vel_alloc(collect, 1:8) > 0
+        # Positive control: min_allocated detects a real allocation
+        @test min_allocated(collect, 1:8) > 0
 
         for T in (Float64, Float32)
             for (nR, nZ) in ((4, 3), (6, 5))

@@ -227,11 +227,16 @@ function GeometricSolvers.apply_preconditioner!(z, pc::_RecordingPreconditioner,
     return z
 end
 
-# Function barriers for 0-byte allocation checks
-_alloc_collect(a) = (collect(a); @allocated collect(a))
-function _alloc_step!(u::U, cache::C) where {U, C}
-    step!(u, cache)
-    return @allocated step!(u, cache)
+include("../helpers/allocations.jl")
+
+@noinline function _rmhd_step_alloc_failed(code)
+    error("step! failed during allocation check: $code")
+end
+
+@inline function _rmhd_checked_step!(u, cache)
+    res = step!(u, cache)
+    res.code === GeometricSolvers.SUCCESS || _rmhd_step_alloc_failed(res.code)
+    return nothing
 end
 
 function _project_field(fs::FieldSpace{T}, f) where {T}
@@ -983,7 +988,7 @@ end
 @testset "Zero-allocation warm step" begin
     if Base.JLOptions().check_bounds != 1
         # Skipped where a run forces --check-bounds=yes.
-        @test _alloc_collect(zeros(4)) > 0
+        @test min_allocated(collect, zeros(4)) > 0
         for T in (Float64, Float32)
             B = BSplineBasis(UniformMesh(6, zero(T) .. T(2π)), 2, Periodic()) ⊗
                 BSplineBasis(UniformMesh(6, zero(T) .. T(2π)), 2, Periodic())
@@ -1002,7 +1007,7 @@ end
                         st = step!(u, cache)
                         @test st.code == GeometricSolvers.SUCCESS
                     end
-                    @test _alloc_step!(u, cache) == 0
+                    @test min_allocated(_rmhd_checked_step!, u, cache) == 0
                 end
             end
         end

@@ -6,6 +6,8 @@ using GeometricBase
 using GeometricSolvers
 using Magnetohydrodynamics
 
+include("../helpers/allocations.jl")
+
 struct _OffsetVec{T} <: AbstractVector{T}
     data::Vector{T}
 end
@@ -13,16 +15,6 @@ Base.size(v::_OffsetVec) = size(v.data)
 Base.axes(v::_OffsetVec) = (0:(length(v.data) - 1),)
 Base.getindex(v::_OffsetVec, i::Int) = v.data[i + 1]
 Base.setindex!(v::_OffsetVec, x, i::Int) = (v.data[i + 1] = x)
-
-@noinline function _alloc_pc(f::F, z::Z, pc::P, v::V) where {F, Z, P, V}
-    f(z, pc, v)
-    return @allocated f(z, pc, v)
-end
-
-@noinline function _alloc_ctrl(f::F, x::X) where {F, X}
-    f(x)
-    return @allocated f(x)
-end
 
 function _build_dense_midpoint_jacobian(
         @nospecialize(model), u_mid::Vector{T}, dt::T
@@ -707,7 +699,7 @@ end
 @testset "Zero-allocation apply_preconditioner! (Vector and SubArray)" begin
     if Base.JLOptions().check_bounds != 1
         # Control proves the allocation barrier detects heap allocations.
-        @test _alloc_ctrl(collect, zeros(Float64, 16)) > 0
+        @test min_allocated(collect, zeros(Float64, 16)) > 0
 
         for T in (Float64, Float32)
             B_per = BSplineBasis(UniformMesh(8, zero(T) .. T(2π)), 2, Periodic()) ⊗
@@ -730,8 +722,10 @@ end
                 v_vec = Vector{T}(V[:, 2])
                 v_sub = @view V[:, 2]
                 z = zeros(T, n)
-                @test _alloc_pc(GeometricSolvers.apply_preconditioner!, z, pc, v_vec) == 0
-                @test _alloc_pc(GeometricSolvers.apply_preconditioner!, z, pc, v_sub) == 0
+                @test min_allocated(GeometricSolvers.apply_preconditioner!, z, pc, v_vec) ==
+                      0
+                @test min_allocated(GeometricSolvers.apply_preconditioner!, z, pc, v_sub) ==
+                      0
             end
         end
     else

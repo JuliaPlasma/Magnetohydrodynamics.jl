@@ -7,6 +7,8 @@ using SimpleSplines
 using SparseArrays
 using Test
 
+include("../helpers/allocations.jl")
+
 struct _ToroidalDissOffsetVec{T} <: AbstractVector{T}
     data::Vector{T}
 end
@@ -14,11 +16,6 @@ Base.size(v::_ToroidalDissOffsetVec) = (length(v.data),)
 Base.axes(v::_ToroidalDissOffsetVec) = (0:(length(v.data) - 1),)
 Base.getindex(v::_ToroidalDissOffsetVec, i::Int) = v.data[i + 1]
 Base.setindex!(v::_ToroidalDissOffsetVec, x, i::Int) = (v.data[i + 1] = x)
-
-@noinline function _diss_allocations(f::F, args...) where {F}
-    f(args...)
-    return @allocated f(args...)
-end
 
 struct _ToroidalDissJVPTag end
 
@@ -721,8 +718,8 @@ end
 end
 
 @testset "Zero-allocation hot paths for dissipative ToroidalMHDPotential and viscous ToroidalMHDPreconditioner" begin
-    # Allocation detector control (shows _diss_allocations detects heap allocations)
-    @test _diss_allocations(collect, 1:8) > 0
+    # Allocation detector control (shows min_allocated detects heap allocations)
+    @test min_allocated(collect, 1:8) > 0
 
     for T in (Float64, Float32), graded in (false, true)
 
@@ -745,16 +742,14 @@ end
 
         # Skipped where a run forces --check-bounds=yes
         if Base.JLOptions().check_bounds != 1
-            @test _diss_allocations(mass_apply!, out, m, u) == 0
-            @test _diss_allocations(residual!, out, m, u) == 0
-            @test _diss_allocations(jvp!, out, m, u, v) == 0
-            @test _diss_allocations(Magnetohydrodynamics.dg_residual!, out, m, u, u2, dt) ==
-                  0
-            @test _diss_allocations(Magnetohydrodynamics.dg_jvp!, out, m, u, u2, v, dt) == 0
-            @test _diss_allocations(project_constraints!, u2, m) == 0
-            @test _diss_allocations(GeometricSolvers.apply_preconditioner!, out, pc, v) == 0
-            @test _diss_allocations(GeometricSolvers.apply_preconditioner!, out, pc, v_sub) ==
-                  0
+            @test min_allocated(mass_apply!, out, m, u) == 0
+            @test min_allocated(residual!, out, m, u) == 0
+            @test min_allocated(jvp!, out, m, u, v) == 0
+            @test min_allocated(Magnetohydrodynamics.dg_residual!, out, m, u, u2, dt) == 0
+            @test min_allocated(Magnetohydrodynamics.dg_jvp!, out, m, u, u2, v, dt) == 0
+            @test min_allocated(project_constraints!, u2, m) == 0
+            @test min_allocated(GeometricSolvers.apply_preconditioner!, out, pc, v) == 0
+            @test min_allocated(GeometricSolvers.apply_preconditioner!, out, pc, v_sub) == 0
         end
     end
 end

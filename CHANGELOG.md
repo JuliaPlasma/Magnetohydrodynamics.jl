@@ -11,6 +11,25 @@ so that a compat-only bump can be told apart from an interface change.
 
 ### Changed
 
+- **Robust warm-allocation checks across the test suite.**
+  - Added `min_allocated(n, f, args...; kw...)` (default `n = 5` warm readings after one warm-up
+    call, rejecting `n < 1` with `ArgumentError`) in `test/helpers/allocations.jl` and migrated
+    138 allocation assertions across 19 test files (including the shared `_mt4_alloc*`,
+    `_mt6_alloc*`, and `_alloc1`..`_alloc6` barriers in `test/helpers/metriplectic_splitting.jl`,
+    `test/helpers/metriplectic_clebsch.jl`, and `test/helpers/metriplectic_relaxation.jl`, and
+    the sparse Jacobian fill checks in `test/integrators/sparse_jacobian_pattern.jl`, closing
+    `K115` and `K116` in `KNOWN_ISSUES.md`) to take the minimum of 5 warm readings.
+  - Preserved all existing `Base.JLOptions().check_bounds` and `code_coverage` guards and positive
+    allocating controls (adding a positive control in
+    `test/integrators/sparse_jacobian_pattern.jl`); stateful `step!` allocation checks take the
+    minimum across 5 consecutive warm steps, with checked-step wrappers on the direct
+    `min_allocated` `step!` calls and `_mt6_alloc_step` verifying `GeometricSolvers.SUCCESS` on
+    every warm-up and measured step (except the pre-existing `JorekViscosity(1e-6; order = 2)`
+    fixture in `test/models/metriplectic_dissipation.jl` tracked as `K121` in `KNOWN_ISSUES.md`),
+    while `test/integrators/metriplectic_splitting.jl` (`_mt4_alloc2`) and
+    `test/models/metriplectic_convex_dissipation.jl` (`_alloc2`) forward `step!` to
+    `min_allocated` without a checked-step wrapper.
+
 - **Shared model constructor validators, throw helpers, and finiteness guards.**
   The toroidal and metriplectic model families share one set of constructor validators
   (`_validate_model_degree`, `_validate_model_nq`, `_validate_model_pos_real`,

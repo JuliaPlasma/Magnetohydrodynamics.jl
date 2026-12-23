@@ -6,32 +6,39 @@ using Random
 using SimpleSplines
 using Test
 
+include("allocations.jl")
 include("clebsch_metric_bracket.jl")
 
-@noinline _mt6_alloc1(f::F, a::A) where {F, A} = (f(a); @allocated f(a))
-@noinline _mt6_alloc2(f::F, a::A, b::B) where {F, A, B} = (f(a, b); @allocated f(a, b))
-@noinline function _mt6_alloc_step(u::U, cache::C) where {U, C}
+@noinline _mt6_alloc1(f::F, a::A) where {F, A} = min_allocated(f, a)
+@noinline _mt6_alloc2(f::F, a::A, b::B) where {F, A, B} = min_allocated(f, a, b)
+@noinline function _mt6_alloc_step(u::U, cache::C, n::Int = 5) where {U, C}
+    n >= 1 || throw(ArgumentError("_mt6_alloc_step requires n >= 1, got $n"))
     res_warm = step!(u, cache)
-    bytes = @allocated (res = step!(u, cache))
-    return bytes, res_warm.code, res.code
+    res = res_warm
+    bytes = typemax(Int)
+    meas_code = GeometricSolvers.SUCCESS
+    for _ in 1:n
+        b = @allocated (res = step!(u, cache))
+        bytes = min(bytes, b)
+        if res.code !== GeometricSolvers.SUCCESS && meas_code === GeometricSolvers.SUCCESS
+            meas_code = res.code
+        end
+    end
+    return bytes, res_warm.code, meas_code
 end
 @noinline function _mt6_alloc3(f::F, a::A, b::B, c::C) where {F, A, B, C}
-    f(a, b, c)
-    return @allocated f(a, b, c)
+    return min_allocated(f, a, b, c)
 end
 @noinline function _mt6_alloc4(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D}
-    f(a, b, c, d)
-    return @allocated f(a, b, c, d)
+    return min_allocated(f, a, b, c, d)
 end
 @noinline function _mt6_alloc5(f::F, a::A, b::B, c::C, d::D, e::E) where {F, A, B, C, D, E}
-    f(a, b, c, d, e)
-    return @allocated f(a, b, c, d, e)
+    return min_allocated(f, a, b, c, d, e)
 end
 @noinline function _mt6_alloc6(
         f::F, a::A, b::B, c::C, d::D, e::E, g::G
 ) where {F, A, B, C, D, E, G}
-    f(a, b, c, d, e, g)
-    return @allocated f(a, b, c, d, e, g)
+    return min_allocated(f, a, b, c, d, e, g)
 end
 
 struct _MT6OffsetVector{T} <: AbstractVector{T}

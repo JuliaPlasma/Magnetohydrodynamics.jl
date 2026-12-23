@@ -1,6 +1,8 @@
 # Shared helpers for `test/models/metriplectic_relaxation.jl` and
 # `test/models/metriplectic_convex_dissipation.jl`.
 
+isdefined(@__MODULE__, :min_allocated) || include("allocations.jl")
+
 # Dynamic-dispatch barrier preventing callers from union-splitting dead branches
 # (e.g., RawBracket or unused dissipation variants) returned by cold constructors.
 @noinline function _barrier(@nospecialize(x))
@@ -30,36 +32,19 @@ end
 
 _sdc_get_T(z) = z.T
 
-@noinline function _alloc1(f::F, a::A) where {F, A}
-    f(a)
-    return @allocated f(a)
-end
-
-@noinline function _alloc2(f::F, a::A, b::B) where {F, A, B}
-    f(a, b)
-    return @allocated f(a, b)
-end
-
-@noinline function _alloc3(f::F, a::A, b::B, c::C) where {F, A, B, C}
-    f(a, b, c)
-    return @allocated f(a, b, c)
-end
-
+@noinline _alloc1(f::F, a::A) where {F, A} = min_allocated(f, a)
+@noinline _alloc2(f::F, a::A, b::B) where {F, A, B} = min_allocated(f, a, b)
+@noinline _alloc3(f::F, a::A, b::B, c::C) where {F, A, B, C} = min_allocated(f, a, b, c)
 @noinline function _alloc4(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D}
-    f(a, b, c, d)
-    return @allocated f(a, b, c, d)
+    return min_allocated(f, a, b, c, d)
 end
-
 @noinline function _alloc5(f::F, a::A, b::B, c::C, d::D, e::E) where {F, A, B, C, D, E}
-    f(a, b, c, d, e)
-    return @allocated f(a, b, c, d, e)
+    return min_allocated(f, a, b, c, d, e)
 end
-
 @noinline function _alloc6(
         f::F, a::A, b::B, c::C, d::D, e::E, g::G
 ) where {F, A, B, C, D, E, G}
-    f(a, b, c, d, e, g)
-    return @allocated f(a, b, c, d, e, g)
+    return min_allocated(f, a, b, c, d, e, g)
 end
 
 function _make_mt_meshes(::Type{T}, nR::Int = 5, nZ::Int = 5) where {T}

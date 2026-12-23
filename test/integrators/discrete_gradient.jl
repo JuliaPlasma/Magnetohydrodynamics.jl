@@ -7,6 +7,18 @@ using SimpleSplines
 using SparseArrays
 using Test
 
+include("../helpers/allocations.jl")
+
+@noinline function _dg_step_alloc_failed(code)
+    error("step! failed during allocation check: $code")
+end
+
+@inline function _dg_checked_step!(u, cache)
+    res = step!(u, cache)
+    res.code === GeometricSolvers.SUCCESS || _dg_step_alloc_failed(res.code)
+    return nothing
+end
+
 struct _DGOffsetVec{T} <: AbstractVector{T}
     data::Vector{T}
 end
@@ -14,11 +26,6 @@ Base.size(v::_DGOffsetVec) = (length(v.data),)
 Base.axes(v::_DGOffsetVec) = (0:(length(v.data) - 1),)
 Base.getindex(v::_DGOffsetVec, i::Int) = v.data[i + 1]
 Base.setindex!(v::_DGOffsetVec, x, i::Int) = (v.data[i + 1] = x)
-
-function _dg_allocations(f::F, args...) where {F}
-    f(args...)
-    return @allocated f(args...)
-end
 
 struct _DGJVPTag end
 
@@ -208,14 +215,14 @@ end
 @testset "DiscreteGradient warm step! 0-byte allocation" begin
     # Skipped where a run forces --check-bounds=yes.
     if Base.JLOptions().check_bounds != 1
-        @test _dg_allocations(collect, ones(Float64, 4)) > 0
+        @test min_allocated(collect, ones(Float64, 4)) > 0
         for T in (Float64, Float32)
             m = _make_rmhd_periodic(T; N = 5, p = 2, de = T(0.2), formulation = :reduced)
             u = orszag_tang(m)
             c = init_integrator(m, DiscreteGradient(), u, T(0.02))
             st = step!(u, c)
             @test st.code == GeometricSolvers.SUCCESS
-            bytes = _dg_allocations(step!, u, c)
+            bytes = min_allocated(_dg_checked_step!, u, c)
             @test bytes == 0
         end
     end

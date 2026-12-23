@@ -5,6 +5,8 @@ using SimpleSplines
 using SparseArrays
 using Test
 
+isdefined(@__MODULE__, :min_allocated) || include("../helpers/allocations.jl")
+
 const MHD = Magnetohydrodynamics
 
 const _MISS = r"^ArgumentError: sparse Jacobian: column \d+ has a nonzero entry outside jacobian_prototype"
@@ -369,18 +371,19 @@ end
     @test_throws _miss_col(k_diss) MHD._strang_sub_sparse_jac!(
         _drop_largest(proto_diss, J_diss_dense, k_diss), copy(v0), c_st.params.diss_params)
 
+    # Positive control: min_allocated detects a real heap allocation.
+    @test min_allocated(collect, 1:8) > 0
+
     # Warm colored sparse Jacobian fill (including the Freivalds check) allocates 0 bytes on the
     # cached pattern (skipped where a run forces --check-bounds=yes).
     if Base.JLOptions().code_coverage == 0 && Base.JLOptions().check_bounds != 1
         x_in = copy(v0)
-        fill_alloc(f::F, J, x, p) where {F} = (
-            f(J, x, p); minimum(_ -> @allocated(f(J, x, p)), 1:3))
-        @test fill_alloc(MHD._midpoint_sparse_jac!, J_sparse, x_in, c_mid.params) == 0
-        @test fill_alloc(MHD._dg_sparse_jac!, J_dg_sparse, x_in, c_dg.params) == 0
-        @test fill_alloc(MHD._gauss_rk_sparse_jac!, J_gl_sparse, U2, c_gl2.params) == 0
-        @test fill_alloc(
+        @test min_allocated(MHD._midpoint_sparse_jac!, J_sparse, x_in, c_mid.params) == 0
+        @test min_allocated(MHD._dg_sparse_jac!, J_dg_sparse, x_in, c_dg.params) == 0
+        @test min_allocated(MHD._gauss_rk_sparse_jac!, J_gl_sparse, U2, c_gl2.params) == 0
+        @test min_allocated(
             MHD._strang_sub_sparse_jac!, J_rev_sparse, x_in, c_st.params.rev_params) == 0
-        @test fill_alloc(
+        @test min_allocated(
             MHD._strang_sub_sparse_jac!, J_diss_sparse, x_in, c_st.params.diss_params) == 0
     end
 end

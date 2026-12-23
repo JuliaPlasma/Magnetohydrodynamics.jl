@@ -18,25 +18,23 @@ Base.setindex!(v::_MT4OffsetVec, x, i::Int) = (v.data[i + 1] = x)
 
 struct _MT4DualTag end
 
+include("allocations.jl")
+
 @noinline function _mt4_alloc1(f::F, a::A) where {F, A}
-    f(a)
-    return @allocated f(a)
+    return min_allocated(f, a)
 end
 
 @noinline function _mt4_alloc2(f::F, a::A, b::B) where {F, A, B}
-    f(a, b)
-    return @allocated f(a, b)
+    return min_allocated(f, a, b)
 end
 
 @noinline function _mt4_alloc4(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D}
-    f(a, b, c, d)
-    return @allocated f(a, b, c, d)
+    return min_allocated(f, a, b, c, d)
 end
 
 @noinline function _mt4_alloc6(
         f::F, a::A, b::B, c::C, d::D, e::E, g::G) where {F, A, B, C, D, E, G}
-    f(a, b, c, d, e, g)
-    return @allocated f(a, b, c, d, e, g)
+    return min_allocated(f, a, b, c, d, e, g)
 end
 
 function _mt4_meshes(::Type{T}, nR::Int, nZ::Int; graded::Bool = false) where {T}

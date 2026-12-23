@@ -8,36 +8,16 @@ using SimpleSplines
 using SparseArrays
 using Test
 
-@noinline function _mt2_alloc1(f::F, a::A) where {F, A}
-    f(a)
-    return @allocated f(a)
+include("../helpers/allocations.jl")
+
+@noinline function _mt2_step_alloc_failed(code)
+    error("step! failed during allocation check: $code")
 end
 
-@noinline function _mt2_alloc2(f::F, a::A, b::B) where {F, A, B}
-    f(a, b)
-    return @allocated f(a, b)
-end
-
-@noinline function _mt2_alloc3(f::F, a::A, b::B, c::C) where {F, A, B, C}
-    f(a, b, c)
-    return @allocated f(a, b, c)
-end
-
-@noinline function _mt2_alloc4(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D}
-    f(a, b, c, d)
-    return @allocated f(a, b, c, d)
-end
-
-@noinline function _mt2_alloc5(f::F, a::A, b::B, c::C, d::D, e::E) where {F, A, B, C, D, E}
-    f(a, b, c, d, e)
-    return @allocated f(a, b, c, d, e)
-end
-
-@noinline function _mt2_alloc6(
-        f::F, a::A, b::B, c::C, d::D, e::E, g::G
-) where {F, A, B, C, D, E, G}
-    f(a, b, c, d, e, g)
-    return @allocated f(a, b, c, d, e, g)
+@inline function _mt2_checked_step!(u, cache)
+    res = step!(u, cache)
+    res.code === GeometricSolvers.SUCCESS || _mt2_step_alloc_failed(res.code)
+    return nothing
 end
 
 function _mt2_meshes(::Type{T}, nR::Int, nZ::Int; graded::Bool = false) where {T}
@@ -393,7 +373,8 @@ end
     return nothing
 end
 
-@noinline function _mt2_check_allocs(@nospecialize(mod_a), ::Type{T}) where {T}
+@noinline function _mt2_check_allocs(
+        @nospecialize(mod_a), ::Type{T}; expect_step_success::Bool = true) where {T}
     n_a = state_length(mod_a)
     u_a = _mt2_nontrivial_state(mod_a; seed = 151)
     u_a2 = copy(u_a)
@@ -401,24 +382,24 @@ end
     out_a = zeros(T, n_a)
     dt_a = convert(T, 0.01)
 
-    @test _mt2_alloc3(mass_apply!, out_a, mod_a, u_a) == 0
-    @test _mt2_alloc3(residual!, out_a, mod_a, u_a) == 0
-    @test _mt2_alloc4(jvp!, out_a, mod_a, u_a, v_a) == 0
-    @test _mt2_alloc5(
+    @test min_allocated(mass_apply!, out_a, mod_a, u_a) == 0
+    @test min_allocated(residual!, out_a, mod_a, u_a) == 0
+    @test min_allocated(jvp!, out_a, mod_a, u_a, v_a) == 0
+    @test min_allocated(
         Magnetohydrodynamics.dg_residual!, out_a, mod_a, u_a, u_a2, dt_a) ==
           0
-    @test _mt2_alloc6(
+    @test min_allocated(
         Magnetohydrodynamics.dg_jvp!, out_a, mod_a, u_a, u_a2, v_a, dt_a) ==
           0
-    @test _mt2_alloc3(time_reversal!, out_a, mod_a, u_a) == 0
+    @test min_allocated(time_reversal!, out_a, mod_a, u_a) == 0
 
     pc_a = MetriplecticMHDPreconditioner(mod_a)
     GeometricSolvers.refresh!(pc_a, u_a, convert(T, 0.005))
-    @test _mt2_alloc3(
+    @test min_allocated(
         GeometricSolvers.apply_preconditioner!, out_a, pc_a, v_a) == 0
     V_a = hcat(v_a, v_a)
     v_sub = @view V_a[:, 2]
-    @test _mt2_alloc3(
+    @test min_allocated(
         GeometricSolvers.apply_preconditioner!, out_a, pc_a, v_sub) == 0
 
     # Warm step! allocates 0 bytes
@@ -432,7 +413,12 @@ end
         f_abstol = T === Float64 ? 1e-12 : 5.0f-6,
         f_reltol = T === Float64 ? 1e-12 : 5.0f-6)
     u_step = copy(u_a)
-    @test _mt2_alloc2(step!, u_step, cache_a) == 0
+    if expect_step_success
+        @test min_allocated(_mt2_checked_step!, u_step, cache_a) == 0
+    else
+        # K121: JorekViscosity(1e-6; order = 2) returns NONFINITE on this fixture.
+        @test min_allocated(step!, u_step, cache_a) == 0
+    end
     return nothing
 end
 
@@ -1721,7 +1707,7 @@ end
             if Base.JLOptions().check_bounds != 1
                 mR_a, mZ_a = _mt2_meshes(T, 6, 5)
                 u_ctrl = zeros(T, 8)
-                @test _mt2_alloc1(collect, u_ctrl) > 0
+                @test min_allocated(collect, u_ctrl) > 0
 
                 for diss in Any[
                     JorekViscosity(convert(T, 0.01); order = 1),
@@ -1741,7 +1727,9 @@ end
                             coupling = :type_b, cross_coupling = :fickian))
                 ]
                     mod_a = MetriplecticMHDPotential(mR_a, mZ_a, 2; dissipation = diss)
-                    _mt2_check_allocs(mod_a, T)
+                    _mt2_check_allocs(
+                        mod_a, T;
+                        expect_step_success = !(diss isa JorekViscosity && diss.order == 2))
                 end
             end
         end

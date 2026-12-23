@@ -5,6 +5,8 @@ using ForwardDiff
 using SimpleSplines
 using Magnetohydrodynamics
 
+include("../helpers/allocations.jl")
+
 struct ZeroBasedMatrix{T} <: AbstractMatrix{T}
     data::Matrix{T}
 end
@@ -22,17 +24,6 @@ function _eval_scale(fs::FieldSpace{T}, W::AbstractMatrix{T}, a, b, c) where {T}
     s2 = sum(abs, W .* b0 .* (cx .* ay .- cy .* ax))
     s3 = sum(abs, W .* c0 .* (ax .* by .- ay .* bx))
     return (s1 + s2 + s3) / T(3)
-end
-
-_alloc_collect(a) = (collect(a); @allocated collect(a))
-function _alloc_bracket!(out::O, br::B, a::A, b::C) where {O, B, A, C}
-    bracket!(out, br, a, b)
-    return @allocated bracket!(out, br, a, b)
-end
-function _alloc_bracket_jvp!(
-        out::O, br::B, a::A, b::C, δa::DA, δb::DB) where {O, B, A, C, DA, DB}
-    bracket_jvp!(out, br, a, b, δa, δb)
-    return @allocated bracket_jvp!(out, br, a, b, δa, δb)
 end
 
 @testset "CyclicBracket total antisymmetry and RawBracket must-fail control" begin
@@ -377,13 +368,14 @@ end
         δb_v = field_view(u, layout, :db)
         out_v = field_view(u, layout, :out)
 
-        @test _alloc_collect(a_mat) > 0
+        @test min_allocated(collect, a_mat) > 0
         if Base.JLOptions().check_bounds != 1
             for br in (CyclicBracket(fs), RawBracket(fs))
-                @test _alloc_bracket!(out_mat, br, a_mat, b_mat) == 0
-                @test _alloc_bracket!(out_v, br, a_v, b_v) == 0
-                @test _alloc_bracket_jvp!(out_mat, br, a_mat, b_mat, δa_mat, δb_mat) == 0
-                @test _alloc_bracket_jvp!(out_v, br, a_v, b_v, δa_v, δb_v) == 0
+                @test min_allocated(bracket!, out_mat, br, a_mat, b_mat) == 0
+                @test min_allocated(bracket!, out_v, br, a_v, b_v) == 0
+                @test min_allocated(
+                    bracket_jvp!, out_mat, br, a_mat, b_mat, δa_mat, δb_mat) == 0
+                @test min_allocated(bracket_jvp!, out_v, br, a_v, b_v, δa_v, δb_v) == 0
             end
         end
     end
