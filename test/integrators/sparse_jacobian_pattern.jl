@@ -234,6 +234,37 @@ end
             @test isapprox(Matrix(sparse!(copy(proto), buf, p)), J_ref; rtol)
         end
     end
+
+    # MetriplecticStrangSplitting reversible and dissipative substeps delegate to _jac_from_jvp!
+    mR_s = UniformMesh(3, 9.5 .. 10.5)
+    mZ_s = UniformMesh(3, -0.5 .. 0.5)
+    mt_s = MetriplecticMHDPotential(mR_s, mZ_s, 2; dissipation = JorekViscosity(0.05))
+    v0_s = blob_metriplectic_mhd(mt_s; phi0 = 0.04)
+    c_st = init_integrator(
+        mt_s, MetriplecticStrangSplitting(; viscous_substep = false), v0_s, 0.04;
+        linsolve = UMFPACKFactorization())
+    n_s = length(v0_s)
+    @testset "Strang $label" for (label, p, proto) in (
+        ("reversible", c_st.params.rev_params, c_st.solver.prob.jacobian_prototype),
+        ("dissipative", c_st.params.diss_params,
+        c_st.params.diss_solver.prob.jacobian_prototype)
+    )
+        copyto!(p.u_prev, 0.9 .* v0_s)
+        J_ref = MHD._strang_sub_dense_jac!(zeros(n_s, n_s), copy(v0_s), p)
+        Js_ref = MHD._strang_sub_sparse_jac!(copy(proto), copy(v0_s), p)
+        @test isapprox(Matrix(Js_ref), J_ref; rtol)
+        @test !isapprox(
+            MHD._strang_sub_dense_jac!(zeros(n_s, n_s), (1 + sqrt(eps())) .* v0_s, p),
+            J_ref; rtol)
+        for name in (:diff, :e_k, :col_buf)
+            buf = getfield(p, name)
+            copyto!(buf, v0_s)
+            @test isapprox(MHD._strang_sub_dense_jac!(zeros(n_s, n_s), buf, p), J_ref; rtol)
+            copyto!(buf, v0_s)
+            @test isapprox(
+                Matrix(MHD._strang_sub_sparse_jac!(copy(proto), buf, p)), J_ref; rtol)
+        end
+    end
 end
 
 # alpha = c max(0, T - Tc) vanishes at the probe states of the pattern builders, whose

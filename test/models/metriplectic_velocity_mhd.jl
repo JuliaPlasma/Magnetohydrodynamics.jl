@@ -1337,6 +1337,8 @@ end
     for T in (Float64, Float32)
         m = MetriplecticMHDVelocity(
             UniformMesh(6, T(9.5) .. T(10.5)), UniformMesh(5, T(-0.5) .. T(0.5)), 2)
+        @test fieldtype(typeof(m.pcg_work), :poisson_solver) ===
+              PoissonSolvers.SplineOperator2DEigen{T}
         op = m.pcg_work.poisson_solver
         ref = PoissonSolvers.SplineOperator2DEigen(m.complex.V0)
         @test op.V1 == ref.V1
@@ -1353,6 +1355,8 @@ end
             S = T(s)
             m = MetriplecticMHDVelocity(UniformMesh(4, S * T(9.5) .. S * T(10.5)),
                 UniformMesh(4, S * T(-0.5) .. S * T(0.5)), 2)
+            @test fieldtype(typeof(m.pcg_work), :poisson_solver) ===
+                  PoissonSolvers.SplineOperator2DEigen{BigFloat}
             op = m.pcg_work.poisson_solver
             @test op isa PoissonSolvers.SplineOperator2DEigen{BigFloat}
             q_R, q_Z = SimpleSplines.quadratures(SimpleSplines.TensorProductQuadrature(

@@ -11,7 +11,8 @@ integrators, physics-based preconditioners, canonical benchmarks, HDF5 checkpoin
 and diagnostic plotting for two-dimensional and axisymmetric magnetohydrodynamics in Julia.
 
 **Status.** Pre-1.0 (`0.1.0-DEV`). Minor releases may change the interface; see
-[CHANGELOG.md](CHANGELOG.md) for changes and [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for current
+[CHANGELOG.md](CHANGELOG.md) for changes and the
+[issue tracker](https://github.com/JuliaPlasma/Magnetohydrodynamics.jl/issues) for current
 limitations.
 
 ## Overview

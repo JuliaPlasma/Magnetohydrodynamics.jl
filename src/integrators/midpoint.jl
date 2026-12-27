@@ -4,7 +4,8 @@
 Abstract supertype for implicit structure-preserving time integrators advancing any
 [`AbstractFieldModel`](@ref) representing ``\\mathbb{M}\\,\\dot{u} = r(u)``.
 
-Concrete subtypes are [`ImplicitMidpoint`](@ref) and [`GaussLegendreRK`](@ref).
+Concrete subtypes are [`ImplicitMidpoint`](@ref), [`GaussLegendreRK`](@ref),
+[`DiscreteGradient`](@ref), and [`MetriplecticStrangSplitting`](@ref).
 """
 abstract type AbstractTimeIntegrator end
 

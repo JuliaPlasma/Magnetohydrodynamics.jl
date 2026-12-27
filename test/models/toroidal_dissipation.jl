@@ -227,6 +227,20 @@ end
             UniformMesh(5, Rdom64), UniformMesh(5, -0.5 .. 0.5), 2;
             dissipation = ToroidalMHDDissipation(1e-3, 1e-3, 1e-3))
     end
+    # Non-uniform GeneralMesh radial domains where M_R_r3/K_R_r3 stay finite while inv_R3_q overflows
+    # (gamma = 5/4 keeps background r^(2*gamma) finite while inv_R3_q = r^(-3) overflows)
+    for bps32 in (Float32[1.0f-14, 1.0f-13, 1.0f0], Float32[1.0f-13, 2.0f-13, 1.0f0])
+        @test_throws r"^ArgumentError: ToroidalMHDPotential: dissipative R\^3 operators overflow or underflow Float32" ToroidalMHDPotential(
+            SimpleSplines.GeneralMesh(bps32), UniformMesh(2, -0.5f0 .. 0.5f0), 2;
+            gamma = 1.25f0,
+            dissipation = ToroidalMHDDissipation(1.0f-3, 1.0f-3, 1.0f-3))
+    end
+    for bps64 in (Float64[1e-104, 1e-103, 1.0], Float64[1e-103, 2e-103, 1.0])
+        @test_throws r"^ArgumentError: ToroidalMHDPotential: dissipative R\^3 operators overflow or underflow Float64" ToroidalMHDPotential(
+            SimpleSplines.GeneralMesh(bps64), UniformMesh(2, -0.5 .. 0.5), 2;
+            gamma = 1.25,
+            dissipation = ToroidalMHDDissipation(1e-3, 1e-3, 1e-3))
+    end
 end
 
 @testset "Zero-dissipation ToroidalMHDDissipation(0, 0, 0) reduces bit-for-bit to ideal ToroidalMHDPotential" begin

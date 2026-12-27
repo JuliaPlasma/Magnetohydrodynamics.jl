@@ -205,6 +205,27 @@ end
 
 _collect_mt_jorek_terms!(terms::Vector{Tuple{T, Int}}, ::Any) where {T} = terms
 
+@inline _has_mt_jorek_val(::Any) = Val(false)
+@inline _has_mt_jorek_val(::JorekViscosity) = Val(true)
+@inline _has_mt_jorek_val(c::CompositeDissipation) = _ops_has_mt_jorek_val(c.operators...)
+
+@inline _ops_has_mt_jorek_val() = Val(false)
+@inline _ops_has_mt_jorek_val(::JorekViscosity, rest...) = Val(true)
+@inline _ops_has_mt_jorek_val(::Any, rest...) = _ops_has_mt_jorek_val(rest...)
+
+@inline _mt_precond_visc_data(::_MetriplecticMHDModel) = nothing
+@inline function _mt_precond_visc_data(model::MetriplecticMHDPotential)
+    return _build_mt_precond_visc_data(model, _has_mt_jorek_val(model.dissipation))
+end
+
+@inline _build_mt_precond_visc_data(::MetriplecticMHDPotential, ::Val{false}) = nothing
+function _build_mt_precond_visc_data(
+        model::MetriplecticMHDPotential{T}, ::Val{true}
+) where {T}
+    jorek_terms = _collect_mt_jorek_terms!(Tuple{T, Int}[], model.dissipation)
+    return _build_mt_viscous_schur_data(model, jorek_terms)
+end
+
 function _build_mt_viscous_schur_data(
         model::MetriplecticMHDPotential{T}, jorek_terms::Vector{Tuple{T, Int}}
 ) where {T}
@@ -364,13 +385,7 @@ function MetriplecticMHDPreconditioner(
 
     pin_wall_m = _metriplectic_pin_wall_m(model)
     pin_wall_stilde = _metriplectic_pin_wall_stilde(model)
-    visc_data = if model isa MetriplecticMHDPotential
-        jorek_terms = _collect_mt_jorek_terms!(Tuple{T, Int}[], model.dissipation)
-        isempty(jorek_terms) ? nothing :
-        _build_mt_viscous_schur_data(model, jorek_terms)
-    else
-        nothing
-    end
+    visc_data = _mt_precond_visc_data(model)
 
     return MetriplecticMHDPreconditioner{
         T, typeof(model), typeof(M_free_mu), typeof(M_dir_mu),

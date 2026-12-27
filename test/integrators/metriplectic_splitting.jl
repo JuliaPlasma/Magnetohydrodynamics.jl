@@ -255,6 +255,41 @@ end
         @test rr_dim_z == 0
         @test all(iszero, phi_zero_out)
 
+        # Reachable a11 == 0 and c1_1d = Inf zero-fill guards of _viscous_rayleigh_ritz_project!
+        if T === Float64
+            mR_rr = UniformMesh(4, 9.5 .. 10.5)
+            mZ_rr = UniformMesh(4, -0.5 .. 0.5)
+            mod_rr = MetriplecticMHDPotential(
+                mR_rr, mZ_rr, 1; dissipation = JorekViscosity(nextfloat(0.0)))
+            lay_rr = layout(mod_rr)
+            u0_rr = zeros(Float64, state_length(mod_rr))
+            fill!(field_view(u0_rr, lay_rr, :m), nextfloat(0.0))
+            fill!(field_view(u0_rr, lay_rr, :stilde), 2.45e-321)
+            fill!(field_view(u0_rr, lay_rr, :phi), 1.0)
+            u1_rr = similar(u0_rr)
+            res_a11 = viscous_substep!(
+                u1_rr, mod_rr, u0_rr, nextfloat(0.0); cg_maxiter = 4, rayleigh_ritz = true)
+            @test res_a11.converged === true
+            @test res_a11.status === GeometricSolvers.SUCCESS
+            @test res_a11.rayleigh_ritz_dim == 0
+            @test all(iszero, field_view(u1_rr, lay_rr, :phi))
+
+            fs_rr = mod_rr.space.dynamical.m
+            w_rr = mod_rr.work
+            m_tiny = fill(1e-300, size(fs_rr))
+            mul!(w_rr.tmp_qR_f, fs_rr.X0T, m_tiny)
+            mul!(w_rr.m_q, w_rr.tmp_qR_f, fs_rr.Y0)
+            @. w_rr.coeff_q = w_rr.m_q * mod_rr.RW_u
+            sz_rr = size(mod_rr.space.algebraic.phi)
+            phi0_ov = ones(Float64, sz_rr)
+            b_ov = fill(1e300, sz_rr)
+            phi_out_ov = ones(Float64, sz_rr)
+            rr_dim_ov = Magnetohydrodynamics._viscous_rayleigh_ritz_project!(
+                phi_out_ov, mod_rr, phi0_ov, phi0_ov, b_ov, nextfloat(0.0))
+            @test rr_dim_ov == 0
+            @test all(iszero, phi_out_ov)
+        end
+
         # Hostile scales: tiny phi0 and both large and small dt (scale-invariant CG and heating tolerances)
         u0_tiny = _mt4_blob_state(mod; phi0 = convert(T, 1e-8))
         u1_tiny = similar(u0_tiny)

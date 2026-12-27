@@ -456,11 +456,13 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
 
     u_max = isempty(u) ? zero(T) : maximum(abs, u)
     u_norm = convert(T, LinearAlgebra.norm(u))
+    h_sub = cubic ? T(2) * floatmin(T) : floatmin(T)
+    h_enlarged = T(16) * floatmin(T) * max(one(T), convert(T, sqrt(T(n))))
     max_rel = zero(T)
     all_ok = true
     for k in 1:2
         _det_fill!(v, UInt64(0x6d68645f6a767000) + UInt64(k))
-        if cubic && k == 2 && !iszero(u_norm) && applicable(layout, model)
+        if cubic && k == 2 && u_norm >= h_sub && applicable(layout, model)
             # Scale each field block of v to its own magnitude in u so multi-scale cubic
             # models do not blow up small fields in r(u ± h * v).
             lay = layout(model)
@@ -504,6 +506,12 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
             # Unit-norm v: step matches ||u|| (or 1 when u == 0) so u ± h*v stays at scale ||u||.
             h = iszero(u_norm) ? one(T) : (isfinite(u_norm) ? u_norm : u_max)
         end
+        # Only enlarge subnormal steps so normal states keep their natural step scale while
+        # subnormal states still keep h / 2, h * v, and linear residual samples normal.
+        h_raw = h
+        if h_raw < h_sub
+            h = h_enlarged
+        end
         @. u_plus = u + h * v
         @. u_minus = u - h * v
         residual!(r_plus, model, u_plus)
@@ -533,14 +541,19 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
         jvp!(jv, model, u, v)
 
         abs_err = convert(T, LinearAlgebra.norm(jv .- jv_fd))
+        jv_norm = convert(T, LinearAlgebra.norm(jv))
+        jv_fd_norm = convert(T, LinearAlgebra.norm(jv_fd))
         floor_scale = convert(T, _verify_jvp_scale_floor(model, u, v))
-        scale = max(
-            convert(T, LinearAlgebra.norm(jv)),
-            convert(T, LinearAlgebra.norm(jv_fd)),
-            floor_scale,
-            fd_scale)
+        deriv_scale = max(jv_norm, jv_fd_norm, floor_scale)
+        scale = max(deriv_scale, fd_scale)
         rel_err = iszero(scale) ? abs_err : abs_err / scale
-        all_ok &= _check_tol(abs_err, scale, atol, rtol)
+        enlarged_dominated = (h > h_raw) && !iszero(jv_fd_norm) &&
+                             !_check_tol(abs_err, deriv_scale, atol, rtol) &&
+                             _check_tol(jv_fd_norm, fd_scale, atol, rtol)
+        if enlarged_dominated
+            rel_err = max(rel_err, abs_err / deriv_scale)
+        end
+        all_ok &= _check_tol(abs_err, scale, atol, rtol) && !enlarged_dominated
         max_rel = max(max_rel, rel_err)
     end
     return all_ok, convert(T, max_rel)

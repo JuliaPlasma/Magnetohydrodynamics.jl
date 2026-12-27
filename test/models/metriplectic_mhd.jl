@@ -639,6 +639,58 @@ end
             @test isinf(hm_huge_m) && hm_huge_m > zero(T)
             @test isinf(Tb_huge_m) && Tb_huge_m > zero(T)
 
+            # Direct unit tests for _dg_apply_pow2_scale NaN/0/Inf early-return guards at |shift| > 8192
+            ex_big = convert(T, 100.0)
+            for k_big in (100, -100)
+                @test isnan(Magnetohydrodynamics._dg_apply_pow2_scale(
+                    T(NaN), one(T), k_big, ex_big))
+                @test isnan(Magnetohydrodynamics._dg_apply_pow2_scale(
+                    one(T), T(NaN), k_big, ex_big))
+            end
+            @test Magnetohydrodynamics._dg_apply_pow2_scale(
+                zero(T), one(T), -100, ex_big) === zero(T)
+            @test Magnetohydrodynamics._dg_apply_pow2_scale(
+                -zero(T), one(T), -100, ex_big) === -zero(T)
+            @test Magnetohydrodynamics._dg_apply_pow2_scale(
+                T(Inf), one(T), 100, ex_big) === T(Inf)
+            @test Magnetohydrodynamics._dg_apply_pow2_scale(
+                T(-Inf), one(T), 100, ex_big) === T(-Inf)
+
+            # _dg_scale_shift returns 0 for non-finite or zero inputs (including Duals with zero primal)
+            @test Magnetohydrodynamics._dg_scale_shift(T(Inf)) == 0
+            @test Magnetohydrodynamics._dg_scale_shift(T(-Inf)) == 0
+            @test Magnetohydrodynamics._dg_scale_shift(T(NaN)) == 0
+            @test Magnetohydrodynamics._dg_scale_shift(zero(T)) == 0
+            @test Magnetohydrodynamics._dg_scale_shift(ForwardDiff.Dual(zero(T), one(T))) ==
+                  0
+            @test Magnetohydrodynamics._dg_scale_shift(ForwardDiff.Dual(-zero(T), one(T))) ==
+                  0
+            @test Magnetohydrodynamics._dg_scale_shift(ForwardDiff.Dual(T(Inf), one(T))) ==
+                  0
+            @test Magnetohydrodynamics._dg_scale_shift(
+                ForwardDiff.Dual(nextfloat(zero(T)), one(T))) ==
+                  -exponent(nextfloat(zero(T)))
+
+            # dg_residual! and dg_jvp! with all-Inf m return non-finite output instead of DomainError
+            mR_inf = UniformMesh(4, convert(T, 9.5) .. convert(T, 10.5))
+            mZ_inf = UniformMesh(4, convert(T, -0.5) .. convert(T, 0.5))
+            for mod_inf in (
+                MetriplecticMHDPotential(mR_inf, mZ_inf, 2),
+                MetriplecticMHDClebsch(mR_inf, mZ_inf, 2),
+                MetriplecticMHDAugmentedClebsch(mR_inf, mZ_inf, 2)
+            )
+                u_inf = blob_metriplectic_mhd(mod_inf)
+                fill!(field_view(u_inf, layout(mod_inf), :m), T(Inf))
+                out_inf = zeros(T, state_length(mod_inf))
+                v_inf = ones(T, state_length(mod_inf))
+                @test Magnetohydrodynamics.dg_residual!(
+                    out_inf, mod_inf, u_inf, u_inf, convert(T, 0.01)) === out_inf
+                @test !all(isfinite, out_inf)
+                @test Magnetohydrodynamics.dg_jvp!(
+                    out_inf, mod_inf, u_inf, u_inf, v_inf, convert(T, 0.01)) === out_inf
+                @test !all(isfinite, out_inf)
+            end
+
             # Subnormal m with large V in _dg_internal_energy_jvp_unchecked stays finite and accurate
             nf = nextfloat(zero(T))
             Vbig = convert(T, 0.3) * floatmax(T)
@@ -2140,7 +2192,7 @@ end
                 @test inv_mb.min_density > zero(T)
                 @test inv_mb.min_temperature > zero(T)
                 # jvp_error here is the Richardson finite-difference floor of
-                # _verify_metriplectic_jvp (K44 in KNOWN_ISSUES.md), about 130 eps on
+                # _verify_metriplectic_jvp (issue #85), about 130 eps on
                 # the graded Float64 mesh; the analytic jvp! itself agrees with
                 # ForwardDiff to well under one eps on this state. Only the jvp check
                 # takes the wider bound: the other checks keep the default 128 eps.
@@ -2210,7 +2262,7 @@ end
             UniformMesh(6, T(9.5) .. T(10.5)), UniformMesh(5, T(-0.5) .. T(0.5)), 2)
         lay = layout(m)
         u = blob_metriplectic_mhd(m; phi0 = T(0.02))
-        pc = MetriplecticMHDPreconditioner(m)
+        pc = @inferred MetriplecticMHDPreconditioner(m)
         @test fieldtype(typeof(pc), :poisson_solver) ===
               PoissonSolvers.SplineOperator2DEigen{T}
         GeometricSolvers.refresh!(pc, u, T(0.05))
@@ -2233,7 +2285,7 @@ end
         D = Matrix{Float64}(pc.D)
         ref = D .* reshape(K0 \ vec(D .* Matrix{Float64}(r_varpi)), size(z_phi))
         @test norm(z_phi) > zero(T)
-        @test norm(z_phi .- ref) <= 64 * eps(T) * max(norm(ref), one(T))
+        @test norm(z_phi .- ref) <= 64 * eps(T) * norm(ref)
     end
 end
 
