@@ -514,20 +514,22 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
 
         if cubic
             h_half = h / T(2)
-            @. u_plus = u + h_half * v
-            @. u_minus = u - h_half * v
-            residual!(r_plus, model, u_plus)
-            residual!(r_minus, model, u_minus)
-            @. d_half = (r_plus - r_minus) / (T(2) * h_half)
-            @. jv_fd = d_half + (d_half / T(3) - jv_fd / T(3))
-            fd_scale_half = convert(T,
-                (LinearAlgebra.norm(r_plus) + LinearAlgebra.norm(r_minus)) /
-                (T(2) * h_half))
-            fd_scale = max(
-                fd_scale,
-                fd_scale_half,
-                convert(T, fd_scale_half + fd_scale_half / T(3) + fd_scale / T(3))
-            )
+            if !iszero(h_half)
+                @. u_plus = u + h_half * v
+                @. u_minus = u - h_half * v
+                residual!(r_plus, model, u_plus)
+                residual!(r_minus, model, u_minus)
+                @. d_half = (r_plus - r_minus) / (T(2) * h_half)
+                @. jv_fd = d_half + (d_half / T(3) - jv_fd / T(3))
+                fd_scale_half = convert(T,
+                    (LinearAlgebra.norm(r_plus) + LinearAlgebra.norm(r_minus)) /
+                    (T(2) * h_half))
+                fd_scale = max(
+                    fd_scale,
+                    fd_scale_half,
+                    convert(T, fd_scale_half + fd_scale_half / T(3) + fd_scale / T(3))
+                )
+            end
         end
 
         jvp!(jv, model, u, v)

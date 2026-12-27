@@ -1882,6 +1882,7 @@ mutable struct _StrangSubstepParams{T, M <: MetriplecticMHDPotential{T}, MODE}
     model::M
     u_prev::Vector{T}
     dt::T
+    diff::Vector{T}
     e_k::Vector{T}
     col_buf::Vector{T}
     jac_coloring::_SparseColumnColoring{T}
@@ -1906,12 +1907,14 @@ end
 )
     _arrays_alias(u, p.rev_params.u_prev) &&
         _throw_int_alias(fn, "params.rev_params.u_prev")
+    _arrays_alias(u, p.rev_params.diff) && _throw_int_alias(fn, "params.rev_params.diff")
     _arrays_alias(u, p.rev_params.e_k) && _throw_int_alias(fn, "params.rev_params.e_k")
     _arrays_alias(u, p.rev_params.col_buf) &&
         _throw_int_alias(fn, "params.rev_params.col_buf")
     _check_coloring_no_alias(fn, u, p.rev_params.jac_coloring)
     _arrays_alias(u, p.diss_params.u_prev) &&
         _throw_int_alias(fn, "params.diss_params.u_prev")
+    _arrays_alias(u, p.diss_params.diff) && _throw_int_alias(fn, "params.diss_params.diff")
     _arrays_alias(u, p.diss_params.e_k) && _throw_int_alias(fn, "params.diss_params.e_k")
     _arrays_alias(u, p.diss_params.col_buf) &&
         _throw_int_alias(fn, "params.diss_params.col_buf")
@@ -1962,7 +1965,7 @@ function _strang_sub_sparse_jac!(
         x::AbstractVector{T},
         p::_StrangSubstepParams{T}
 ) where {T}
-    return _fill_colored_sparse_jac!(J, x, p, _strang_sub_jvp!)
+    return _jac_from_jvp!(J, x, p, _strang_sub_jvp!)
 end
 
 function _strang_sub_dense_jac!(
@@ -1970,19 +1973,7 @@ function _strang_sub_dense_jac!(
         x::AbstractVector{T},
         p::_StrangSubstepParams{T}
 ) where {T}
-    n = length(p.u_prev)
-    e_k = p.e_k
-    col_buf = p.col_buf
-    fill!(e_k, zero(T))
-    for k in 1:n
-        @inbounds e_k[k] = one(T)
-        _strang_sub_jvp!(col_buf, x, e_k, p)
-        @inbounds e_k[k] = zero(T)
-        @inbounds for i in 1:n
-            J[i, k] = col_buf[i]
-        end
-    end
-    return J
+    return _jac_from_jvp!(J, x, p, _strang_sub_jvp!)
 end
 
 function _build_strang_sparse_prototype(
@@ -2108,6 +2099,7 @@ function _build_solver(
         model,
         zeros(T, n),
         dt_T,
+        is_mf ? Vector{T}() : Vector{T}(undef, n),
         is_mf ? Vector{T}() : zeros(T, n),
         is_mf ? Vector{T}() : Vector{T}(undef, n),
         _empty_coloring(T)
@@ -2116,6 +2108,7 @@ function _build_solver(
         model,
         zeros(T, n),
         dt_T * inv(convert(T, 2)),
+        is_mf ? Vector{T}() : Vector{T}(undef, n),
         is_mf ? Vector{T}() : zeros(T, n),
         is_mf ? Vector{T}() : Vector{T}(undef, n),
         _empty_coloring(T)

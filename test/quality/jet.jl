@@ -609,12 +609,13 @@ end
             )
         else
             (
+                ConvexDissipationPotential(_jet_pot),
                 CompositeDissipation(
-                MetriplecticDoubleBracket(convert(T, 1e-4)),
-                GlobalRelaxation(convert(T, 0.2); weight = :mu),
-                StateDependentClosure(eta = _jet_eta, zeta_b = _jet_zb, alpha = _jet_al),
-                ConvexDissipationPotential(; kappa = convert(T, 0.015), alpha_fs = convert(T, 0.3))
-            ),
+                    MetriplecticDoubleBracket(convert(T, 1e-4)),
+                    GlobalRelaxation(convert(T, 0.2); weight = :mu),
+                    StateDependentClosure(eta = _jet_eta, zeta_b = _jet_zb, alpha = _jet_al),
+                    ConvexDissipationPotential(; kappa = convert(T, 0.015), alpha_fs = convert(T, 0.3))
+                )
             )
         end
 
@@ -638,14 +639,10 @@ end
             )
         end
 
-        cdp_ops = if T === Float64
-            (
-                ConvexDissipationPotential(; kappa = convert(T, 0.015), alpha_fs = convert(T, 0.3)),
-                ConvexDissipationPotential(_jet_pot)
-            )
-        else
-            (ConvexDissipationPotential(; kappa = convert(T, 0.015), alpha_fs = convert(T, 0.3)),)
-        end
+        cdp_ops = (
+            ConvexDissipationPotential(; kappa = convert(T, 0.015), alpha_fs = convert(T, 0.3)),
+            ConvexDissipationPotential(_jet_pot)
+        )
         for cdp_op in cdp_ops
             m_dir = MetriplecticMHDPotential(
                 mR, mZ, 2; dissipation = cdp_op, wall_bc = :dirichlet)

@@ -580,7 +580,9 @@ end
                 mZ_bad = UniformMesh(4, convert(T, -0.5) .. convert(T, 0.5))
                 @test MetriplecticMHDPotential(mR_bad, mZ_bad, 2) isa
                       MetriplecticMHDPotential{T}
-                @test_throws r"^ArgumentError: MetriplecticMHDPotential: JorekViscosity R\^3 operators overflow or underflow (Float64|Float32) on the given domain" MetriplecticMHDPotential(
+                @test_throws Regex(
+                    "^ArgumentError: MetriplecticMHDPotential: JorekViscosity R\\^3 operators overflow or underflow $T on the given domain"
+                ) MetriplecticMHDPotential(
                     mR_bad, mZ_bad, 2;
                     dissipation = JorekViscosity(convert(T, 1e-3)))
             end
@@ -1584,12 +1586,85 @@ end
                         ones(T, sz_f), fill(bad, sz_f), m_v_ext.work, T)
                     @test any(isnan, jvst_e)
                 end
+
+                # Finite extreme-scale tangent that overflows deRZ alone at zero flow must
+                # still propagate NaN into jvst_e
+                if diss_ext isa NewtonianViscosity
+                    dphi_rz = (floatmax(T) / convert(T, 500)) .*
+                              ([convert(T, (-1)^i) for i in 1:sz_d[1]] *
+                               convert.(T, [0.5, 1.0, 1.0, 0.5])')
+                    @test all(isfinite, dphi_rz)
+                    fill!(jvst_e, zero(T))
+                    fill!(jvvp_e, zero(T))
+                    Magnetohydrodynamics._add_metriplectic_jvp!(
+                        jvm_e, jvst_e, jvvp_e, m_v_ext, m_v_ext.dissipation,
+                        m_v_ext.diss_work,
+                        ones(T, sz_f), zeros(T, sz_f), zeros(T, sz_d), zeros(T, sz_d),
+                        ones(T, sz_f), ones(T, sz_f),
+                        ones(T, sz_f), ones(T, sz_f), zeros(T, sz_d), dphi_rz,
+                        ones(T, sz_f), ones(T, sz_f), m_v_ext.work, T)
+                    @test any(isnan, jvst_e)
+                end
             end
         end
     end
 
     @testset "MetriplecticMHDPreconditioner viscous Schur extension and 0-byte hot paths" begin
         for T in (Float64, Float32)
+            # Constructor inference via compile-time JorekViscosity trait and inactive-JorekViscosity invariant
+            mR_inf, mZ_inf = _mt2_meshes(T, 5, 4)
+            mod_id_inf = MetriplecticMHDPotential(mR_inf, mZ_inf, 2)
+            pc_id_inf = @inferred MetriplecticMHDPreconditioner(mod_id_inf)
+            @test pc_id_inf.visc_data === nothing
+
+            mod_od_inf = MetriplecticMHDPotential(
+                mR_inf, mZ_inf, 2;
+                dissipation = OnsagerDiffusion(convert(T, 0.01), convert(T, 0.005)))
+            pc_od_inf = @inferred MetriplecticMHDPreconditioner(mod_od_inf)
+            @test pc_od_inf.visc_data === nothing
+
+            mod_nv_inf = MetriplecticMHDPotential(
+                mR_inf, mZ_inf, 2;
+                dissipation = CompositeDissipation(
+                    OnsagerDiffusion(convert(T, 0.01), convert(T, 0.005)),
+                    NewtonianViscosity(convert(T, 0.01), convert(T, 0.005))))
+            pc_nv_inf = @inferred MetriplecticMHDPreconditioner(mod_nv_inf)
+            @test pc_nv_inf.visc_data === nothing
+
+            mod_jv_inf = MetriplecticMHDPotential(
+                mR_inf, mZ_inf, 2; dissipation = JorekViscosity(convert(T, 0.02); order = 1))
+            pc_jv_inf = @inferred MetriplecticMHDPreconditioner(mod_jv_inf)
+            @test pc_jv_inf.visc_data !== nothing
+
+            mod_cj_inf = MetriplecticMHDPotential(
+                mR_inf, mZ_inf, 2;
+                dissipation = CompositeDissipation(
+                    OnsagerDiffusion(convert(T, 0.01), convert(T, 0.005)),
+                    JorekViscosity(convert(T, 0.02); order = 1)))
+            pc_cj_inf = @inferred MetriplecticMHDPreconditioner(mod_cj_inf)
+            @test pc_cj_inf.visc_data !== nothing
+
+            # No MetriplecticMHDPotential constructor stores an inactive JorekViscosity term
+            mod_z_jv = MetriplecticMHDPotential(
+                mR_inf, mZ_inf, 2; dissipation = JorekViscosity(zero(T)))
+            @test mod_z_jv.dissipation === nothing
+            @test (@inferred MetriplecticMHDPreconditioner(mod_z_jv)).visc_data === nothing
+
+            mod_z_comp = MetriplecticMHDPotential(
+                mR_inf, mZ_inf, 2;
+                dissipation = CompositeDissipation(JorekViscosity(zero(T))))
+            @test mod_z_comp.dissipation === nothing
+            @test (@inferred MetriplecticMHDPreconditioner(mod_z_comp)).visc_data ===
+                  nothing
+
+            mod_z_mix = MetriplecticMHDPotential(
+                mR_inf, mZ_inf, 2;
+                dissipation = CompositeDissipation(
+                    JorekViscosity(zero(T)),
+                    OnsagerDiffusion(convert(T, 0.01), convert(T, 0.005))))
+            @test mod_z_mix.dissipation isa CompositeDissipation
+            @test !any(op -> op isa JorekViscosity, mod_z_mix.dissipation.operators)
+            @test (@inferred MetriplecticMHDPreconditioner(mod_z_mix)).visc_data === nothing
             for graded in (false, true)
                 mR, mZ = _mt2_meshes(T, 7, 5; graded = graded)
                 for diss in Any[

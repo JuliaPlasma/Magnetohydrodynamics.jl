@@ -747,6 +747,14 @@ end
             @test verify_structure(m_sc, u_s).passed === true
         end
 
+        # Subnormal cubic state where h / 2 underflows to zero falls back to one-step FD
+        u_sub = zeros(T, state_length(m_sc))
+        u_sub[1] = nextfloat(zero(T))
+        res_sub = verify_structure(m_sc, u_sub)
+        @test res_sub.passed === true
+        @test isfinite(res_sub.jvp_error)
+        @test typeof(res_sub.jvp_error) === T
+
         # Overflow-free cubic Richardson check near floatmax(T)/2
         m_fmax = _NearFloatMaxCubicModel(T(0.3) * floatmax(T))
         res_fmax = verify_structure(m_fmax, T[one(T)])

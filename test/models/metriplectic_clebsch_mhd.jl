@@ -1338,3 +1338,43 @@ end
         end
     end
 end
+
+@testset "MetriplecticMHDPreconditioner Clebsch Poisson block matches a dense Galerkin solve" begin
+    # The Clebsch elliptic apply computes z_phi = -D * K0^(-1) * D * (r_phi / c); the
+    # reference solves K0 = M_Z ⊗ K_R + K_Z ⊗ M_R densely in Float64.
+    for T in (Float64, Float32)
+        mR = UniformMesh(6, T(9.5) .. T(10.5))
+        mZ = UniformMesh(5, T(-0.5) .. T(0.5))
+        for model in (MetriplecticMHDClebsch(mR, mZ, 2),
+            MetriplecticMHDAugmentedClebsch(mR, mZ, 2))
+            lay = layout(model)
+            u = _mt6_make_nontrivial_state(
+                model; alpha0 = convert(T, 0.04), lambda0 = convert(T, -0.03))
+            pc = MetriplecticMHDPreconditioner(model)
+            c_val = T(0.05)
+            GeometricSolvers.refresh!(pc, u, c_val)
+
+            n = state_length(model)
+            r = zeros(T, n)
+            r_phi = field_view(r, lay, :phi)
+            r_phi .= convert.(T, randn(MersenneTwister(2719), size(r_phi)...))
+            z = zeros(T, n)
+            GeometricSolvers.apply_preconditioner!(z, pc, r)
+            z_phi = Matrix(field_view(z, lay, :phi))
+
+            q_R, q_Z = SimpleSplines.quadratures(SimpleSplines.TensorProductQuadrature(
+                SimpleSplines.basis(field_space(model)[:phi])))
+            K_R = Matrix{Float64}(SimpleSplines.stiffness_matrix(q_R))
+            M_R = Matrix{Float64}(SimpleSplines.mass_matrix(q_R))
+            K_Z = Matrix{Float64}(SimpleSplines.stiffness_matrix(q_Z))
+            M_Z = Matrix{Float64}(SimpleSplines.mass_matrix(q_Z))
+            K0 = kron(M_Z, K_R) + kron(K_Z, M_R)
+            D = Matrix{Float64}(pc.D)
+            ref = -D .* reshape(
+                K0 \ vec(D .* (Matrix{Float64}(r_phi) ./ Float64(c_val))),
+                size(z_phi))
+            @test norm(z_phi) > zero(T)
+            @test norm(z_phi .- ref) <= 64 * eps(T) * norm(ref)
+        end
+    end
+end

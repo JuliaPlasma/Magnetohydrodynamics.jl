@@ -1556,7 +1556,8 @@ end
                       by_exact(Float64(xi))) < T(1e-2)
         end
 
-        # Unequal-aspect periodic domain [0, 4] x [-1, 5]: B = (0, B^y_M(xi)) is identically div-free
+        # Unequal-aspect periodic domain [0, 4] x [-1, 5]: B = (0, B^y_M(xi)) is identically
+        # div-free, while V is compared against its exact continuous Helmholtz projection
         V0_an = BSplineBasis(UniformMesh(16, zero(T) .. T(4)), 3, Periodic()) ⊗
                 BSplineBasis(UniformMesh(16, -one(T) .. T(5)), 3, Periodic())
         m_an = InertialMHD(V0_an; de = de)
@@ -1565,8 +1566,21 @@ end
         lay_an = layout(m_an)
         uf_an = view(u_an, 1:length(lay_an))
         V1x_an, V1y_an = m_an.complex.V1
+        sx_an = T(2π / 4)
+        sy_an = T(2π / 6)
+        vx_scale = T(2) * phi0_T * (sy_an * (sx_an + sy_an) / (sx_an^2 + sy_an^2))
+        vy_scale = -T(2) * phi0_T * (sx_an * (sx_an + sy_an) / (sx_an^2 + sy_an^2))
         for (x, y) in ((T(0.6), T(1.8)), (T(2.7), T(-0.3)), (T(3.4), T(2.2)))
-            xi = T(2π / 4) * (x - T(2))
+            xi = sx_an * (x - T(2))
+            eta = sy_an * (y - T(2))
+            vx_ex = vx_scale * sin(xi) * cos(eta)
+            vy_ex = vy_scale * cos(xi) * sin(eta)
+            @test abs(SimpleSplines.evaluate(V1x_an, field_view(uf_an, lay_an, :vx), (
+                x, y)) -
+                      vx_ex) < T(1e-5)
+            @test abs(SimpleSplines.evaluate(V1y_an, field_view(uf_an, lay_an, :vy), (
+                x, y)) -
+                      vy_ex) < T(1e-5)
             @test abs(SimpleSplines.evaluate(V1x_an, field_view(uf_an, lay_an, :bx), (
                 x, y))) <
                   T(1e-5)

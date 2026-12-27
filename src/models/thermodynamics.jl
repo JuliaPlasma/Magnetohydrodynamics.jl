@@ -477,6 +477,7 @@ const _IEEEFloat = Union{Float16, Float32, Float64}
 @inline function _dg_scale_shift(mmax::R) where {R <: Real}
     P = typeof(eps(one(R)))
     P <: _IEEEFloat || return 0
+    (isfinite(mmax) && !iszero(mmax)) || return 0
     e = exponent(mmax)
     thresh = P === Float32 ? 10 : 60
     abs(e) <= thresh && return 0

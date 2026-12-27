@@ -274,7 +274,7 @@ end
                 m, fill(Int64(10^9), n))
 
             # Int32 input into Float64 output on a Float32 model must compute in Float64 without narrowing
-            u_i32 = fill(Int32(10^9), n)
+            u_i32 = Int32[Int32(10^9 + (i % 7)) for i in 1:n]
             v_i32 = Int32[Int32(10^8 + i) for i in 1:n]
             r_i32 = zeros(Float64, n)
             r_f64 = zeros(Float64, n)
@@ -800,7 +800,12 @@ end
             R_nodes = collect(T, SimpleSplines.nodes(bR_d))
             Z_nodes = collect(T, SimpleSplines.nodes(bZ_d))
             m_sp = SimpleSplines.Spline(b_free, Matrix(field_view(u, lay, :m)))
-            ps_ref = PoissonSolvers.PoissonSolverSpline(b_dir)
+            qR_d,
+            qZ_d = SimpleSplines.quadratures(SimpleSplines.TensorProductQuadrature(b_dir))
+            K0_ref = kron(Matrix{Float64}(SimpleSplines.mass_matrix(qZ_d)),
+                Matrix{Float64}(SimpleSplines.stiffness_matrix(qR_d))) +
+                     kron(Matrix{Float64}(SimpleSplines.stiffness_matrix(qZ_d)),
+                Matrix{Float64}(SimpleSplines.mass_matrix(qR_d)))
             inv_sqrt_nR3_ref = (inv(sqrt(m.n_bg)) * inv(m.R0)) * inv(sqrt(m.R0))
 
             for gamma_p in (zero(T), convert(T, 0.5))
@@ -819,14 +824,12 @@ end
                 field_view(r_zonly, lay, :zeta) .= randn(rng, T, size(b_dir)...)
                 z_zonly = zeros(T, n)
                 GeometricSolvers.apply_preconditioner!(z_zonly, pc_g, r_zonly)
-                rhs_z = -D_ref .* Matrix(field_view(r_zonly, lay, :zeta))
-                phi_z_ref = similar(rhs_z)
-                PoissonSolvers.solve!(phi_z_ref, ps_ref, rhs_z)
-                phi_z_ref .*= D_ref
+                D64 = Matrix{Float64}(D_ref)
+                rhs_z = -D64 .* Matrix{Float64}(field_view(r_zonly, lay, :zeta))
+                phi_z_ref = D64 .* reshape(K0_ref \ vec(rhs_z), size(rhs_z))
                 z_phi_zonly = Matrix(field_view(z_zonly, lay, :phi))
                 @test norm(z_phi_zonly) > zero(T)
-                @test norm(z_phi_zonly .- phi_z_ref) <=
-                      64 * eps(T) * max(norm(phi_z_ref), one(T))
+                @test norm(z_phi_zonly .- phi_z_ref) <= 64 * eps(T) * norm(phi_z_ref)
 
                 # Check full nonzero (r_m, r_sigma, r_zeta, r_phi): mass solves + coupled (zeta, phi)
                 r_full = randn(rng, T, n)
@@ -838,14 +841,12 @@ end
                     @test norm(field_view(Mz, lay, fld) .- field_view(r_full, lay, fld)) <=
                           64 * eps(T) * max(norm(field_view(r_full, lay, fld)), one(T))
                 end
-                rhs_full = -D_ref .* (Matrix(field_view(r_full, lay, :zeta)) .+
-                            Matrix(field_view(r_full, lay, :phi)) ./ c_val)
-                phi_full_ref = similar(rhs_full)
-                PoissonSolvers.solve!(phi_full_ref, ps_ref, rhs_full)
-                phi_full_ref .*= D_ref
+                rhs_full = -D64 .* (Matrix{Float64}(field_view(r_full, lay, :zeta)) .+
+                            Matrix{Float64}(field_view(r_full, lay, :phi)) ./
+                            Float64(c_val))
+                phi_full_ref = D64 .* reshape(K0_ref \ vec(rhs_full), size(rhs_full))
                 z_phi_full = Matrix(field_view(z_full, lay, :phi))
-                @test norm(z_phi_full .- phi_full_ref) <=
-                      64 * eps(T) * max(norm(phi_full_ref), one(T))
+                @test norm(z_phi_full .- phi_full_ref) <= 64 * eps(T) * norm(phi_full_ref)
             end
 
             # Distinct density_exponent (0.5 vs 0.0) must materially scale apply_preconditioner! output
@@ -1455,14 +1456,14 @@ end
                     @test jvp!(Jv, m, u, v) === Jv
                     Jv_ad = _forwarddiff_residual_jvp(m, u, v)
                     @test eltype(Jv) === T
-                    @test norm(Jv .- Jv_ad) <= 16 * eps(T) * max(norm(Jv_ad), one(T))
+                    @test norm(Jv .- Jv_ad) <= 8 * eps(T) * max(norm(Jv_ad), one(T))
 
                     @test Magnetohydrodynamics.dg_jvp!(Jv_dg, m, u_prev, u_next, v, dt) ===
                           Jv_dg
                     Jv_dg_ad = _forwarddiff_dg_jvp(m, u_prev, u_next, v, dt)
                     @test eltype(Jv_dg) === T
                     @test norm(Jv_dg .- Jv_dg_ad) <=
-                          16 * eps(T) * max(norm(Jv_dg_ad), one(T))
+                          8 * eps(T) * max(norm(Jv_dg_ad), one(T))
                 end
             end
         end
@@ -2101,7 +2102,12 @@ end
             R_nodes = collect(T, SimpleSplines.nodes(bR_d))
             Z_nodes = collect(T, SimpleSplines.nodes(bZ_d))
             m_sp = SimpleSplines.Spline(b_free, Matrix(field_view(u, lay, :m)))
-            ps_ref = PoissonSolvers.PoissonSolverSpline(b_dir)
+            qR_d,
+            qZ_d = SimpleSplines.quadratures(SimpleSplines.TensorProductQuadrature(b_dir))
+            K0_ref = kron(Matrix{Float64}(SimpleSplines.mass_matrix(qZ_d)),
+                Matrix{Float64}(SimpleSplines.stiffness_matrix(qR_d))) +
+                     kron(Matrix{Float64}(SimpleSplines.stiffness_matrix(qZ_d)),
+                Matrix{Float64}(SimpleSplines.mass_matrix(qR_d)))
             inv_sqrt_nR3_ref = (inv(sqrt(m.n_bg)) * inv(m.R0)) * inv(sqrt(m.R0))
 
             for gamma_p in (zero(T), convert(T, 0.5))
@@ -2124,13 +2130,12 @@ end
                     @test norm(field_view(Mz, lay, fld) .- field_view(r_full, lay, fld)) <=
                           64 * eps(T) * max(norm(field_view(r_full, lay, fld)), one(T))
                 end
-                rhs_full = -D_ref .* (Matrix(field_view(r_full, lay, :phi)) ./ c_val)
-                phi_full_ref = similar(rhs_full)
-                PoissonSolvers.solve!(phi_full_ref, ps_ref, rhs_full)
-                phi_full_ref .*= D_ref
+                D64 = Matrix{Float64}(D_ref)
+                rhs_full = -D64 .* (Matrix{Float64}(field_view(r_full, lay, :phi)) ./
+                            Float64(c_val))
+                phi_full_ref = D64 .* reshape(K0_ref \ vec(rhs_full), size(rhs_full))
                 z_phi_full = Matrix(field_view(z_full, lay, :phi))
-                @test norm(z_phi_full .- phi_full_ref) <=
-                      64 * eps(T) * max(norm(phi_full_ref), one(T))
+                @test norm(z_phi_full .- phi_full_ref) <= 64 * eps(T) * norm(phi_full_ref)
             end
 
             # Distinct density_exponent (0.5 vs 0.0) materially changes output
@@ -2257,6 +2262,14 @@ end
         @test r_pc32.converged
         @test r_pc32.total_jvp_calls < r_nopc32.total_jvp_calls
         @test norm(u_pc32 .- Float32.(u_umf)) <= 1.0f-4 * max(norm(Float32.(u_umf)), 1.0f0)
+
+        # Native Float32 LUFactorization reference check
+        u_lu32 = copy(u0_32)
+        c_lu32 = init_integrator(m32, method, u_lu32, dt32;
+            linsolve = GeometricSolvers.LUFactorization(), f_abstol = 2.0f-6)
+        r_lu32 = integrate!(u_lu32, c_lu32, 1)
+        @test r_lu32.converged
+        @test norm(u_pc32 .- u_lu32) <= 1.0f-5 * max(norm(u_lu32), 1.0f0)
     end
 end
 
