@@ -204,6 +204,29 @@ function Magnetohydrodynamics.jvp!(
     return jv
 end
 
+# Synthetic 1-DOF quadratic model r(x) = (c * x) * x with huge c and tiny u = 1 / c so
+# normal tiny states keep their natural step scale and enlarged subnormal steps cannot
+# mask a zero JVP behind an inflated fd_scale.
+struct _ScaledQuadraticModel{T <: AbstractFloat} <: AbstractFieldModel
+    c::T
+    zero_jvp::Bool
+end
+Base.eltype(::_ScaledQuadraticModel{T}) where {T} = T
+Magnetohydrodynamics.state_length(::_ScaledQuadraticModel) = 1
+function Magnetohydrodynamics.residual!(
+        r::AbstractVector, m::_ScaledQuadraticModel, u::AbstractVector
+)
+    r[1] = (m.c * u[1]) * u[1]
+    return r
+end
+function Magnetohydrodynamics.jvp!(
+        jv::AbstractVector, m::_ScaledQuadraticModel{T}, u::AbstractVector,
+        v::AbstractVector
+) where {T}
+    jv[1] = m.zero_jvp ? zero(T) : (T(2) * (m.c * u[1])) * v[1]
+    return jv
+end
+
 include("../helpers/allocations.jl")
 
 # Shared per-precision spline spaces (uniform/graded x periodic/dirichlet plus RawBracket space)
@@ -810,6 +833,26 @@ end
             _SubnormalLinearCubicModel{T}(1, true), T[floatmin(T)])
         @test res_fmin_bad.passed === false
         @test res_fmin_bad.jvp_error >= T(0.5)
+
+        # Near-floatmin quadratic negative controls: natural step keeps fd_scale = O(1),
+        # and an enlarged subnormal step cannot mask a zero JVP behind an inflated fd_scale
+        c_quad = T === Float64 ? ldexp(one(T), 1020) : ldexp(one(T), 124)
+        u_quad = T[inv(c_quad)]
+        res_quad_ok = verify_structure(_ScaledQuadraticModel{T}(c_quad, false), u_quad)
+        @test res_quad_ok.passed === true
+        @test res_quad_ok.jvp_error <= T(128) * eps(T)
+        res_quad_bad = verify_structure(_ScaledQuadraticModel{T}(c_quad, true), u_quad)
+        @test res_quad_bad.passed === false
+        @test res_quad_bad.jvp_error >= T(0.5)
+        u_quad_sub = T[ldexp(floatmin(T), T === Float64 ? -44 : -15)]
+        res_quad_sub_ok = verify_structure(
+            _ScaledQuadraticModel{T}(c_quad, false), u_quad_sub)
+        @test res_quad_sub_ok.passed === true
+        @test res_quad_sub_ok.jvp_error <= T(128) * eps(T)
+        res_quad_sub_bad = verify_structure(
+            _ScaledQuadraticModel{T}(c_quad, true), u_quad_sub)
+        @test res_quad_sub_bad.passed === false
+        @test res_quad_sub_bad.jvp_error >= T(0.5)
 
         # Overflow-free cubic Richardson check near floatmax(T)/2
         m_fmax = _NearFloatMaxCubicModel(T(0.3) * floatmax(T))
