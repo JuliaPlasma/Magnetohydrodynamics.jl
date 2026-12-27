@@ -656,11 +656,20 @@ end
             @test Magnetohydrodynamics._dg_apply_pow2_scale(
                 T(-Inf), one(T), 100, ex_big) === T(-Inf)
 
-            # _dg_scale_shift returns 0 for non-finite or zero inputs without throwing DomainError
+            # _dg_scale_shift returns 0 for non-finite or zero inputs (including Duals with zero primal)
             @test Magnetohydrodynamics._dg_scale_shift(T(Inf)) == 0
             @test Magnetohydrodynamics._dg_scale_shift(T(-Inf)) == 0
             @test Magnetohydrodynamics._dg_scale_shift(T(NaN)) == 0
             @test Magnetohydrodynamics._dg_scale_shift(zero(T)) == 0
+            @test Magnetohydrodynamics._dg_scale_shift(ForwardDiff.Dual(zero(T), one(T))) ==
+                  0
+            @test Magnetohydrodynamics._dg_scale_shift(ForwardDiff.Dual(-zero(T), one(T))) ==
+                  0
+            @test Magnetohydrodynamics._dg_scale_shift(ForwardDiff.Dual(T(Inf), one(T))) ==
+                  0
+            @test Magnetohydrodynamics._dg_scale_shift(
+                ForwardDiff.Dual(nextfloat(zero(T)), one(T))) ==
+                  -exponent(nextfloat(zero(T)))
 
             # dg_residual! and dg_jvp! with all-Inf m return non-finite output instead of DomainError
             mR_inf = UniformMesh(4, convert(T, 9.5) .. convert(T, 10.5))

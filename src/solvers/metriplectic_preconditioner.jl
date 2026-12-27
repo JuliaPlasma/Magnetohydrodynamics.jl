@@ -205,20 +205,12 @@ end
 
 _collect_mt_jorek_terms!(terms::Vector{Tuple{T, Int}}, ::Any) where {T} = terms
 
-@inline _val_or(::Val{false}, ::Val{false}) = Val(false)
-@inline _val_or(::Val{true}, ::Val{false}) = Val(true)
-@inline _val_or(::Val{false}, ::Val{true}) = Val(true)
-@inline _val_or(::Val{true}, ::Val{true}) = Val(true)
-
 @inline _has_mt_jorek_val(::Any) = Val(false)
 @inline _has_mt_jorek_val(::JorekViscosity) = Val(true)
 @inline _has_mt_jorek_val(c::CompositeDissipation) = _ops_has_mt_jorek_val(c.operators...)
 
 @inline _ops_has_mt_jorek_val() = Val(false)
 @inline _ops_has_mt_jorek_val(::JorekViscosity, rest...) = Val(true)
-@inline function _ops_has_mt_jorek_val(c::CompositeDissipation, rest...)
-    return _val_or(_has_mt_jorek_val(c), _ops_has_mt_jorek_val(rest...))
-end
 @inline _ops_has_mt_jorek_val(::Any, rest...) = _ops_has_mt_jorek_val(rest...)
 
 @inline _mt_precond_visc_data(::_MetriplecticMHDModel) = nothing

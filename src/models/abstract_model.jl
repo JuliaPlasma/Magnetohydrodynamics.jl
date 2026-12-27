@@ -456,11 +456,12 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
 
     u_max = isempty(u) ? zero(T) : maximum(abs, u)
     u_norm = convert(T, LinearAlgebra.norm(u))
+    h_min = floatmin(T) / eps(T)
     max_rel = zero(T)
     all_ok = true
     for k in 1:2
         _det_fill!(v, UInt64(0x6d68645f6a767000) + UInt64(k))
-        if cubic && k == 2 && !iszero(u_norm) && applicable(layout, model)
+        if cubic && k == 2 && u_norm >= h_min && applicable(layout, model)
             # Scale each field block of v to its own magnitude in u so multi-scale cubic
             # models do not blow up small fields in r(u ± h * v).
             lay = layout(model)
@@ -504,6 +505,8 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
             # Unit-norm v: step matches ||u|| (or 1 when u == 0) so u ± h*v stays at scale ||u||.
             h = iszero(u_norm) ? one(T) : (isfinite(u_norm) ? u_norm : u_max)
         end
+        # Floor h above the subnormal regime so h / 2, h * v, and residual samples stay normal.
+        h = max(h, h_min)
         @. u_plus = u + h * v
         @. u_minus = u - h * v
         residual!(r_plus, model, u_plus)
@@ -514,22 +517,20 @@ function _verify_jvp(model::AbstractFieldModel, u::Vector{T}, atol::T, rtol::T) 
 
         if cubic
             h_half = h / T(2)
-            if !iszero(h_half)
-                @. u_plus = u + h_half * v
-                @. u_minus = u - h_half * v
-                residual!(r_plus, model, u_plus)
-                residual!(r_minus, model, u_minus)
-                @. d_half = (r_plus - r_minus) / (T(2) * h_half)
-                @. jv_fd = d_half + (d_half / T(3) - jv_fd / T(3))
-                fd_scale_half = convert(T,
-                    (LinearAlgebra.norm(r_plus) + LinearAlgebra.norm(r_minus)) /
-                    (T(2) * h_half))
-                fd_scale = max(
-                    fd_scale,
-                    fd_scale_half,
-                    convert(T, fd_scale_half + fd_scale_half / T(3) + fd_scale / T(3))
-                )
-            end
+            @. u_plus = u + h_half * v
+            @. u_minus = u - h_half * v
+            residual!(r_plus, model, u_plus)
+            residual!(r_minus, model, u_minus)
+            @. d_half = (r_plus - r_minus) / (T(2) * h_half)
+            @. jv_fd = d_half + (d_half / T(3) - jv_fd / T(3))
+            fd_scale_half = convert(T,
+                (LinearAlgebra.norm(r_plus) + LinearAlgebra.norm(r_minus)) /
+                (T(2) * h_half))
+            fd_scale = max(
+                fd_scale,
+                fd_scale_half,
+                convert(T, fd_scale_half + fd_scale_half / T(3) + fd_scale / T(3))
+            )
         end
 
         jvp!(jv, model, u, v)

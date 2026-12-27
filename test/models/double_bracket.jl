@@ -174,6 +174,36 @@ function Magnetohydrodynamics.jvp!(
     return jv
 end
 
+# Synthetic n-DOF cubic-flagged model r(u) = u / 4 + u.^3 with an optional zero-JVP corruption
+# flag so subnormal states test that _verify_jvp floors h into the normal range and still
+# catches a broken JVP instead of accepting underflowed zero samples.
+struct _SubnormalLinearCubicModel{T <: AbstractFloat} <: AbstractFieldModel
+    n::Int
+    zero_jvp::Bool
+end
+Base.eltype(::_SubnormalLinearCubicModel{T}) where {T} = T
+Magnetohydrodynamics.state_length(m::_SubnormalLinearCubicModel) = m.n
+Magnetohydrodynamics._is_cubic_residual(::_SubnormalLinearCubicModel) = true
+function Magnetohydrodynamics.residual!(
+        r::AbstractVector, ::_SubnormalLinearCubicModel{T}, u::AbstractVector
+) where {T}
+    inv4 = inv(T(4))
+    @. r = inv4 * u + u * u * u
+    return r
+end
+function Magnetohydrodynamics.jvp!(
+        jv::AbstractVector, m::_SubnormalLinearCubicModel{T}, u::AbstractVector,
+        v::AbstractVector
+) where {T}
+    if m.zero_jvp
+        fill!(jv, zero(T))
+    else
+        inv4 = inv(T(4))
+        @. jv = (inv4 + T(3) * u * u) * v
+    end
+    return jv
+end
+
 include("../helpers/allocations.jl")
 
 # Shared per-precision spline spaces (uniform/graded x periodic/dirichlet plus RawBracket space)
@@ -747,13 +777,39 @@ end
             @test verify_structure(m_sc, u_s).passed === true
         end
 
-        # Subnormal cubic state where h / 2 underflows to zero falls back to one-step FD
+        # Subnormal cubic states floor h above the subnormal regime so Richardson refinement
+        # stays accurate and rejects broken JVPs (both on ReducedMHD and linear+cubic models)
         u_sub = zeros(T, state_length(m_sc))
         u_sub[1] = nextfloat(zero(T))
         res_sub = verify_structure(m_sc, u_sub)
         @test res_sub.passed === true
         @test isfinite(res_sub.jvp_error)
         @test typeof(res_sub.jvp_error) === T
+        res_sub_bad = verify_structure(_CorruptedDissipativeJVPModel(m_sc), u_sub)
+        @test res_sub_bad.passed === false
+        @test res_sub_bad.jvp_error > T(0.5)
+
+        for n_lin in (1, 5)
+            u_lin_sub = zeros(T, n_lin)
+            u_lin_sub[1] = nextfloat(zero(T))
+            res_lin_ok = verify_structure(
+                _SubnormalLinearCubicModel{T}(n_lin, false), u_lin_sub)
+            @test res_lin_ok.passed === true
+            @test isfinite(res_lin_ok.jvp_error)
+            @test typeof(res_lin_ok.jvp_error) === T
+            @test res_lin_ok.jvp_error <= T(128) * eps(T)
+            res_lin_bad = verify_structure(
+                _SubnormalLinearCubicModel{T}(n_lin, true), u_lin_sub)
+            @test res_lin_bad.passed === false
+            @test res_lin_bad.jvp_error >= T(0.5)
+        end
+        res_fmin_ok = verify_structure(
+            _SubnormalLinearCubicModel{T}(1, false), T[floatmin(T)])
+        @test res_fmin_ok.passed === true
+        res_fmin_bad = verify_structure(
+            _SubnormalLinearCubicModel{T}(1, true), T[floatmin(T)])
+        @test res_fmin_bad.passed === false
+        @test res_fmin_bad.jvp_error >= T(0.5)
 
         # Overflow-free cubic Richardson check near floatmax(T)/2
         m_fmax = _NearFloatMaxCubicModel(T(0.3) * floatmax(T))
