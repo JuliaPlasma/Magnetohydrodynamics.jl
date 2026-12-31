@@ -47,10 +47,14 @@ file that also has unstaged changes, because the stages read files on disk. It r
   [michakraus/ResearchHarness](https://github.com/michakraus/ResearchHarness), run
   `julia --startup-file=no <path-to-ResearchHarness>/githooks/nfc.jl --apply <files>`, and
   re-stage the updated files.
-- **ast-grep** (stage 2.7), on staged `.jl` files, when `ast-grep` is on `PATH` and a
-  `sgconfig.yml` lies in the repository root or a directory above it (60 s limit): **blocks** on
-  `error`-severity hits on lines added by the commit, and is **advisory** on existing lines and on
-  `warning` or `hint` hits. Skipped when `ast-grep` or `sgconfig.yml` is absent.
+- **ast-grep** (stage 2.7), on staged `.jl` files, when `ast-grep` is on `PATH` and a trusted
+  configuration is selected (60 s limit): a non-empty `RESEARCH_HARNESS_AST_GREP_CONFIG` takes
+  precedence with no fallback and must be an absolute path to an existing file; otherwise, only the
+  nearest `sgconfig.yml` in a parent directory strictly above the checkout is used. In both cases,
+  the resolved path must lie outside the checkout. The stage **blocks** on `error`-severity hits on
+  lines added by the commit, and is **advisory** on existing lines and on `warning` or `hint` hits.
+  An absent `ast-grep` binary or an absent, invalid, or in-checkout configuration skips the stage
+  rather than blocking the commit.
 - **Package load** (stage 3), when a `.jl` file is staged or deleted (600 s limit): **blocks** when
   `using Magnetohydrodynamics` fails in a fresh Julia process (such as on a syntax error or broken `include`).
 

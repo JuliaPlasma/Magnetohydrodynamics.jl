@@ -10,7 +10,7 @@ Structure-preserving B-spline Galerkin discretizations, symplectic and discrete-
 integrators, physics-based preconditioners, canonical benchmarks, HDF5 checkpoint/restart I/O,
 and diagnostic plotting for two-dimensional and axisymmetric magnetohydrodynamics in Julia.
 
-**Status.** Pre-1.0 (`0.1.0-DEV`). Minor releases may change the interface; see
+**Status.** Pre-1.0. Minor releases may change the interface; see
 [CHANGELOG.md](CHANGELOG.md) for changes and the
 [issue tracker](https://github.com/JuliaPlasma/Magnetohydrodynamics.jl/issues) for current
 limitations.
@@ -23,7 +23,7 @@ Jacobian-free Newton–Krylov (JFNK) solvers from
 [GeometricSolvers.jl](https://github.com/JuliaGNI/GeometricSolvers.jl), B-spline finite-element
 and de Rham spaces from [SimpleSplines.jl](https://github.com/JuliaDEC/SimpleSplines.jl), and
 fast 2D tensor-product elliptic solvers from
-[PoissonSolvers.jl](https://github.com/JuliaDEC/PoissonSolvers.jl):
+[PoissonSolvers.jl](https://github.com/JuliaPlasma/PoissonSolvers.jl):
 
 | Model | Geometry & Spaces | State Variables | Preserved Structure (Ideal) | Preconditioner |
 |:--|:--|:--|:--|:--|
