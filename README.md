@@ -186,5 +186,5 @@ julia --startup-file=no --project=scripts scripts/run_all_examples.jl \
 
 ## Contributing
 
-Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and git
-hooks.
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for running tests, formatting,
+and git hooks.
