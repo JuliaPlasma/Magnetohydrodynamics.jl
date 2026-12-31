@@ -184,17 +184,7 @@ julia --startup-file=no --project=scripts scripts/run_all_examples.jl \
     --models=all --runs-dir=runs --results-dir=results
 ```
 
-## Development
+## Contributing
 
-Run the test suite from the repository root:
-
-```sh
-julia --startup-file=no --project=. -e 'using Pkg; Pkg.test()'
-```
-
-Format modified Julia files according to `.JuliaFormatter.toml` (`style = "sciml"`), and enable
-the shared git hooks once per clone:
-
-```sh
-git config core.hooksPath .githooks
-```
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for running tests, formatting,
+and git hooks.
